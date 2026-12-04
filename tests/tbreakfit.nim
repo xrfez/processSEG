@@ -27,6 +27,9 @@
 ## `keep_second_bounds` then accepted sigmaTwo == SecondGain * sigmaOne
 ## (5.0 and 4.5). `odd_half_keeps_one_more` died when the start kept
 ## `near.len div 2` (10) instead of `(near.len + 1) div 2` (11).
+##
+## Valgrind with `-d:useMalloc` reported 53,578 bytes definitely lost when both
+## trim helpers returned a fresh `Trimmed` after assigning `result.kept`.
 
 import std/[algorithm, assertions, math, random]
 import processSEG
@@ -113,8 +116,10 @@ proc trimmedModelReference(offsetAbs, pickMs, confidence: openArray[float64];
         next[i] = confident[i] and not model[i].isNaN and abs(pmS[i] - model[i]) <= cut
         if next[i]: inc nextCount
       if next == use or round > TrimRounds:
-        return Trimmed(trusted: count >= MinTrimmedPicks, model: model, kept: use, used: count,
-          sigmaMs: sigma, rounds: result.rounds)
+        result.trusted = count >= MinTrimmedPicks
+        result.model = model
+        result.sigmaMs = sigma
+        return
       if nextCount < MinTrimmedPicks:
         result.used = nextCount
         return

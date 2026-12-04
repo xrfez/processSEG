@@ -290,8 +290,11 @@ proc trimmedModel*(offsetAbs, pickMs, confidence: openArray[float64]; fit: Model
         next[i] = confident[i] and not model[i].isNaN and abs(pmS[i] - model[i]) <= cut
         if next[i]: inc nextCount
       if next == use or round > TrimRounds:
-        return Trimmed(trusted: count >= MinTrimmedPicks, model: model, kept: use, used: count,
-          sigmaMs: sigma, rounds: result.rounds)
+        # Returning a new Trimmed here leaks the existing kept mask on Nim 2.4.
+        result.trusted = count >= MinTrimmedPicks
+        result.model = model
+        result.sigmaMs = sigma
+        return
       if nextCount < MinTrimmedPicks:
         result.used = nextCount
         return
