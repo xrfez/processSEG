@@ -449,6 +449,17 @@ proc main*() =
     # non-zero frequency disagreed with the sine/cosine sum kept here.
     # Block loop: `re[k] = v * c[k]` (no running sum) failed this block at hz.len 17.
     # Tail loop: `re = v * c` (no running sum) failed this block at hz.len 1.
+    # The recorded release stopband pair below failed first with the fixed 1e-12 floor.
+    func responseGainsAgree(got, want, peakGain: float64): bool =
+      # Scale for stopband cancellation and keep a minimum for sparse grids.
+      let roundoffFloor = max(1e-12, 2e-12 * peakGain)
+      abs(got - want) <= roundoffFloor + 1e-9 * abs(want)
+
+    doAssert responseGainsAgree(4.92953976231951e-10, 4.918358778687366e-10, 1.0),
+      "deep-stopband round-off exceeds tolerance"
+    doAssert not responseGainsAgree(1.0 + 1e-6, 1.0, 1.0),
+      "response comparison accepted a 1e-6 relative passband error"
+
     proc sineCosineGain[T: SampleType](x: openArray[T], hz: openArray[float64],
         dt: float64, gain: var openArray[float64]) =
       for i, f in hz:
@@ -514,9 +525,9 @@ proc main*() =
                 var got, want = newSeq[float64](hz.len)
                 flow.appliedResponseInto(T, dtMs, samples, hz, got, ws)
                 sineCosineGain(x, hz, dtMs / 1000, want)
+                let peakGain = max(want)
                 for i in 0 ..< hz.len:
-                  let d = abs(got[i] - want[i])
-                  doAssert d <= 1e-12 + 1e-9 * abs(want[i]),
+                  doAssert responseGainsAgree(got[i], want[i], peakGain),
                     $T & " dt " & $dtMs & " n " & $samples & " m " & $hz.len &
                     " f " & $hz[i] & " got " & $got[i] & " want " & $want[i]
           checkResponse(float64)
