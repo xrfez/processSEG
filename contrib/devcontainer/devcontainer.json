@@ -1,0 +1,12 @@
+{
+  // A minimal build-and-test container for processSEG. To use it, copy this folder to
+  // .devcontainer/ at the repository's root (see README.md here).
+  "name": "processSEG (build and test)",
+  "build": { "dockerfile": "Dockerfile" },
+  "remoteUser": "dev",
+  // The dependencies at the commits atlas.lock names, into deps/.
+  "postCreateCommand": "atlas rep atlas.lock",
+  "customizations": {
+    "vscode": { "extensions": ["nimlang.nimlang"] }
+  }
+}
