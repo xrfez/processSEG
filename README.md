@@ -158,8 +158,8 @@ default.
 - Generate documentation: `nim docs`
 
 CI (`.github/workflows/ci.yml`) replays `atlas.lock`, checks formatting, and runs the tests in
-debug, release and danger builds and the docs build on Linux, and the tests on Windows and
-macOS.
+debug, release and danger builds and the docs build on Linux, and the tests on Windows.
+Linux and Windows are the supported platforms.
 
 ## Acknowledgements & Attributions
 

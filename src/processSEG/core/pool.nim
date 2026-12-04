@@ -500,7 +500,7 @@ template eachAvgSlot(c: untyped; body: untyped) =
     body
 
 template runAvgWaves(state: ptr PoolState; nb, span: int; amp: var openArray[
-    float64];launch: untyped): int =
+    float64]; launch: untyped): int =
   ## Fixed batches of `avgBatchRows`, at most two waves of partials per
   ## worker, summed in batch order on this thread. `launch` runs one wave:
   ## it sees `batch0` and `nWave`, and the partials and counts are already
