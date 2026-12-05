@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.2
+
+- `qc/breakfit`: the trimmed model no longer leaks its mask sequence (Nim 2.4 could overwrite an owned sequence without releasing it).
+- Builds against parseSEG 0.22.1, whose replaced leap-second tables are kept alive rather than leaked; the test suite is clean under AddressSanitizer.
+- CI runs on Linux and Windows.
+
 ## 0.14.1
 
 - Slicing: the default trace times of a SEG-D Rev 3 file whose traces carry a time stamp (a first-sample time) are brought to time zero before the trace's start time is added; slices of such a file with a non-zero channel set start time were placed off by that start time. Times passed by the caller are used as given.

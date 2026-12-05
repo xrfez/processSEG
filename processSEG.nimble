@@ -1,6 +1,6 @@
 # Package
 
-version       = "0.14.1"
+version       = "0.14.2"
 author        = "Joshua Fenner"
 description   = "Seismic SEG-Y / SEG-D processing built on parseSEG"
 license       = "MIT"
