@@ -34,7 +34,8 @@
 ##   of the differences from the mean of both sides over the record. This finds a wrong station
 ##   and tolerates a model that bends. A far-off trace is no neighbour (its first-pass pick
 ##   may be noise). The drift check looks up to `NeighbourReach` line positions away on each
-##   side, skipping traces with no break found and stopping at the first comparable trace.
+##   side, skipping traces with no break found, stopping at the first comparable trace and
+##   counting at most `NeighbourCount` traces a side.
 ##   A run of at least `DriftMinTraces` far-off traces excuses the trace when the first-pass
 ##   picks checked all depart from the model on the side the trace departs from its neighbours
 ##   (the shoulder of a drift wider than the window).
@@ -134,8 +135,9 @@ type
       ## scatter about the model being judged
     ownComparable*: int = -1
       ## `nComparable` from the same `applyRule` call over the record's own fit at the first
-      ## pass's half-window. A given model that finds fewer than half as many comparable traces
-      ## does not match. Use -1 when the count is unknown
+      ## pass's half-window, with this call's `rangeMax` and `offsetAbs` set. A given model that
+      ## finds fewer than half as many comparable traces does not match. Use -1 when the count is
+      ## unknown
     guideWindowMs*: float64 = GuideMaxMs
       ## the guided search half-window (ms) of the picks being judged: a confident pick this far
       ## from the model, or farther, is not comparable, and a first-pass pick as far or farther

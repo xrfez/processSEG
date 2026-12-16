@@ -69,7 +69,8 @@ These hold throughout; a row below only mentions what departs from them.
   stacking allocate nothing. What allocates: the constructors (`compile`, `init*Plan`,
   `newProcessPool`, `initVelocityField`, `initStackAccumulator`, the velocity parsers),
   `reserve` when it grows, `bruteStack`, `fitShot` (a little scratch per call),
-  scratch storage for `expectedRange`, `stationLines` and `applyRule`, and results returned as
+  scratch storage for `expectedRange`, `stationLines` and `applyRule` (the last two also return the
+  `seq`s the caller keeps), and results returned as
   `seq` (`flaggedRows`, `knots`).
 - **Sample types.** Every kernel is generic over parseSEG's `SampleType` (`float32` or
   `float64`). Plans that hold tables in the sample type take it as their first argument
