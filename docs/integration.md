@@ -704,18 +704,8 @@ processSEG's QC modules score this automatically (experimental for land data):
   those farther than `max(12 ms, 3 σ)`, up to five rounds. `keepSecond` is the
   test a second segment must pass. The fit itself stays the caller's (`lineFit`,
   or `fitShot`).
-- For rule-based QC of a record, pass the fit's scatter to `guideWindowMs` (`qc/breakrule`)
-  and use the half-window for the guided `pickInto` pass. Build the `seen` mask with
-  `isComparable`. Build the `supported` mask with `isSupported` on each trace's first-pass
-  pick, its trim mask (`kept`), the trimmed fit's scatter and the model time: a pick supports
-  the range only when it is kept, confident and within the trim cut. Supply both masks to
-  `expectedRange` and group the receiver stations with `stationLines`.
-- Put the range, receiver lines and first-pass evidence in `RuleGeometry` and call
-  `applyRule` with the guided picks, their confidences and the model times. When judging a
-  supplied model, set `given = true` and include the record's own-fit scatter and comparable
-  count when available. Read the per-trace masks separately: `noBreak` and `beyond` indicate
-  why a trace could not be judged there. A supplied-model `mismatch` clears the source
-  findings. Present `statement` and the measurements in the caller.
+- [`qc/breakrule`](../src/processSEG/qc/breakrule.nim) compares a record's first-break picks
+  with model times. See the module documentation for the rule and its inputs.
 
 ## Noisy traces and the exclusion area
 

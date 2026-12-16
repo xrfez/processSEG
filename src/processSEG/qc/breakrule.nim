@@ -26,17 +26,18 @@
 ##   pick is confident and not inside that window, at most `FarOffMaxMs`, from the model,
 ##   and not before the model's intercept less the limit (no break comes before the first
 ##   possible arrival). Everything else with a model time is "no break found", never flagged.
-## - **Off its neighbours**: a comparable trace whose residual, less the median residual of up
-##   to `NeighbourCount` comparable neighbours on one side along its receiver line (at most
-##   `NeighbourReach` places away; the left side's, the right side's or their mean, whichever is
-##   nearer its own residual), is larger than
-##   `max(LimitFloorMs, StationSigmas * sigma')`, `sigma'` being the same measure of the
-##   differences from the mean of both sides over the record. This finds a wrong station and
-##   tolerates a model that bends. A far-off trace is no neighbour (its first-pass pick may be
-##   noise), with one exception: a trace is not off its neighbours when, on one side, the
-##   traces next to it begin with a run of at least `DriftMinTraces` far-off traces whose
-##   first-pass picks all depart from the model on the side the trace departs from its
-##   neighbours (the shoulder of a drift wider than the window, not a wrong station).
+## - **Off its neighbours**: a comparable trace whose residual differs from its neighbours'
+##   estimate by more than `max(LimitFloorMs, StationSigmas * sigma')`. On each side, the rule
+##   takes the median residual of up to `NeighbourCount` neighbours within `NeighbourReach`
+##   comparable positions along the receiver line. It uses whichever of the left median, the
+##   right median or their mean is nearest the trace's residual. `sigma'` is the robust scatter
+##   of the differences from the mean of both sides over the record. This finds a wrong station
+##   and tolerates a model that bends. A far-off trace is no neighbour (its first-pass pick
+##   may be noise). The drift check looks up to `NeighbourReach` line positions away on each
+##   side, skipping traces with no break found and stopping at the first comparable trace.
+##   A run of at least `DriftMinTraces` far-off traces excuses the trace when the first-pass
+##   picks checked all depart from the model on the side the trace departs from its neighbours
+##   (the shoulder of a drift wider than the window).
 ## - **A given model that does not match**: its median residual is past the limit, its
 ##   misfit's scatter is more than `MismatchSigmas` times the picks' own, or it finds fewer
 ##   than half the comparable traces the record's own fit finds.
@@ -122,17 +123,19 @@ type
     azimuth*: seq[float64] ## source to receiver, radians counter-clockwise from +x; NaN unknown
     offsetAbs*: seq[float64] ## |offset| per trace; NaN unknown (empty: every trace is in range)
     rangeMax*: float64 = NaN
-      ## the largest offset at which a break is expected (`expectedRange`); beyond it a trace is
-      ## never judged. NaN: no limit
+      ## the largest offset at which a break is expected (`expectedRange`). This limit applies
+      ## only when `offsetAbs` has one entry per trace. Traces beyond it are counted separately
+      ## and never judged. NaN gives no limit
     firstMs*, firstConf*: seq[float64]
       ## the first (unguided) pass's pick and confidence per trace; empty: none
     ownSigmaMs*: float64 = NaN
-      ## the pick scatter about the record's OWN fit (robust sigma, ms): the limits come from it
-      ## whatever model is shown, so a model that does not fit cannot widen them. NaN: the
-      ## scatter about the model shown
+      ## `misfitSigmaMs` from `applyRule` over the record's own fit with `guideWindowMs` set to
+      ## the first pass's half-window. This scatter sets the limits for any model. NaN uses the
+      ## scatter about the model being judged
     ownComparable*: int = -1
-      ## the traces comparable with the record's OWN fit within the expected range: a given
-      ## model that finds fewer than half as many does not match. -1: not known
+      ## `nComparable` from the same `applyRule` call over the record's own fit at the first
+      ## pass's half-window. A given model that finds fewer than half as many comparable traces
+      ## does not match. Use -1 when the count is unknown
     guideWindowMs*: float64 = GuideMaxMs
       ## the guided search half-window (ms) of the picks being judged: a confident pick this far
       ## from the model, or farther, is not comparable, and a first-pass pick as far or farther
@@ -358,8 +361,9 @@ func applyRule*(pickMs, confidence, modelMs: openArray[float64]; g: RuleGeometry
   ## The rule over one record: per trace, its pick, the pick's confidence and the model's time
   ## (NaN where it has none). The traces `g.eligible` says are not part of it are not counted;
   ## those beyond `g.rangeMax` are counted apart and never judged. `given`: the model is one the
-  ## user gave, which may not match the record (`mismatch`). `interceptMs`: the model's time at
-  ## offset 0, before which no first-pass pick is far off it (NaN: no such bound).
+  ## user gave, which may not match the record (`mismatch`). `interceptMs` is the model time at
+  ## offset 0. The inclusive lower bound for a far-off first-pass pick is `interceptMs - limitMs`,
+  ## using `LimitFloorMs` when `limitMs` is unknown. A NaN intercept omits the bound.
   let n = pickMs.len
   let band = if g.guideWindowMs > 0 and g.guideWindowMs < Inf: g.guideWindowMs else: GuideMaxMs
   result = BreakRule(comparable: newSeq[bool](n), noBreak: newSeq[bool](n),

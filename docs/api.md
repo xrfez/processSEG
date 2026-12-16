@@ -68,8 +68,9 @@ These hold throughout; a row below only mentions what departs from them.
   reserved, applying a plan, a pool job, statistics, spectra, moveout, statics, NMO and
   stacking allocate nothing. What allocates: the constructors (`compile`, `init*Plan`,
   `newProcessPool`, `initVelocityField`, `initStackAccumulator`, the velocity parsers),
-  `reserve` when it grows, `bruteStack`, `fitShot` (a little scratch per call) and
-  results returned as `seq` (`flaggedRows`, `knots`).
+  `reserve` when it grows, `bruteStack`, `fitShot` (a little scratch per call),
+  scratch storage for `expectedRange`, `stationLines` and `applyRule`, and results returned as
+  `seq` (`flaggedRows`, `knots`).
 - **Sample types.** Every kernel is generic over parseSEG's `SampleType` (`float32` or
   `float64`). Plans that hold tables in the sample type take it as their first argument
   (`initFilterPlan(float32, ...)`, `flow.compile(float64, ...)`) and apply to that type
