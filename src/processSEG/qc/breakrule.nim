@@ -139,27 +139,34 @@ type
       ## (at most `FarOffMaxMs`) is far off. `GuideMaxMs` when the scatter is not known
 
   LeanKind* = enum
-    lkNone, lkConstant, lkSide
+    ## what the rule says of the source, as members of `BreakRule.statement`
+    lkNone     ## nothing said (never put in `statement`: an empty set says nothing)
+    lkConstant ## every pick is early or late by `constantMs`
+    lkSide     ## the picks lean to one side by `leanMs`, earliest towards `earlyTowardDeg`
 
   BreakRule* = object
     ## What the rule found; per-trace seqs are indexed as the record's traces.
     comparable*, noBreak*, beyond*, farOff*, offModel*, offNeighbours*, flagged*: seq[bool]
+      ## per trace, as the module doc names them; `flagged` is off the model, off its neighbours
+      ## or far off
     firstPick*: seq[bool]
       ## comparable on the first pass's pick (`RuleGeometry.firstMs`): the guided one was not
     nComparable*, nNoBreak*, nBeyond*, nFarOff*, nOffModel*, nOffNeighbours*, nFlagged*: int
-    nFirstPick*: int          ## the comparable traces judged on the first pass's pick
-    nInRange*: int            ## traces with a model time within the expected offsets
-    limitMs*: float64         ## the record limit (ms); NaN when there is no scatter to go by
-    sigmaMs*: float64         ## the pick scatter the limits come from (`ownSigmaMs`, else the
-                              ## comparable residuals')
-    misfitSigmaMs*: float64   ## robust sigma of the comparable residuals about the model shown
+      ## the traces each of those masks holds
+    nFirstPick*: int ## the comparable traces judged on the first pass's pick
+    nInRange*: int ## traces with a model time within the expected offsets
+    limitMs*: float64 ## the record limit (ms); NaN when there is no scatter to go by
+    sigmaMs*: float64
+      ## the pick scatter the limits come from (`ownSigmaMs`, else the comparable residuals')
+    misfitSigmaMs*: float64 ## robust sigma of the comparable residuals about the model shown
     stationLimitMs*, stationSigmaMs*: float64
-    medianMs*: float64        ## median of the comparable residuals; NaN for none
-    constantMs*: float64      ## c0 (NaN when not found)
-    leanMs*: float64          ## fitted sqrt(a² + b²) (NaN when not fitted)
-    earlyTowardDeg*: float64  ## the angle (degrees from +x towards +y) the picks are earliest at
+      ## the neighbours' limit (ms) and the scatter of the differences it comes from; NaN for none
+    medianMs*: float64 ## median of the comparable residuals; NaN for none
+    constantMs*: float64 ## c0 (NaN when not found)
+    leanMs*: float64 ## fitted sqrt(a² + b²) (NaN when not fitted)
+    earlyTowardDeg*: float64 ## the angle (degrees from +x towards +y) the picks are earliest at
     statement*: set[LeanKind] ## what is said of the source (nothing with `mismatch`)
-    mismatch*: bool           ## a given model that does not match the record's breaks
+    mismatch*: bool ## a given model that does not match the record's breaks
     guideWindowMs*: float64 = GuideMaxMs
       ## the guided search half-window (ms) this rule applied
 
