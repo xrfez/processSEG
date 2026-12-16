@@ -6,11 +6,12 @@
 ## Seen fail: raising LimitSigmas from 3 to 4 changed the drift shoulder's limitMs.
 ## Seen fail: with `kept or` in place of `kept and` in `isSupported`, "kept alone is not
 ## support"; removing the confidence check, residual check or trim floor made the
-## corresponding support-cut assertion fail.
+## corresponding support-cut assertion fail. With `kept or`, the parity cases against the
+## previous inline cut fail first: "kept true, confidence 1.0, pick 130.0, sigma nan: true".
 
 import std/[assertions, math, strutils]
 import processSEG/qc/breakrule
-from processSEG/qc/breakfit import ConfidentPick
+from processSEG/qc/breakfit import ConfidentPick, TrimFloorMs, TrimSigmas
 
 func flagRows(flags: openArray[bool]): seq[int] =
   for i, flag in flags:
@@ -42,6 +43,24 @@ proc main*() =
     doAssert not isComparable(100.0, 1.0, NaN, 20.0)
     doAssert not isComparable(100.0, NaN, 100.0, 20.0)
     doAssert not isComparable(100.0, 1.0, 100.0, NaN)
+
+  block support_matches_the_previous_cut:
+    # the cut as the rule's previous implementation wrote it inline, for every mix of kept,
+    # confident, inside or outside the cut (and on its edge), NaN pick and NaN sigma
+    func previousCut(pickMs, confidence, modelMs: float64; kept: bool; sigmaMs: float64): bool =
+      let cut = max(TrimFloorMs, TrimSigmas * (if sigmaMs.isNaN: 0.0 else: sigmaMs))
+      kept and confidence >= ConfidentPick and abs(pickMs - modelMs) <= cut
+    var supported = 0
+    for kept in [true, false]:
+      for confidence in [1.0, 0.1]:
+        for pickMs in [105.0, 130.0, 200.0, NaN]:
+          for sigmaMs in [NaN, 2.0, 10.0]:
+            let got = isSupported(pickMs, confidence, 100.0, kept, sigmaMs)
+            doAssert got == previousCut(pickMs, confidence, 100.0, kept, sigmaMs),
+              "kept " & $kept & ", confidence " & $confidence & ", pick " & $pickMs &
+              ", sigma " & $sigmaMs & ": " & $got
+            if got: inc supported
+    doAssert supported == 4, "supported " & $supported
 
   block support_cut:
     doAssert not isSupported(NaN, NaN, NaN, true, NaN), "kept alone is not support"
