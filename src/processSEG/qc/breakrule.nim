@@ -1,9 +1,70 @@
-## First-break quality control for one seismic record.
+## First-break quality control for one seismic record: what a record's first-break picks are
+## compared with, and when a trace is "off". Pure numbers: picks, confidences, model times and
+## geometry come from the caller, and the result is flags, counts, enums and numbers.
 ##
-## Compare guided and first-pass picks with model times, find the expected offset range,
-## and group receiver stations for neighbour comparisons. The result describes per-trace
-## departures, the record's fit to a supplied model, and any constant or azimuthal residual.
-## Picks, confidence and model times come from the caller.
+## A pick is only worth comparing with the model where the data hold a break. A trace whose
+## picker found noise (no break at that offset) has a pick that lies anywhere, so it is
+## "no break found", never "off the model". The rule:
+##
+## - **Where a break is expected** (`expectedRange`): out to the farthest offsets where at least
+##   `RangeShare` of the traces have a comparable guided pick, across any stretch between where
+##   fewer do (noise, dead traces, a drift the window misses), and never past most of the picks
+##   both passes agree on (`isSupported`). A trace beyond it is "beyond", counted apart and
+##   never judged; one in a stretch the range spans is judged as any other.
+## - **Comparable** (`isComparable`): a guided pick of confidence from `ConfidentPick` strictly
+##   inside the guided window (`guideWindowMs` of the fit's scatter) of the model it is judged
+##   against. On the boundary is not inside. (A pick the picker returned on the first or last
+##   sample of its search window is no guided pick at all: the caller drops it.) A trace whose
+##   guided pick is not comparable is judged by its first-pass pick: when that one is comparable
+##   (confident and strictly inside the same band of the same model) it is the trace's pick
+##   (`firstPick`), compared, off the model and off its neighbours as any other. It is not a
+##   break seen for `expectedRange`, which counts guided picks alone.
+## - **Off the model**: a comparable trace whose residual (pick less model) is larger than
+##   the record's limit, `max(LimitFloorMs, LimitSigmas * sigma)`, `sigma` being 1.4826 times
+##   the median absolute deviation (MAD) of the picks' own scatter about the record's fit.
+## - **Far off the model**: a trace whose guided pick is not comparable, and whose first-pass
+##   pick is confident and not inside that window, at most `FarOffMaxMs`, from the model,
+##   and not before the model's intercept less the limit (no break comes before the first
+##   possible arrival). Everything else with a model time is "no break found", never flagged.
+## - **Off its neighbours**: a comparable trace whose residual, less the median residual of up
+##   to `NeighbourCount` comparable neighbours on one side along its receiver line (at most
+##   `NeighbourReach` places away; the left side's, the right side's or their mean, whichever is
+##   nearer its own residual), is larger than
+##   `max(LimitFloorMs, StationSigmas * sigma')`, `sigma'` being the same measure of the
+##   differences from the mean of both sides over the record. This finds a wrong station and
+##   tolerates a model that bends. A far-off trace is no neighbour (its first-pass pick may be
+##   noise), with one exception: a trace is not off its neighbours when, on one side, the
+##   traces next to it begin with a run of at least `DriftMinTraces` far-off traces whose
+##   first-pass picks all depart from the model on the side the trace departs from its
+##   neighbours (the shoulder of a drift wider than the window, not a wrong station).
+## - **A given model that does not match**: its median residual is past the limit, its
+##   misfit's scatter is more than `MismatchSigmas` times the picks' own, or it finds fewer
+##   than half the comparable traces the record's own fit finds.
+## - **A source in the wrong place**: when the comparable traces' azimuths from the source
+##   cover at least `LeanMinSpanDeg` degrees, the residuals are fitted (robustly) as `c0 +
+##   a cos(az) + b sin(az)`. A constant `c0`, or a lean `sqrt(a² + b²)`, above
+##   `max(StatementFloorMs, StatementSigmas * sigma)` is reported in `statement`; `sigma` is
+##   the scatter left after that fit, so the lean does not widen what it is measured against.
+##   Nothing is said of the source when a given model does not match: the model is the
+##   likelier fault.
+##
+## One function (`applyRule`) decides all of it, so the flags, the counts and the statement
+## cannot disagree.
+##
+## Known and accepted:
+## - a guided pick one sample inside its window's edge is taken as a pick (at 4 ms, a trace 28 ms
+##   late picked 16 ms late, one sample before the window's end, is off the model at +16 rather
+##   than far off at +28);
+## - a break before the window whose wavelet's body lies inside it is picked on that body (a
+##   block 26 ms early is compared at about -6 ms and not flagged);
+## - the shoulder's excuse cannot tell a drift from far-off noise that happens to lean the same
+##   way: a wrong station beside two such noise picks is not off its neighbours.
+##
+## Before that, `trimmedModel` (`qc/breakfit`) makes the model the picks are
+## compared with: it starts from the closer half of the picks to a robust line, then keeps the
+## picks within `TrimSigmas` sigmas (not less than `TrimFloorMs`) of the fit and refits, up to
+## `TrimRounds` times, so a noise pick at a long offset does not set the model. A second segment
+## stays only when `keepSecond` says it is the better fit.
 
 import std/[algorithm, math]
 import ./breakfit
