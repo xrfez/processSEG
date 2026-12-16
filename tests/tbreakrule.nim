@@ -1,8 +1,11 @@
 ## First-break rules over synthetic picks and receiver geometry.
 ##
 ## Seen fail: before qc/breakrule existed, the direct import failed to compile.
-## Golden float64 outputs were recorded by running the copied viewSEG rule on these inputs
-## in debug, release and baseline CPU builds. All three recordings agreed by bits.
+## The golden float64 outputs were recorded from the rule's previous implementation, compiled
+## as a separate module and run on these inputs with these flags, in debug, release and
+## baseline CPU builds: all three recordings agreed by bits, and this module's outputs equal
+## them. The shifted ring has no golden: its outputs differ in the last bits between the
+## release build (FMA) and the others, for the previous implementation as for this one.
 ## Seen fail: raising LimitSigmas from 3 to 4 changed the drift shoulder's limitMs.
 ## Seen fail: with `kept or` in place of `kept and` in `isSupported`, "kept alone is not
 ## support"; removing the confidence check, residual check or trim floor made the
@@ -282,6 +285,10 @@ proc main*() =
   block a_healthy_record_flags_almost_nothing:
     let d = line(400, 10, 1)
     let r = applyRule(d.pick, d.conf, d.model, oneLine(400))
+    checkBits(r, [0x403C1B765C7000FD'u64, 0x4022BCF992F555FE'u64, 0x4022BCF992F555FE'u64,
+      0x4042C5398A98C8BF'u64, 0x4022C5398A98C8BF'u64, 0x3FE437FC59EE6400'u64,
+      0x3FE437FC59EE6400'u64, 0x7FF8000000000000'u64, 0x7FF8000000000000'u64,
+      0x4059000000000000'u64], "healthy")
     doAssert r.nComparable == 400 and r.nNoBreak == 0
     doAssert abs(r.sigmaMs - 10) < 2, "sigma " & $r.sigmaMs
     doAssert r.limitMs > 26 and r.limitMs < 35, "limit " & $r.limitMs
