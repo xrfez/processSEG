@@ -706,8 +706,9 @@ processSEG's QC modules score this automatically (experimental for land data):
   or `fitShot`).
 - For rule-based QC of a record, pass the fit's scatter to `guideWindowMs` (`qc/breakrule`)
   and use the half-window for the guided `pickInto` pass. Build the `seen` mask with
-  `isComparable`. For those traces, use `isSupported` on the first-pass pick with its trim
-  mask, scatter and model time to build the `supported` mask. Supply both masks to
+  `isComparable`. Build the `supported` mask with `isSupported` on each trace's first-pass
+  pick, its trim mask (`kept`), the trimmed fit's scatter and the model time: a pick supports
+  the range only when it is kept, confident and within the trim cut. Supply both masks to
   `expectedRange` and group the receiver stations with `stationLines`.
 - Put the range, receiver lines and first-pass evidence in `RuleGeometry` and call
   `applyRule` with the guided picks, their confidences and the model times. When judging a

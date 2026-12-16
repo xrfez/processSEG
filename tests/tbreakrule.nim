@@ -4,8 +4,9 @@
 ## Golden float64 outputs were recorded by running the copied viewSEG rule on these inputs
 ## in debug, release and baseline CPU builds. All three recordings agreed by bits.
 ## Seen fail: raising LimitSigmas from 3 to 4 changed the drift shoulder's limitMs.
-## Seen fail: removing the kept-pick shortcut, confidence check, residual check or
-## trim floor made the corresponding support-cut assertion fail.
+## Seen fail: with `kept or` in place of `kept and` in `isSupported`, "kept alone is not
+## support"; removing the confidence check, residual check or trim floor made the
+## corresponding support-cut assertion fail.
 
 import std/[assertions, math, strutils]
 import processSEG/qc/breakrule
@@ -43,16 +44,17 @@ proc main*() =
     doAssert not isComparable(100.0, 1.0, 100.0, NaN)
 
   block support_cut:
-    doAssert isSupported(NaN, NaN, NaN, true, NaN), "a kept pick is supported"
-    doAssert isSupported(112.0, ConfidentPick, 100.0, false, NaN), "NaN sigma uses trim floor"
-    doAssert isSupported(88.0, 1.0, 100.0, false, 1.0), "trim floor is inclusive on either side"
-    doAssert isSupported(124.0, 1.0, 100.0, false, 8.0), "sigma cut is inclusive"
-    doAssert not isSupported(124.25, 1.0, 100.0, false, 8.0), "outside the sigma cut"
-    doAssert not isSupported(87.75, 1.0, 100.0, false, NaN), "outside the trim floor"
-    doAssert not isSupported(100.0, 0.49, 100.0, false, 8.0), "low confidence cannot support"
-    doAssert not isSupported(100.0, NaN, 100.0, false, 8.0)
-    doAssert not isSupported(NaN, 1.0, 100.0, false, 8.0)
-    doAssert not isSupported(100.0, 1.0, NaN, false, 8.0)
+    doAssert not isSupported(NaN, NaN, NaN, true, NaN), "kept alone is not support"
+    doAssert isSupported(112.0, ConfidentPick, 100.0, true, NaN), "NaN sigma uses trim floor"
+    doAssert isSupported(88.0, 1.0, 100.0, true, 1.0), "trim floor is inclusive on either side"
+    doAssert isSupported(124.0, 1.0, 100.0, true, 8.0), "sigma cut is inclusive"
+    doAssert not isSupported(124.25, 1.0, 100.0, true, 8.0), "outside the sigma cut"
+    doAssert not isSupported(87.75, 1.0, 100.0, true, NaN), "outside the trim floor"
+    doAssert not isSupported(100.0, 0.49, 100.0, true, 8.0), "low confidence cannot support"
+    doAssert not isSupported(100.0, NaN, 100.0, true, 8.0)
+    doAssert not isSupported(NaN, 1.0, 100.0, true, 8.0)
+    doAssert not isSupported(100.0, 1.0, NaN, true, 8.0)
+    doAssert not isSupported(100.0, 1.0, 100.0, false, 8.0), "a pick the fit dropped"
 
   block station_order:
     let lines = [2.0, 1.0, NaN, 1.0, 2.0, 1.0, NaN, 2.0, 3.0]

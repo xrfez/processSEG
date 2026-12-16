@@ -111,10 +111,12 @@ func isComparable*(pickMs, confidence, modelMs, bandMs: float64): bool {.inline.
 
 func isSupported*(pickMs, confidence, modelMs: float64; kept: bool;
     sigmaMs: float64): bool {.raises: [].} =
-  ## A pick kept by the fit, or a confident pick within the inclusive trim cut of its
-  ## model time. An unknown scatter uses the trim floor.
-  kept or (confidence >= ConfidentPick and
-    abs(pickMs - modelMs) <= max(TrimFloorMs, TrimSigmas * sigmaMs))
+  ## Whether a first-pass pick supports the expected range (`expectedRange`'s `supported`):
+  ## kept by the record's trimmed fit, of confidence from `ConfidentPick`, and within
+  ## `max(TrimFloorMs, TrimSigmas * sigmaMs)` of its model time, the boundary included. A NaN
+  ## scatter counts as 0, so the cut is `TrimFloorMs`; a NaN pick or model time is not within it.
+  kept and confidence >= ConfidentPick and
+    abs(pickMs - modelMs) <= max(TrimFloorMs, TrimSigmas * (if sigmaMs.isNaN: 0.0 else: sigmaMs))
 
 func stationLines*(line, point: openArray[float64]; eligible: openArray[bool]):
     seq[seq[int]] =
