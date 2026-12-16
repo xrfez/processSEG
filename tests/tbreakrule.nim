@@ -8,6 +8,11 @@
 ## support"; removing the confidence check, residual check or trim floor made the
 ## corresponding support-cut assertion fail. With `kept or`, the parity cases against the
 ## previous inline cut fail first: "kept true, confidence 1.0, pick 130.0, sigma nan: true".
+## The rule's previous implementation's own maths cases follow: a healthy record (one and
+## sixty seeds), a source shifted sideways or a constant on a ring of receivers, a partial
+## ring, stations along their line and the range where the two passes stop agreeing. Seen
+## fail, run without the blocks above: LimitSigmas 1, "limit 12.0"; StatementSigmas 20, the
+## 200 ft shift says "{}".
 
 import std/[assertions, math, strutils]
 import processSEG/qc/breakrule
@@ -25,6 +30,67 @@ proc checkBits(rule: BreakRule; expected: array[10, uint64]; label: string) =
       doAssert bits == expected[i], label & "." & field & ": got " & toHex(bits) &
         ", expected " & toHex(expected[i])
       inc i
+
+type
+  Lcg = object
+    state: uint64
+
+  Line = object
+    pick, conf, model, offs: seq[float64]
+
+  Ring = object
+    pick, conf, model: seq[float64]
+    g: RuleGeometry
+
+proc next(r: var Lcg): float64 =
+  ## Uniform in [0, 1).
+  r.state = r.state * 6364136223846793005'u64 + 1442695040888963407'u64
+  float64(r.state shr 11) / 9007199254740992.0
+
+proc normal(r: var Lcg; sigma: float64): float64 =
+  ## About normal: the sum of twelve uniforms.
+  var s = -6.0
+  for i in 0 ..< 12: s += r.next
+  s * sigma
+
+proc line(n: int; sigma: float64; seed: uint64): Line =
+  ## A line of `n` stations: model 20 ms + 0.4 ms a metre, picks with `sigma` of scatter.
+  var r = Lcg(state: seed)
+  for i in 0 ..< n:
+    let x = 100.0 + 10.0 * float64(i)
+    result.offs.add x
+    result.model.add 20 + 0.4 * x
+    result.pick.add result.model[i] + r.normal(sigma)
+    result.conf.add 1.0
+
+proc oneLine(n: int): RuleGeometry =
+  var ids = newSeq[int](n)
+  for i in 0 ..< n: ids[i] = i
+  RuleGeometry(eligible: newSeq[bool](0), lines: @[ids], azimuth: newSeq[float64](0))
+
+proc flagCount(r: BreakRule; model, neighbours: bool): int =
+  for i in 0 ..< r.flagged.len:
+    if (model and r.offModel[i]) or (neighbours and r.offNeighbours[i]): inc result
+
+proc ring(shiftX, constant: float64; spanDeg: float64): Ring =
+  ## Receivers round a source recorded at the origin, 8000 ft/s, the real source `shiftX` feet
+  ## to +x; each pick `constant` ms late. The azimuths cover `spanDeg`.
+  var r = Lcg(state: 7)
+  const n = 360
+  result.g = RuleGeometry(eligible: @[], lines: @[], azimuth: newSeq[float64](n))
+  for i in 0 ..< n:
+    let az = (float64(i) / n) * spanDeg * PI / 180
+    let radius = 1000.0 + 5.0 * float64(i)
+    let (rx, ry) = (radius * cos(az), radius * sin(az))
+    let truth = 20 + sqrt((rx - shiftX) ^ 2 + ry ^ 2) / 8000 * 1000
+    result.model.add 20 + radius / 8000 * 1000
+    result.pick.add truth + constant + r.normal(2)
+    result.conf.add 1.0
+    result.g.azimuth[i] = az
+
+func everyPickIsMs(r: BreakRule): float64 =
+  ## The whole milliseconds a constant is said with, negative when early; NaN when none is said.
+  if lkConstant in r.statement: round(r.constantMs) else: NaN
 
 proc main*() =
   block guide_and_comparability:
@@ -204,5 +270,105 @@ proc main*() =
     let collinear = applyRule(picks, confidence, model, g)
     doAssert collinear.leanMs.isNaN and collinear.earlyTowardDeg.isNaN
     doAssert lkSide notin collinear.statement
+
+  block guide_window_follows_the_scatter:
+    doAssert guideWindowMs(-Inf) == GuideMaxMs
+    doAssert guideWindowMs(3) == GuideMinMs
+    doAssert guideWindowMs(GuideMinMs / GuideSigmas) == GuideMinMs
+    doAssert guideWindowMs(12.5) == 50
+    doAssert guideWindowMs(GuideMaxMs / GuideSigmas) == GuideMaxMs
+    doAssert guideWindowMs(40) == GuideMaxMs
+
+  block a_healthy_record_flags_almost_nothing:
+    let d = line(400, 10, 1)
+    let r = applyRule(d.pick, d.conf, d.model, oneLine(400))
+    doAssert r.nComparable == 400 and r.nNoBreak == 0
+    doAssert abs(r.sigmaMs - 10) < 2, "sigma " & $r.sigmaMs
+    doAssert r.limitMs > 26 and r.limitMs < 35, "limit " & $r.limitMs
+    var fixed = 0
+    for i in 0 ..< 400:
+      if abs(d.pick[i] - d.model[i]) > 12: inc fixed
+    doAssert fixed > 400 div 10, "the premise: a fixed 12 ms flags " & $fixed
+    doAssert r.nFlagged <= 4, "healthy record: " & $r.nFlagged & " flagged"
+    # and over many records: the neighbour rule adds next to nothing to the model's 3 sigmas
+    var worst, neighbours = 0
+    for seed in 1'u64 .. 60:
+      let h = line(400, 10, seed * 7919)
+      var g = oneLine(400)
+      g.ownSigmaMs = 10
+      let q = applyRule(h.pick, h.conf, h.model, g)
+      worst = max(worst, q.nFlagged)
+      neighbours += q.nOffNeighbours
+    doAssert worst <= 4 and neighbours <= 6, "healthy records: worst " & $worst & " flagged, " &
+      $neighbours & " off their neighbours in 60"
+    doAssert r.statement == {}
+    doAssert r.nFlagged == r.flagCount(true, true), "the count is the flags"
+
+  block a_source_shifted_sideways_gives_the_lean_and_its_sign:
+    let east = ring(200, 0, 360)
+    let r = applyRule(east.pick, east.conf, east.model, east.g)
+    doAssert lkSide in r.statement and lkConstant notin r.statement, $r.statement
+    doAssert abs(r.leanMs - 25) < 6, "lean " & $r.leanMs
+    # the real source is at +x: the picks are earliest where the receivers are
+    doAssert abs(r.earlyTowardDeg) < 15, "earliest towards " & $r.earlyTowardDeg
+    let west = ring(-200, 0, 360)
+    let w = applyRule(west.pick, west.conf, west.model, west.g)
+    doAssert abs(abs(w.earlyTowardDeg) - 180) < 15, "earliest towards " & $w.earlyTowardDeg
+    let late = ring(0, 30, 360)
+    let l = applyRule(late.pick, late.conf, late.model, late.g)
+    doAssert lkConstant in l.statement and lkSide notin l.statement, $l.statement
+    doAssert l.everyPickIsMs == 30, "every pick is late by " & $l.constantMs
+    let early = ring(0, -30, 360)
+    let e = applyRule(early.pick, early.conf, early.model, early.g)
+    doAssert e.everyPickIsMs == -30, "every pick is early by " & $e.constantMs
+    let healthy = ring(0, 0, 360)
+    doAssert applyRule(healthy.pick, healthy.conf, healthy.model, healthy.g).statement == {}
+    let part = ring(200, 0, 120)
+    doAssert applyRule(part.pick, part.conf, part.model, part.g).statement == {},
+      "azimuths over 120 degrees say nothing"
+
+  block stations_are_taken_along_their_line:
+    # points out of file order, two lines, one point unknown
+    let lines = [2.0, 1, 2, 1, 2, 1]
+    let points = [30.0, 20, 10, 10, 20, 30]
+    let eligible = [true, true, true, true, true, false]
+    let g = stationLines(lines, points, eligible)
+    doAssert g == @[@[3, 1], @[2, 4, 0]], $g
+    let unknown = stationLines([NaN, NaN, NaN], [NaN, 3, 1], [true, true, true])
+    doAssert unknown == @[@[0, 1, 2]], "an unknown point keeps the file order: " & $unknown
+
+  block the_range_ends_where_the_two_passes_stop_agreeing:
+    # 400 traces to 4090 m: breaks both passes agree on for half the traces out to 2000 m, and
+    # beyond it a guided pick near the model on 1 trace in 4 (noise the window held, which the
+    # first pass did not see there): more than a fifth, so only the agreed picks end the range.
+    # The 98th percentile of the kept picks' offsets would run to the far end. (Here the picks
+    # seen near the model are those kept.)
+    var offs: seq[float64]
+    var eligible, kept, agreed: seq[bool]
+    for i in 0 ..< 400:
+      offs.add 100.0 + 10.0 * float64(i)
+      eligible.add true
+      let near = offs[i] <= 2000
+      kept.add (if near: i mod 2 == 0 else: i mod 4 == 0)
+      agreed.add near and i mod 2 == 0
+    let r = expectedRange(offs, eligible, kept, agreed)
+    doAssert r >= 1900 and r <= 2100, "the range ends at " & $r
+    var held: seq[float64]
+    for i in 0 ..< 400:
+      if kept[i]: held.add offs[i]
+    doAssert held[int(0.98 * float64(held.len)) - 1] > 3500, "the premise"
+    doAssert expectedRange(offs, eligible, kept, kept) > 3500, "guided picks alone: the far end"
+    # a range with no supported pick has no end; neither a stretch where few breaks are seen
+    # (noise, dead traces) nor one the passes do not agree on (breaks the model misses) ends it
+    # while supported picks go on beyond it
+    doAssert expectedRange(offs, eligible, kept, newSeq[bool](400)).isNaN
+    var gap = kept
+    for i in 50 ..< 100: gap[i] = false
+    doAssert expectedRange(offs, eligible, gap, agreed) >= 1900,
+      "a stretch where few breaks are seen, with agreed picks beyond it, ends the range at " &
+      $expectedRange(offs, eligible, gap, agreed)
+    var missed = agreed
+    for i in 50 ..< 100: missed[i] = false
+    doAssert expectedRange(offs, eligible, kept, missed) >= 1900
 
 when isMainModule: main()
