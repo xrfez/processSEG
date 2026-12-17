@@ -63,7 +63,7 @@
 ## - `processSEG/vibroseis/sweeptrack`: vibrator signals against sweep time: phase, fundamental,
 ##   harmonics, THD, peak and frequency (`SweepTrackPlan`, `trackInto`);
 ## - `processSEG/vibroseis/sweepedge`: the top frequency of a reference sweep (`readTop`,
-##   `TopReading`, `TopReason`);
+##   `TopReading`, `TopReason`; `lineTopHz`, `markedTopHz`, `roundedTop`);
 ## - `processSEG/vibroseis/recfilter`: a reference through a recorder's filter, its bulk delay backed out
 ##   (`RecordingFilter`, `applyRecordingFilter`, `suggestedShift`);
 ## - `processSEG/vibroseis/crosscorrelate`: a signal against its reference: correlation over lags,
@@ -71,7 +71,8 @@
 ## - `processSEG/vibroseis/matchpeak`: the correlation envelope's peak, its time shift and the
 ##   correlation's phase there (`matchOf`, `peakAt`, `rotationOf`);
 ## - `processSEG/vibroseis/vibqc`: vibrator QC of a record: roles, ground force from M and B, limits,
-##   summaries (`VibUnit`, `analyzeVibrators`);
+##   summaries (`VibUnit`, `analyzeVibrators`); a trace shorter than its reference (`shortEndMs`,
+##   `recordedPct`); recorded against formed ground force (`forceAgreement`);
 ## - `processSEG/continuous/slice`: continuous recordings cut into records at shot times
 ##   (`planSlices`, `extractInto`);
 ## - `processSEG/survey/patch`: receiver patches of an X survey, template and distance box

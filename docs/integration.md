@@ -526,10 +526,21 @@ keeps the assignment with the file). processSEG fills each plot's buffers, value
   peak and mean THD, and in `.summary` their average and worst window with its time. Judged
   points only, so `limits` leaves out the tapers or an empty tail; a window cut short by
   the judged range is kept when its points span `minFill` of it.
-- **A trace shorter than its reference:** its end is zeros, measured as force 0 and failed.
-  Pass the trace's own end (the last sample's time less half a window) as `VibLimits.toMs`
-  to `analyzeVibrators`, `summarize`, `limitFlagsInto`, `judgedInto` and `windowStats`; the
-  library does not find it from the samples.
+- **A trace shorter than its reference** can fail QC because the zero padding reads as
+  zero force. Find the shortest of the unit's GF, M and B rows and pass its sample count
+  to `shortEndMs`. It uses the local reference frequency to estimate the window length
+  and returns the time of the last point whose estimated window fits. When the frequency
+  changes, the actual window can still extend into the padding.
+  For a finite cutoff, pass it as `VibLimits.toMs` to `analyzeVibrators`, `summarize`,
+  `limitFlagsInto`, `judgedInto` and `windowStats`. `recordedPct` gives the share of the
+  sweep that is then judged.
+  If no window fits the shorter row, `shortEndMs` returns NaN. Skip QC for that row or
+  judge an empty interval (`fromMs > toMs`). Passing NaN to `VibLimits.toMs` removes
+  the upper bound.
+- **Recorded against formed GF:** when the recorder wrote the ground force from its own
+  masses, `forceAgreement` of the two forces' `windowStats` and tracks gives the level
+  ratio's range along the sweep and the largest phase difference of a window; `mismatch`
+  (over 3 dB or 10°) says the typed masses tell another story. The words are the viewer's.
 - **THD in the sweep's band:** `TrackParams(harmonicBandHz: edge)` makes THD the controller's
   distortion: give the edge in Hz **from the sweep's design** for QC. `harmonicBandAuto: true`
   sets it at `SweepReference.topFrequencyHz` inside `trackInto` instead (reported in
@@ -538,7 +549,11 @@ keeps the assignment with the file). processSEG fills each plot's buffers, value
   sweep's end (a recorded pilot with listen time and 1-5 % noise reads 5-6 % high), an end
   taper over 1 s (4-8 % low), a short steep exponential sweep (several times too high), or a
   reference cut short (it follows the cut). Show it as an editable suggestion, and warn when it
-  differs from `largestChordHz` (a lower bound of the top) by more than 2 %. THD sums the harmonics with `k·f` at or below
+  differs from `largestChordHz` (a lower bound of the top) by more than 2 %. `readTop`
+  (module `vibroseis/sweepedge`) reads the top from the reference's samples; where it is
+  marked uncertain, `markedTopHz` takes the median of the `plausible` ones of it,
+  `lineTopHz` and a third estimate (such as `topFrequencyHz`), and `roundedTop` rounds the
+  edge to a whole hertz or a tenth. THD sums the harmonics with `k·f` at or below
   the edge (up to 16, `harmonics` ignored), where the default sums 2-5 to 0.8 of Nyquist. It
   is 0 where no harmonic is in band (above half the edge) and NaN where harmonics are in band
   and none could be measured (past 0.8 of Nyquist; with `thAllThatFit` the measured ones are
@@ -554,8 +569,8 @@ keeps the assignment with the file). processSEG fills each plot's buffers, value
   at 2 ms) or all that fit (`thAllThatFit`, with the count per point; up to 16 harmonics);
   peak force is the largest |GF| per period of the band-limited signal (within 3e-4 for
   a fundamental up to 0.8 of Nyquist); the window is 4
-  periods of the fundamental but at least 100 ms (an even count of periods), points every
-  10 ms.
+  periods of the fundamental but at least 100 ms (an even count of periods; `windowCycles`
+  gives the count at a frequency, the same rule the track uses), points every 10 ms.
 - **Where values are NaN:** outside the sweep (where the reference is more than 40 dB
   below its peak), within half a window of its ends, a harmonic above 0.8 of Nyquist (and
   THD, by default, where one of its harmonics is), a window holding a NaN or infinite

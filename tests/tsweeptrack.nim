@@ -8,7 +8,13 @@
 ## of a reference, THD's harmonics and their count, a reference whose phase
 ## steps back. On the example
 ## files (skipped when absent): a recorded pilot against itself and against
-## its law.
+## its law. The exported window rule (`windowCycles`) at its edges, and the
+## same counts as the track's.
+## Seen fail: without the relative 1e-9 edge, 40·(1 + 7.5e-10) Hz gave 6, not 4.
+## Seen fail: without the absolute 1e-9 in the ceiling, 60·(1 + 1e-10) Hz gave 8.
+## Seen fail: without the 1e18 cap, an infinite frequency raised OverflowDefect.
+## Seen fail: with the tracker's frequency raised by 1e-3, point 433's cyclesAt
+## differed from windowCycles.
 
 import std/[assertions, math, os, random]
 import parseSEG, processSEG
@@ -311,6 +317,9 @@ proc main*() =
     doAssert sp.a in 8 .. 22 and abs(float64(sp.b) - (6000 - edge)) <= 2, $sp
     tp.trackInto(pilot, reference, track, ws)
     doAssert track.phaseDeg[0].isNaN and track.amplitude[0][0].isNaN and track.peak[0].isNaN
+    for m in 0 ..< track.len: # the exported rule is the one the track was made with
+      if reference.isMeasured(m):
+        doAssert reference.cyclesAt(m) == windowCycles(tp.params, track.referenceHz[m]), $m
     for m in 0 ..< track.len:
       let t = track.timeMs[m]
       if t > 6000 or t < float64(sp.a):
@@ -843,6 +852,28 @@ proc main*() =
             up.weightAt(tm) - 1) < 1e-3, name & " " & $tm & ": " & $own.phaseDeg[m]
           inc seen
         doAssert name == "noise" or seen > 300, name & ": " & $seen
+
+  block window_cycles:
+    # Every input a sweep meets: the defaults (4 periods, at least 100 ms),
+    # the 1e-9 edges, no frequency (NaN, 0, < 0), no minimum, a frequency too
+    # high for an int count.
+    let p = TrackParams()
+    doAssert windowCycles(p, 25.0) == 4 and windowCycles(p, 40.0) == 4
+    doAssert windowCycles(p, 40.0 * (1 + 7.5e-10)) == 4 # 4 + 3e-9 periods: 4, not 6
+    doAssert windowCycles(p, 40.0 * (1 + 2e-9)) == 6
+    doAssert windowCycles(p, 50.0) == 6 and windowCycles(p, 60.0) == 6
+    doAssert windowCycles(p, 60.0 * (1 + 1e-10)) == 6 # a rounding past 6: still 6
+    doAssert windowCycles(p, 60.0 * (1 + 1e-8)) == 8
+    doAssert windowCycles(p, 61.0) == 8 and windowCycles(p, 250.0) == 26
+    doAssert windowCycles(TrackParams(cycles: 3), 35.0) == 4 # even, from an odd cycles
+    doAssert windowCycles(TrackParams(cycles: 3), 30.0) == 3
+    for f in [NaN, 0.0, -50.0, -Inf]: doAssert windowCycles(p, f) == 4, $f
+    doAssert windowCycles(TrackParams(minWindowMs: 0), 1000.0) == 4
+    doAssert windowCycles(TrackParams(minWindowMs: 0), Inf) == 4 # 0·Inf is NaN
+    doAssert windowCycles(p, Inf) == high(int) - 1
+    doAssert windowCycles(p, 1e19) == high(int) - 1
+    let c = windowCycles(p, 9.99e18) # just below: a count
+    doAssert c mod 2 == 0 and float64(c) >= 9.98e17 and float64(c) < 1e18, $c
 
   block new_parameters_refused:
     for w in [-1.0, NaN, Inf, 2e6]:
