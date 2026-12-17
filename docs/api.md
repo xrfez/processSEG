@@ -68,8 +68,10 @@ These hold throughout; a row below only mentions what departs from them.
   reserved, applying a plan, a pool job, statistics, spectra, moveout, statics, NMO and
   stacking allocate nothing. What allocates: the constructors (`compile`, `init*Plan`,
   `newProcessPool`, `initVelocityField`, `initStackAccumulator`, the velocity parsers),
-  `reserve` when it grows, `bruteStack`, `fitShot` (a little scratch per call) and
-  results returned as `seq` (`flaggedRows`, `knots`).
+  `reserve` when it grows, `bruteStack`, `fitShot` (a little scratch per call),
+  scratch storage for `expectedRange`, `stationLines` and `applyRule` (the last two also return the
+  `seq`s the caller keeps), and results returned as
+  `seq` (`flaggedRows`, `knots`).
 - **Sample types.** Every kernel is generic over parseSEG's `SampleType` (`float32` or
   `float64`). Plans that hold tables in the sample type take it as their first argument
   (`initFilterPlan(float32, ...)`, `flow.compile(float64, ...)`) and apply to that type
@@ -493,6 +495,26 @@ Which first-break picks a model is fitted to. `medianLineStart` ranks the confid
 | `medianLineStart(offs, pickMs, confident)` | Confident picks with a known offset, and their distance from the robust line, nearest first. Empty for fewer than two. `ValueError` when `offs`, `pickMs` and `confident` differ in length. |
 | `trimmedModel(offsetAbs, pickMs, confidence, fit)` | The trimmed model. The last call of `fit` is the model kept: a rejected restart refits the first set, so the caller's view of the last fit is that one. `ValueError` when `offsetAbs`, `pickMs` and `confidence` differ in length. |
 | `keepSecond(beyond, sigmaOne, sigmaTwo)` | A second segment stays when `beyond` is at least `MinSecondPicks` and `sigmaTwo` is below `SecondGain` of `sigmaOne`, by at least `SecondGainMs`. NaN sigmas do not. |
+
+## qc/breakrule: first-break quality control
+
+Judge first-break picks against model times in milliseconds. Per-trace arrays share the
+record's trace order. Pass a NaN time for an unknown pick or model time. Absolute offsets
+use the same distance unit throughout the record.
+
+| Proc or type | What |
+|---|---|
+| `guideWindowMs(sigmaMs)` | Guided search half-window in ms. Clamp `GuideSigmas * sigmaMs` to `GuideMinMs .. GuideMaxMs`. An unknown or non-positive sigma gives `GuideMaxMs`. |
+| `isComparable(pickMs, confidence, modelMs, bandMs)` | The pick reaches `ConfidentPick` and its absolute residual is strictly below the half-window `bandMs`. |
+| `isSupported(pickMs, confidence, modelMs, kept, sigmaMs)` | Whether a first-pass pick is kept by the trimmed fit, reaches `ConfidentPick` and lies within `max(TrimFloorMs, TrimSigmas * sigmaMs)` of the model time, including the boundary. All three must hold. A NaN sigma counts as 0, so the cut is `TrimFloorMs`. |
+| `stationLines(line, point, eligible)` | Group eligible rows by receiver line in ascending order, with unknown lines in one group first. Sort each group by receiver point, preserving file order if any point in the group is unknown. Use NaN for unknown lines and points. The three arrays have equal lengths. |
+| `expectedRange(offsetAbs, eligible, seen, supported)` | Bin the known, eligible offsets into `RangeBins` bins and merge sparse bins using `RangeBinTraces`. The range reaches the farthest bin with a comparable guided pick on at least `RangeShare` of its traces, capped at `RangeSupportedPercentile` of supported offsets. With no such bin use that percentile. With no supported offsets return NaN. The four arrays have equal lengths. |
+| `RuleGeometry` | Optional `eligible` mask, receiver `lines` from `stationLines`, `azimuth` in radians counter-clockwise from +x, `offsetAbs` and `rangeMax`, first-pass `firstMs` and `firstConf`, and own-fit `ownSigmaMs` and `ownComparable`. `guideWindowMs` is the half-window used to judge picks. Empty columns omit that geometry or evidence. An empty `lines` uses record order; NaN `rangeMax` leaves the range open. |
+| `applyRule(pickMs, confidence, modelMs, g, given = false, interceptMs = NaN): BreakRule` | Compare picks against model times. The three input arrays have equal lengths. Prefer a comparable guided pick, then a comparable first-pass pick. The first pass can also qualify as far off if it clears the intercept bound. `given` enables the supplied-model mismatch check. `interceptMs` is the model time at zero offset; NaN omits the earliest arrival bound. |
+| `BreakRule` | Per-trace `comparable`, `noBreak`, `beyond`, `farOff`, `offModel`, `offNeighbours`, `flagged` and `firstPick` masks, with corresponding `nComparable`, `nNoBreak`, `nBeyond`, `nFarOff`, `nOffModel`, `nOffNeighbours`, `nFlagged`, `nFirstPick` counts and `nInRange`. The result includes `limitMs`, `sigmaMs`, `misfitSigmaMs`, `stationLimitMs`, `stationSigmaMs`, `medianMs`, `constantMs`, `leanMs`, `earlyTowardDeg`, the applied `guideWindowMs`, `mismatch`, and `statement`. The early direction is in degrees counter-clockwise from +x. Unknown measurements are NaN. |
+| `LeanKind` (`lkNone`, `lkConstant`, `lkSide`) | `statement` is a set of findings. It can contain a constant shift, a directional lean, or both. It is empty on a mismatch or when there is no finding. |
+| `LimitFloorMs`, `LimitSigmas`, `StationSigmas`, `NeighbourCount`, `NeighbourReach`, `MinNeighbours`, `DriftMinTraces`, `FarOffMaxMs` | Thresholds for model residuals, station comparisons, drift shoulders and far-off picks. |
+| `MismatchSigmas`, `StatementFloorMs`, `StatementSigmas`, `LeanMinTraces`, `LeanMinSpanDeg`, `MinLeanEigen` | Thresholds for comparing a supplied fit, measuring a constant shift or lean, and deciding whether azimuth coverage supports a lean. |
 
 ## qc/fold: fold maps of a survey
 

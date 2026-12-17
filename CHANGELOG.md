@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `qc/breakrule` adds first-break quality control for a record. `applyRule` returns per-trace verdicts, supplied-model mismatch and residual lean. `guideWindowMs`, `isComparable`, `isSupported`, `stationLines` and `expectedRange` prepare the guided comparison.
+
 ## 0.14.2
 
 - `qc/breakfit`: the trimmed model no longer leaks its mask sequence (Nim 2.4 could overwrite an owned sequence without releasing it).

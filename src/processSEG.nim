@@ -47,6 +47,7 @@
 ## - `processSEG/qc/snr`: windowed SNR per trace, coherence SNR per gather versus time (`windowSnrInto`, `coherenceSnrInto`);
 ## - `processSEG/qc/shotfit`: robust per-shot refraction fit, swapped-geometry flags (`fitShot`);
 ## - `processSEG/qc/breakfit`: robust start and trimmed model of first-break picks (`trimmedModel`);
+## - `processSEG/qc/breakrule`: per-trace first-break verdicts and model checks (`applyRule`);
 ## - `processSEG/pipeline`: `Op`, `Pipeline`, `compile` → `PipelinePlan`, `apply`;
 ## - `processSEG/core/pool`: `ProcessPool`, persistent workers that apply plans;
 ## - `processSEG/adapters`: `chunkMeta` from a prefetch chunk or a trace read, `pilotFromTrace`;
@@ -94,7 +95,7 @@ import processSEG/core/pool
 import processSEG/velocity/[model, formats, moveout]
 import processSEG/statics/elevation
 import processSEG/stack/[nmo, binning, stack]
-import processSEG/qc/[geometry, firstbreak, snr, shotfit, breakfit, fold, record]
+import processSEG/qc/[geometry, firstbreak, snr, shotfit, breakfit, breakrule, fold, record]
 import processSEG/qc/[amplitude, exclusion, signalend]
 import processSEG/vibroseis/[taper, sweep, pilot, correlate, vstack, sweeptrack, sweepedge]
 import processSEG/vibroseis/[crosscorrelate, matchpeak, vibqc, recfilter]
@@ -105,7 +106,7 @@ export types, rows, workspace, basic, mute, plan, spectrum, hilbert, spectrogram
     timeshift, design,
     apply, iir, gain, curves, stats, pipeline, adapters, pool, shift, model,
     formats, moveout, elevation, nmo, binning, stack, batch, geometry, firstbreak, snr,
-    shotfit, breakfit, filescales
+    shotfit, breakfit, breakrule, filescales
 export taper, sweep, pilot, correlate, vstack, slice, patch, fold, record, amplitude, units,
     calibrate, sweeptrack, sweepedge, crosscorrelate, matchpeak, vibqc, recfilter, synth,
     exclusion, signalend, leaptime

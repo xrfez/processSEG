@@ -704,6 +704,8 @@ processSEG's QC modules score this automatically (experimental for land data):
   those farther than `max(12 ms, 3 σ)`, up to five rounds. `keepSecond` is the
   test a second segment must pass. The fit itself stays the caller's (`lineFit`,
   or `fitShot`).
+- [`qc/breakrule`](../src/processSEG/qc/breakrule.nim) compares a record's first-break picks
+  with model times. See the module documentation for the rule and its inputs.
 
 ## Noisy traces and the exclusion area
 
