@@ -609,9 +609,10 @@ func windowCycles*(p: TrackParams, f: float64): int {.raises: [].} =
   ## `minWindowMs`, the smallest even number that is not (an odd count lets a
   ## subharmonic at f/2 into the fundamental). `p` as `validate` accepts it.
   ##
-  ## - `minWindowMs·f/1000` periods within 1e-9 of `cycles` (relative) count
-  ##   as `cycles`, and within 1e-9 (absolute) above an even number as that
-  ##   number: a rounding past an edge does not move it.
+  ## - The count stays at `cycles` until `minWindowMs·f/1000` exceeds it by
+  ##   more than 1e-9 (relative). At each higher even count, the absolute
+  ##   tolerance of 1e-9 applies to half the count, so the window keeps that
+  ##   even count up to 2e-9 periods above it.
   ## - `f` NaN, ≤ 0 or `minWindowMs` 0: `cycles`.
   ## - 1e18 periods or more (`f` infinite among them), a count near the end
   ##   of an `int`: `high(int) - 1`, a window longer than any row.

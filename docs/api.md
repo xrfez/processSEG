@@ -730,7 +730,7 @@ QC](guide/vibrator-qc.md), with the plot each call fills.
 | `track.distortionInto(order, dst)` | `100·A_order / A_1` % per point. `ValueError` for an order outside `2 .. harmonics`. |
 | `compareTracksInto(a, b, phaseDeg, ratioDb)` | Signal `a` against `b` per point: the fundamentals' phase difference (wrapped) and ratio in dB. |
 | `wrapDeg(deg)` | An angle wrapped to (−180, 180]. |
-| `windowCycles(params, f)` | The window's periods at `f` Hz, the rule the tracks use (`cyclesAt`): `cycles`, or the smallest even count reaching `minWindowMs`. A count within 1e-9 of an edge stays on it. NaN, ≤ 0 or `minWindowMs` 0: `cycles`; 1e18 periods or more (`f` infinite): `high(int) - 1`. Never raises. |
+| `windowCycles(params, f)` | The window's periods at `f` Hz, the rule the tracks use (`cyclesAt`). Returns `cycles` until `minWindowMs·f/1000` exceeds it by more than 1e-9 (relative), then the smallest even count reaching `minWindowMs`. At each higher even count, the absolute tolerance of 1e-9 applies to half the count, so the window keeps that even count up to 2e-9 periods above it. Returns `cycles` for NaN or non-positive `f` or zero `minWindowMs`, and `high(int) - 1` for 1e18 periods or more (including infinite `f`). Never raises. |
 
 ## vibroseis/sweepedge: the top frequency of a reference sweep
 
