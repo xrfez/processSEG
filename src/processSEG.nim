@@ -63,7 +63,7 @@
 ## - `processSEG/vibroseis/sweeptrack`: vibrator signals against sweep time: phase, fundamental,
 ##   harmonics, THD, peak and frequency (`SweepTrackPlan`, `trackInto`);
 ## - `processSEG/vibroseis/sweepedge`: the top frequency of a reference sweep (`readTop`,
-##   `TopReading`, `TopReason`);
+##   `TopReading`, `TopReason`; `lineTopHz`, `markedTopHz`, `roundedTop`);
 ## - `processSEG/vibroseis/recfilter`: a reference through a recorder's filter, its bulk delay backed out
 ##   (`RecordingFilter`, `applyRecordingFilter`, `suggestedShift`);
 ## - `processSEG/vibroseis/crosscorrelate`: a signal against its reference: correlation over lags,

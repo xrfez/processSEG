@@ -25,6 +25,11 @@
 ##   rate. A reading is marked uncertain when it exceeds `UncertainFraction` of the frequency.
 ##   Where the fall could not be fitted the error is at least what separates the plateau's edge
 ##   from the last point the envelope reaches.
+##
+## A reading marked uncertain has two other estimates beside it: the line through the
+## frequency track over the flat part, taken to the sweep's end (`lineTopHz`), and the
+## reference's own (`topFrequencyHz`). `markedTopHz` takes the median of those that are
+## `plausible`, and `roundedTop` rounds an edge to a whole hertz or a tenth.
 
 import std/[math, algorithm]
 import ../core/workspace
@@ -495,3 +500,138 @@ proc readTop*(x: openArray[float32]; dtMs: float64; track: SweepTrack;
   if why != tpNone or u > UncertainFraction * est:
     result.uncertain = true
     result.why = if why != tpNone: why else: tpNotSure
+
+# ------------------------------------------------------------- the line's top --
+
+const
+  LineMinPoints = 20   # a line is fitted through at least this many points of the flat part
+  LineKeep = 0.01      # beyond the flat part, the track keeps to the line within this share of f
+  CleanEnd = 0.25      # the points end within this share of a half window of the sweep's end
+  ChordShare = 0.995   # a top below this share of the largest frequency measured is implausible
+  WholeHzShare = 0.005 # a top within this share of a whole hertz is that hertz
+
+func lineFit(xs, ys: openArray[float64]): (float64, float64) {.raises: [].} =
+  # least squares: the intercept and the slope of `ys` against `xs`
+  var sx, sy, sxx, sxy = 0.0
+  for i in 0 ..< xs.len:
+    sx += xs[i]
+    sy += ys[i]
+    sxx += xs[i] * xs[i]
+    sxy += xs[i] * ys[i]
+  let n = float64(xs.len)
+  let d = n * sxx - sx * sx
+  if d == 0: return (sy / n, 0.0)
+  let b = (n * sxy - sx * sy) / d
+  ((sy - b * sx) / n, b)
+
+func lineAt(linear: bool; a1, b1, a2, b2, t: float64): float64 {.inline, raises: [].} =
+  # the fitted line at `t` (s): f against time, or ln f
+  if linear: a1 + b1 * t else: exp(a2 + b2 * t)
+
+proc lineTopHz*(track: SweepTrack; e: SweepExtent; params = TrackParams()): float64 =
+  ## The top frequency of the line through the reference's frequency track over the flat
+  ## part (`f` or `ln f` against time, whichever fits better by its squared misfit in hertz),
+  ## taken to the sweep's measured end with a cosine-squared taper's share added: the estimate
+  ## before `readTop`, not rounded. `track` is the reference's own track and `e` its extent;
+  ## `params` the track's parameters (their `minReferenceDb` and window, `windowCycles`).
+  ##
+  ## - NaN when `e` has no sweep or flat part (a NaN edge), when fewer than 20 points of the
+  ##   flat part have a frequency above 0, or when the estimate is not finite and positive.
+  ## - The sweep's end: the stretch of the track beyond the flat part that keeps within 1 % of
+  ##   the line. Where the measured points stop a half window (within a quarter of it) short
+  ##   of `e`'s end, that end is the sweep's; where they stop for another reason, the sweep
+  ##   ends there, a half window on where the line was lost.
+  ## - The taper's share: a cosine-squared taper goes on past the point the envelope falls to
+  ##   `minReferenceDb` by `s / (1 − s)` of its length to there,
+  ##   `s = 2/π·asin(√(10^(−|dB|/20)))`.
+  ##
+  ## Allocates per call. Raises `ValueError` when `track.timeMs` and `track.referenceHz`
+  ## differ in length, or for `params` that `validate` refuses.
+  if track.timeMs.len != track.referenceHz.len:
+    badParams("lineTopHz: " & $track.timeMs.len & " timeMs, " &
+      $track.referenceHz.len & " referenceHz")
+  validate(params)
+  result = NaN
+  if e.startMs.isNaN or e.endMs.isNaN or e.flatStartMs.isNaN or e.flatEndMs.isNaN: return
+  var ts, fs: seq[float64] = @[]
+  for m in 0 ..< track.len:
+    let (t, f) = (track.timeMs[m], track.referenceHz[m])
+    if not f.isNaN and f > 0 and t >= e.flatStartMs and t <= e.flatEndMs:
+      ts.add t / 1000
+      fs.add f
+  if ts.len < LineMinPoints: return
+  var lf = newSeq[float64](fs.len)
+  for i, f in fs: lf[i] = ln(f)
+  let (a1, b1) = lineFit(ts, fs)
+  let (a2, b2) = lineFit(ts, lf)
+  var e1, e2 = 0.0
+  for i in 0 ..< ts.len:
+    e1 += (a1 + b1 * ts[i] - fs[i]) ^ 2
+    e2 += (exp(a2 + b2 * ts[i]) - fs[i]) ^ 2
+  let linear = e1 <= e2
+  let rising = fs[^1] > fs[0]
+  # the sweep's envelope is measured down to `minReferenceDb` below its peak: a cos² taper
+  # goes on a little past that point (this fraction of its length, of the rest of it)
+  let share = 2 / PI * arcsin(sqrt(pow(10.0, -abs(params.minReferenceDb) / 20)))
+  let more = share / (1 - share)
+  # the sweep's end: the stretch of the track beyond the flat part that keeps to the line (a
+  # window's frequency within 1 % of it), a window longer at most; noise or a transient after
+  # the sweep (or before a sweep that falls) lies beyond it and stretches no taper
+  let (flatStart, flatEnd) = (e.flatStartMs, e.flatEndMs)
+  var edge = if rising: flatEnd else: flatStart
+  var lost = false # the line is lost (not just the end of the measured points)
+  for k in 0 ..< track.len:
+    let m = if rising: k else: track.len - 1 - k
+    let (t, f) = (track.timeMs[m], track.referenceHz[m])
+    if not ((rising and t <= flatEnd) or (not rising and t >= flatStart)):
+      if (rising and t > e.endMs) or (not rising and t < e.startMs): break
+      if f.isNaN: break
+      if abs(f - lineAt(linear, a1, b1, a2, b2, t / 1000)) > LineKeep * f:
+        lost = true
+        break
+      edge = t
+  let endHz = max(1.0, if rising: fs[^1] else: fs[0])
+  let slack = 500.0 * float64(windowCycles(params, endHz)) / endHz
+  # the measured points end a half window short of the sweep's own end: the sweep's end is
+  # then known (`endMs`); where they stop for another reason the sweep ends about there
+  # (a half window on where the line was lost: its taper is down in the noise)
+  let toEnd = abs((if rising: e.endMs - edge else: edge - e.startMs) - slack)
+  let clean = toEnd <= CleanEnd * slack
+  let reach = if lost: slack else: 0.0
+  let endMs = if clean: e.endMs else: min(e.endMs, edge + reach)
+  let startMs = if clean: e.startMs else: max(e.startMs, edge - reach)
+  let at = (if rising: endMs + more * max(0.0, endMs - flatEnd)
+    else: startMs - more * max(0.0, flatStart - startMs)) / 1000
+  let est = lineAt(linear, a1, b1, a2, b2, at)
+  if est > 0 and est < Inf: result = est
+
+func plausible*(hz, chordHz, nyquistHz: float64): bool {.raises: [].} =
+  ## Whether `hz` can be a sweep's top frequency: above 0, below half the sampling rate
+  ## (`nyquistHz`) and not below 0.995 of the largest frequency measured (`chordHz`, such as
+  ## the reference's `largestChordHz`; NaN: none is known). False for a NaN `hz`.
+  hz > 0 and hz < nyquistHz and (chordHz.isNaN or hz >= ChordShare * chordHz)
+
+func markedTopHz*(readHz, lineHz, libraryHz, chordHz, nyquistHz: float64): float64 {.
+    raises: [].} =
+  ## The band's edge when the reading (`readTop`) is marked uncertain: the median of those of
+  ## the reading `readHz`, the line's top `lineHz` (`lineTopHz`) and the library's estimate
+  ## `libraryHz` (such as `topFrequencyHz`) that are `plausible`; of two, their mean; NaN when
+  ## none is. Allocates nothing.
+  var c: array[3, float64] # the plausible ones, in order (`sort` would allocate)
+  var n = 0
+  for v in [readHz, lineHz, libraryHz]:
+    if plausible(v, chordHz, nyquistHz):
+      var j = n
+      while j > 0 and c[j - 1] > v:
+        c[j] = c[j - 1]
+        dec j
+      c[j] = v
+      inc n
+  if n == 0: NaN elif n == 2: 0.5 * (c[0] + c[1]) else: c[n div 2]
+
+func roundedTop*(est: float64): float64 {.raises: [].} =
+  ## `est` (Hz) rounded to a whole hertz when it lies within 0.5 % of one (a designed 6 to
+  ## 220 Hz sweep reads 220, not 220.4), else to a tenth. NaN stays NaN; a value of 0 or
+  ## below goes to a tenth.
+  let whole = round(est)
+  if abs(est - whole) <= WholeHzShare * est: whole else: round(est * 10) / 10

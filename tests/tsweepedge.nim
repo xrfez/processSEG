@@ -6,11 +6,21 @@
 ## gives no top, a fall that cannot be fitted, an uncertainty above
 ## UncertainFraction.
 ##
+## The line's top (`lineTopHz`) matches its original arithmetic bit for bit on
+## tracked and bare tracks, its window being `windowCycles` (D61), with the edges
+## its doc names: no track, 19 and 20 points, a NaN edge, holes, the line lost,
+## a falling sweep, no top, `minReferenceDb`, refusals. `plausible`,
+## `markedTopHz` (any order, none to three, no allocation) and `roundedTop`
+## at their limits.
+##
 ## Broke one line and saw this fail, then restored: notBefore's max turned
-## into min; weighShapes's weight sign flipped; readTop's direction sign flipped.
+## into min; weighShapes's weight sign flipped; readTop's direction sign flipped;
+## lineTopHz's 20 points, its 1 % and its positive-top check; plausible's 0.995;
+## markedTopHz's mean of two and its ordering; roundedTop's 0.005.
 
 import std/[algorithm, assertions, math, random]
 import processSEG
+import utils/allocs
 
 # The original arithmetic, under other names.
 const
@@ -462,6 +472,69 @@ proc srcReadTop(x: openArray[float32]; dtMs: float64; track: SweepTrack;
     result.uncertain = true
     result.why = if why.len > 0: why else: "the end of the sweep is not sure enough"
 
+# The line's top as it was written, under another name; its window is
+# `windowCycles`, the one window rule (D61).
+func srcLineTopHz(track: SweepTrack; e: SweepExtent): float64 =
+  result = NaN
+  if e.startMs.isNaN or e.endMs.isNaN or e.flatStartMs.isNaN or e.flatEndMs.isNaN: return
+  var ts, fs: seq[float64] = @[]
+  for m in 0 ..< track.len:
+    let (t, f) = (track.timeMs[m], track.referenceHz[m])
+    if not f.isNaN and f > 0 and t >= e.flatStartMs and t <= e.flatEndMs:
+      ts.add t / 1000
+      fs.add f
+  if ts.len < 20: return
+  func line(xs, ys: seq[float64]): (float64, float64) =
+    var (sx, sy, sxx, sxy) = (0.0, 0.0, 0.0, 0.0)
+    for i in 0 ..< xs.len:
+      sx += xs[i]
+      sy += ys[i]
+      sxx += xs[i] * xs[i]
+      sxy += xs[i] * ys[i]
+    let n = float64(xs.len)
+    let d = n * sxx - sx * sx
+    if d == 0: return (sy / n, 0.0)
+    let b = (n * sxy - sx * sy) / d
+    ((sy - b * sx) / n, b)
+  var lf: seq[float64] = @[]
+  for f in fs: lf.add ln(f)
+  let (a1, b1) = line(ts, fs)
+  let (a2, b2) = line(ts, lf)
+  var (e1, e2) = (0.0, 0.0)
+  for i in 0 ..< ts.len:
+    e1 += (a1 + b1 * ts[i] - fs[i]) ^ 2
+    e2 += (exp(a2 + b2 * ts[i]) - fs[i]) ^ 2
+  let rising = fs[^1] > fs[0]
+  let share = 2 / PI * arcsin(sqrt(pow(10.0, -abs(TrackParams().minReferenceDb) / 20)))
+  let more = share / (1 - share)
+  func predict(t: float64): float64 =
+    if e1 <= e2: a1 + b1 * t else: exp(a2 + b2 * t)
+  let (p0, flatStart, flatEnd) = (TrackParams(), e.flatStartMs, e.flatEndMs)
+  var edge = if rising: flatEnd else: flatStart
+  var lost = false
+  for k in 0 ..< track.len:
+    let m = if rising: k else: track.len - 1 - k
+    let (t, f) = (track.timeMs[m], track.referenceHz[m])
+    if not ((rising and t <= flatEnd) or (not rising and t >= flatStart)):
+      if (rising and t > e.endMs) or (not rising and t < e.startMs): break
+      if f.isNaN: break
+      if abs(f - predict(t / 1000)) > 0.01 * f:
+        lost = true
+        break
+      edge = t
+  let endHz = max(1.0, if rising: fs[^1] else: fs[0])
+  let slack = 500.0 * float64(windowCycles(p0, endHz)) / endHz
+  let toEnd = abs((if rising: e.endMs - edge else: edge - e.startMs) - slack)
+  let clean = toEnd <= 0.25 * slack
+  let reach = if lost: slack else: 0.0
+  let endMs = if clean: e.endMs else: min(e.endMs, edge + reach)
+  let startMs = if clean: e.startMs else: max(e.startMs, edge - reach)
+  let at = (if rising: endMs + more * max(0.0, endMs - flatEnd)
+    else: startMs - more * max(0.0, flatStart - startMs)) / 1000
+  let est = if e1 <= e2: a1 + b1 * at else: exp(a2 + b2 * at)
+  if not (est > 0 and est < Inf): return
+  result = est
+
 proc sentence(w: TopReason): string =
   case w
   of tpNone: ""
@@ -678,5 +751,118 @@ proc main*() =
     bad.referenceHz.setLen(4)
     doAssertRaises(ValueError):
       discard readTop(newSeq[float32](80), 2.0, bad, SweepExtent())
+
+  block line_top:
+    # The line's top against the arithmetic as it was written, bit for bit, on tracked
+    # sweeps (up, down, a law in dB per octave, a cut record, noise after the end) and on
+    # bare tracks with the edges the doc names.
+    proc check(label: string; track: SweepTrack; e: SweepExtent) =
+      let a = lineTopHz(track, e)
+      let b = srcLineTopHz(track, e)
+      doAssert sameFloat(a, b), label & ": " & $a & " / " & $b
+    var finite = 0
+    proc checkSweep(label: string; spec: SweepSpec; cut = 1.0; noise = 0.0) =
+      var x = spec.sweepSamples(float32)
+      if cut < 1: x.setLen(int(float64(x.len) * cut))
+      if noise > 0:
+        var rng = initRand(11)
+        x.setLen(x.len + 1500)
+        for v in x.mitems: v += float32(noise * gauss(rng))
+      let r = tracked(x, spec.dtMs)
+      check(label, r.track, r.extent)
+      if lineTopHz(r.track, r.extent) > 0: inc finite
+    let tap = initSweepTaper(200, 200, tpCos2)
+    checkSweep("up", linearSweep(8, 80, 4000, 2, tap))
+    checkSweep("down", linearSweep(80, 8, 4000, 2, tap))
+    checkSweep("db per octave", dbPerOctaveSweep(6, 90, 5000, 1, 3, tap))
+    checkSweep("cut", linearSweep(8, 80, 4000, 2, tap), cut = 0.8)
+    checkSweep("noise after", linearSweep(10, 70, 4000, 2, tap), noise = 0.05)
+    var rng = initRand(5)
+    for i in 0 ..< 6:
+      let te = 60.0 + rng.rand(400.0)
+      let (f1, f2) = (6.0 + rng.rand(10.0), 40.0 + rng.rand(60.0))
+      let spec = if i mod 2 == 0: linearSweep(f1, f2, 2.0 * float64(1500 + rng.rand(1500)), 2,
+          initSweepTaper(te, te, tpCos2))
+        else: dbPerOctaveSweep(f2, f1, 4000, 2, rng.rand(4.0), initSweepTaper(te, te, tpCos2))
+      checkSweep("rand " & $i, spec)
+    doAssert finite >= 9, "tracked sweeps with a top: " & $finite
+
+    # A clean rising track: the top lies past the flat part's end, near the line's value.
+    let ext = SweepExtent(startMs: 0, endMs: 1000, flatStartMs: 100, flatEndMs: 900)
+    var up = bareTrack(101, 0)
+    for i in 0 ..< up.len: up.referenceHz[i] = 10 + 0.05 * up.timeMs[i]
+    let top = lineTopHz(up, ext)
+    doAssert top > 55 and top < 70, $top
+    check("bare up", up, ext)
+    # No track, a short row (19 points of the flat part), NaN edges, NaN or zero points.
+    doAssert lineTopHz(SweepTrack(), ext).isNaN
+    let short = SweepExtent(startMs: 0, endMs: 1000, flatStartMs: 100, flatEndMs: 280)
+    doAssert lineTopHz(up, short).isNaN, "19 points"
+    doAssert not lineTopHz(up, SweepExtent(startMs: 0, endMs: 1000, flatStartMs: 100,
+      flatEndMs: 290)).isNaN, "20 points"
+    for broken in [SweepExtent(endMs: 1000, flatStartMs: 100, flatEndMs: 900),
+        SweepExtent(startMs: 0, flatStartMs: 100, flatEndMs: 900),
+        SweepExtent(startMs: 0, endMs: 1000, flatEndMs: 900),
+        SweepExtent(startMs: 0, endMs: 1000, flatStartMs: 100)]:
+      doAssert lineTopHz(up, broken).isNaN
+    proc holed(first: int): SweepTrack =
+      # the flat part's points from `first` on (and every one after it) NaN or 0
+      result = up
+      for i in first ..< up.len: result.referenceHz[i] = if i mod 2 == 0: NaN else: 0
+    doAssert lineTopHz(holed(29), ext).isNaN, "19 points with a frequency"
+    doAssert not lineTopHz(holed(30), ext).isNaN, "20 points with a frequency"
+    check("holes", holed(30), ext)
+    # The line lost past the flat part (a jump of more than 1 %): the end is a half window on.
+    var jump = up
+    for i in 93 ..< jump.len: jump.referenceHz[i] *= 1.5
+    check("lost", jump, ext)
+    doAssert lineTopHz(jump, ext) < top
+    # A falling track reads its top at the start.
+    var down = bareTrack(101, 0)
+    for i in 0 ..< down.len: down.referenceHz[i] = 60 - 0.05 * down.timeMs[i]
+    check("bare down", down, ext)
+    doAssert lineTopHz(down, ext) > 60
+    # A line that gives no top: the last point above the first, the line falling through 0
+    # before the sweep's end (2 Hz there: a half window of 1000 ms, the points end clean).
+    var dive = bareTrack(91, 0)
+    for i in 0 ..< dive.len: dive.referenceHz[i] = 100 - 98 * (dive.timeMs[i] - 100) / 800
+    dive.referenceHz[10] = 1
+    let diveExt = SweepExtent(startMs: 0, endMs: 1900, flatStartMs: 100, flatEndMs: 900)
+    doAssert lineTopHz(dive, diveExt).isNaN, "a negative top: " & $lineTopHz(dive, diveExt)
+    check("no top", dive, diveExt)
+    # The taper's share follows `minReferenceDb`.
+    doAssert lineTopHz(up, ext, TrackParams(minReferenceDb: -20)) > top
+    var bad = up
+    bad.referenceHz.setLen(100)
+    doAssertRaises(ValueError):
+      discard lineTopHz(bad, ext)
+    doAssertRaises(ValueError):
+      discard lineTopHz(up, ext, TrackParams(cycles: 1))
+
+  block plausible_marked_rounded:
+    doAssert plausible(100, NaN, 250)
+    doAssert not plausible(0, NaN, 250)
+    doAssert not plausible(250, NaN, 250), "at Nyquist"
+    doAssert not plausible(NaN, NaN, 250)
+    doAssert plausible(99.5, 100, 250), "0.995 of the chord"
+    doAssert not plausible(99.49, 100, 250)
+    # median of three, mean of two, the one, none
+    for (a, b, c) in [(90.0, 95.0, 100.0), (90.0, 100.0, 95.0), (95.0, 90.0, 100.0),
+        (95.0, 100.0, 90.0), (100.0, 90.0, 95.0), (100.0, 95.0, 90.0)]:
+      doAssert markedTopHz(a, b, c, NaN, 250) == 95, "the median in any order"
+    doAssert markedTopHz(90, 300, 100, NaN, 250) == 95
+    doAssert markedTopHz(NaN, 300, 100, NaN, 250) == 100
+    doAssert markedTopHz(NaN, 300, -1, NaN, 250).isNaN
+    doAssert markedTopHz(90, 120, 100, 100, 250) == 110, "90 is below the chord"
+    let count = allocsIn:
+      discard markedTopHz(90, 100, 95, NaN, 250)
+    doAssert count == 0, $count & " allocations"
+    doAssert roundedTop(220.4) == 220
+    doAssert roundedTop(200.9) == 201, "within 0.5 % of a whole hertz"
+    doAssert roundedTop(20.09) == 20
+    doAssert roundedTop(20.11) == 20.1, "0.11 from 20 is more than 0.5 % of 20.11"
+    doAssert roundedTop(20.4) == 20.4
+    doAssert roundedTop(NaN).isNaN
+    doAssert roundedTop(-3.2) == -3.2
 
 when isMainModule: main()

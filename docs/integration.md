@@ -538,7 +538,11 @@ keeps the assignment with the file). processSEG fills each plot's buffers, value
   sweep's end (a recorded pilot with listen time and 1-5 % noise reads 5-6 % high), an end
   taper over 1 s (4-8 % low), a short steep exponential sweep (several times too high), or a
   reference cut short (it follows the cut). Show it as an editable suggestion, and warn when it
-  differs from `largestChordHz` (a lower bound of the top) by more than 2 %. THD sums the harmonics with `k·f` at or below
+  differs from `largestChordHz` (a lower bound of the top) by more than 2 %. `readTop`
+  (module `vibroseis/sweepedge`) reads the top from the reference's samples; where it is
+  marked uncertain, `markedTopHz` takes the median of the `plausible` ones of it,
+  `lineTopHz` and a third estimate (such as `topFrequencyHz`), and `roundedTop` rounds the
+  edge to a whole hertz or a tenth. THD sums the harmonics with `k·f` at or below
   the edge (up to 16, `harmonics` ignored), where the default sums 2-5 to 0.8 of Nyquist. It
   is 0 where no harmonic is in band (above half the edge) and NaN where harmonics are in band
   and none could be measured (past 0.8 of Nyquist; with `thAllThatFit` the measured ones are

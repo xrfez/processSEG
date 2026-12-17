@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `vibroseis/sweepedge` adds `lineTopHz` (the top of the line through a reference's frequency track, taken to the sweep's end with a taper's share), `plausible`, `markedTopHz` (the band's edge when a reading is uncertain: the median of the plausible estimates) and `roundedTop` (to a whole hertz within 0.5 %, else a tenth).
 - `vibroseis/sweeptrack`: `windowCycles` is exported. It gives a window's periods at a frequency, the same rule the tracks are measured with. A frequency so high that the count would not fit an `int` now gives `high(int) - 1`; every finite frequency below that gives the same count as before.
 - `qc/breakrule` adds first-break quality control for a record. `applyRule` returns per-trace verdicts, supplied-model mismatch and residual lean. `guideWindowMs`, `isComparable`, `isSupported`, `stationLines` and `expectedRange` prepare the guided comparison.
 
