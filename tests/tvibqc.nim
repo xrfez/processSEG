@@ -141,7 +141,7 @@ proc main*() =
     if tMs < 300: result = taperWeight(tpCos2, tMs / 300)
     if 6000 - tMs < 300: result = taperWeight(tpCos2, (6000 - tMs) / 300)
 
-  proc wave(amp, phaseDeg: float64, delayMs = 0.0, h2 = 0.0): seq[float64] =
+  proc wave(amp, phaseDeg: float64; delayMs = 0.0; h2 = 0.0): seq[float64] =
     ## `amp·w·sin(φ(t − τ) + θ)` plus a 2nd harmonic of `h2·amp`.
     result = newSeq[float64](n)
     for j in 0 ..< n:
@@ -196,7 +196,7 @@ proc main*() =
   groundForceInto(aM, aB, mr, mb, force)
   let pilot = wave(1, 0)
 
-  proc volts(x: seq[float64], s: Sensitivity): seq[float64] =
+  proc volts(x: seq[float64]; s: Sensitivity): seq[float64] =
     result = newSeq[float64](x.len)
     for j, v in x: result[j] = v * s.voltsPerUnit
 
@@ -208,7 +208,7 @@ proc main*() =
     keys[r].t0Ms = 0
     counts[r] = n
   var data = zeros[float64](12, n)
-  proc put(row: int, x: seq[float64]) =
+  proc put(row: int; x: seq[float64]) =
     for j in 0 ..< n: data[row, j] = x[j]
   put(0, pilot)
   put(1, volts(force, sGf))
@@ -444,7 +444,7 @@ proc main*() =
   var keptKeys: seq[ref seq[TraceKeys]]
   var keptCounts: seq[ref seq[int]]
 
-  proc record(rows: openArray[seq[float64]], status = tsAuxiliary): (Tensor[float64], ChunkMeta) =
+  proc record(rows: openArray[seq[float64]]; status = tsAuxiliary): (Tensor[float64], ChunkMeta) =
     # `rowsOf` is a view of the keys and counts: they must outlive the meta
     # (locals here were freed on return, and the meta read freed memory).
     let kr = new seq[TraceKeys]
@@ -464,7 +464,7 @@ proc main*() =
       for j in 0 ..< n15: data[r, j] = rows[r][j]
     (data, initChunkMeta(rowsOf(keys, counts), dtMs = 1))
 
-  proc tone(amp, phaseDeg: float64, h2 = 0.0): seq[float64] =
+  proc tone(amp, phaseDeg: float64; h2 = 0.0): seq[float64] =
     chirp(chirp15, 1, n15, [Tone(amp: amp, phaseDeg: phaseDeg),
       Tone(order: 2, amp: h2 * amp)])
 
@@ -750,7 +750,7 @@ proc main*() =
     let aB = tone(25, -170, h2 = 0.03)
     var gf = newSeq[float64](n15)
     groundForceInto(aM, aB, mr, mb, gf)
-    proc counts(x: seq[float64], voltsPerUnit: float64): seq[float64] =
+    proc counts(x: seq[float64]; voltsPerUnit: float64): seq[float64] =
       result = newSeq[float64](x.len)
       for j, v in x: result[j] = v * voltsPerUnit / lsb.voltsPerCount
     let rows = [counts(tone(1, 0), 1), counts(gf, sGf15.voltsPerUnit),
