@@ -527,9 +527,15 @@ keeps the assignment with the file). processSEG fills each plot's buffers, value
   points only, so `limits` leaves out the tapers or an empty tail; a window cut short by
   the judged range is kept when its points span `minFill` of it.
 - **A trace shorter than its reference:** its end is zeros, measured as force 0 and failed.
-  Pass the trace's own end (the last sample's time less half a window) as `VibLimits.toMs`
-  to `analyzeVibrators`, `summarize`, `limitFlagsInto`, `judgedInto` and `windowStats`; the
-  library does not find it from the samples.
+  Pass the trace's own end (the last point whose window lies in the trace) as
+  `VibLimits.toMs` to `analyzeVibrators`, `summarize`, `limitFlagsInto`, `judgedInto` and
+  `windowStats`; `shortEndMs` gives it from the shortest of the unit's GF, M and B rows
+  (the caller finds that row: the library does not look at the samples), and `recordedPct`
+  the share of the sweep that is then judged.
+- **Recorded against formed GF:** when the recorder wrote the ground force from its own
+  masses, `forceAgreement` of the two forces' `windowStats` and tracks gives the level
+  ratio's range along the sweep and the largest phase difference of a window; `mismatch`
+  (over 3 dB or 10°) says the typed masses tell another story. The words are the viewer's.
 - **THD in the sweep's band:** `TrackParams(harmonicBandHz: edge)` makes THD the controller's
   distortion: give the edge in Hz **from the sweep's design** for QC. `harmonicBandAuto: true`
   sets it at `SweepReference.topFrequencyHz` inside `trackInto` instead (reported in

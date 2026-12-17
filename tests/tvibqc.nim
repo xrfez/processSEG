@@ -7,13 +7,125 @@
 ## no allocation on a second call. On records generated apart from the
 ## library (`utils/chirps`): polarity per role (given and
 ## automatic, M and B as a pair), the judged part of the sweep, rows of any
-## status calibrated to volts, M and B in different units.
+## status calibrated to volts, M and B in different units. A trace shorter
+## than its reference: the last point whose window fits (`shortEndMs`, at the
+## 1e-9 edge of `windowCycles`), the share recorded (`recordedPct`); the
+## recorded GF against the one formed from M and B (`forceAgreement`: level
+## ratio range, circular phase difference, `mismatch` at 3 dB and 10°).
+##
+## Broke one line and saw this fail, then restored: shortEndMs's `<=`, its
+## `shortest < samples`, `shortest > 0` and `f > 0`; recordedPct's end after
+## start, its margin and its `min(cutMs, ...)`;
+## forceAgreement's `> 0` on the forces, its NaN-phase check and its window
+## end; mismatch's 3 dB and 10°; windowCycles swapped for the strict rule.
 
 import std/[assertions, math, strutils]
 import parseSEG, processSEG
 import utils/[allocs, chirps]
 
+proc constantTrack(points: int; hz: float64): SweepTrack =
+  # points every 10 ms from 0, the reference at `hz`
+  result = SweepTrack(timeMs: newSeq[float64](points), referenceHz: newSeq[float64](points))
+  for m in 0 ..< points:
+    result.timeMs[m] = float64(m) * 10
+    result.referenceHz[m] = hz
+
+proc shortTraces() =
+  block short_end:
+    let p = TrackParams() # 4 periods, at least 100 ms
+    let t40 = constantTrack(100, 40) # 4 periods at 40 Hz: half a window is 50 ms
+    doAssert shortEndMs(t40, p, 501, 1000, 1.0) == 450, "450 + 50 reaches the last sample"
+    doAssert shortEndMs(t40, p, 251, 1000, 2.0) == 450, "dtMs 2"
+    doAssert shortEndMs(t40, p, 500, 1000, 1.0) == 440
+    doAssert shortEndMs(constantTrack(100, 20), p, 501, 1000, 1.0) == 400, "100 ms at 20 Hz"
+    doAssert shortEndMs(constantTrack(100, 100), p, 501, 1000, 1.0) == 450, "10 periods"
+    # no track, a row as long as the reference, longer, empty
+    doAssert shortEndMs(SweepTrack(), p, 501, 1000, 1.0).isNaN
+    doAssert shortEndMs(t40, p, 1000, 1000, 1.0).isNaN
+    doAssert shortEndMs(t40, p, 1200, 1000, 1.0).isNaN
+    doAssert shortEndMs(t40, p, 0, 1000, 1.0).isNaN
+    var early = t40
+    early.timeMs[0] = -200 # a point before the rows' first sample: no row holds none
+    doAssert shortEndMs(early, p, 0, 1000, 1.0).isNaN, "an empty row"
+    doAssert shortEndMs(t40, p, 40, 1000, 1.0).isNaN, "no window fits"
+    # points without a frequency are passed over
+    var holes = t40
+    holes.referenceHz[45] = NaN
+    holes.referenceHz[44] = 0
+    holes.referenceHz[43] = -40 # a negative frequency's half window is not -50 ms
+    doAssert shortEndMs(holes, p, 501, 1000, 1.0) == 420
+    holes.referenceHz.setLen(30)
+    doAssert shortEndMs(holes, p, 501, 1000, 1.0) == 290, "points past referenceHz unread"
+    # The 1e-9 edge: 4·(1 + 5e-10) periods in 100 ms are 4 periods (`windowCycles`, D61);
+    # a strict rule would take 6 and end at 420.
+    let edge = constantTrack(100, 40 * (1 + 5e-10))
+    doAssert shortEndMs(edge, p, 501, 1000, 1.0) == 450
+    doAssert shortEndMs(constantTrack(100, 40 * (1 + 5e-9)), p, 501, 1000, 1.0) == 420,
+      "past the edge: 6 periods"
+    let count = allocsIn:
+      discard shortEndMs(t40, p, 501, 1000, 1.0)
+    doAssert count == 0, $count & " allocations"
+
+  block recorded_pct:
+    let e = SweepExtent(startMs: 100, endMs: 1100)
+    doAssert recordedPct(e, 600, NaN, 0) == 50
+    doAssert recordedPct(e, 600, 500, 0) == 40, "to the judged part's end"
+    doAssert recordedPct(e, 600, 700, 0) == 50, "never past the traces"
+    doAssert recordedPct(e, 50, NaN, 0) == 0
+    doAssert recordedPct(e, 1090, NaN, 5) == 99
+    doAssert recordedPct(e, 1090, NaN, 10).isNaN, "within the margin"
+    doAssert recordedPct(e, 1100, NaN, 0).isNaN, "the traces reach the end"
+    doAssert recordedPct(e, -1, NaN, 0).isNaN, "no samples"
+    doAssert recordedPct(e, NaN, NaN, 0).isNaN
+    doAssert recordedPct(e, 0, NaN, 0) == 0
+    doAssert recordedPct(SweepExtent(), 600, NaN, 0).isNaN, "no sweep"
+    doAssert recordedPct(SweepExtent(startMs: 100), 600, NaN, 0).isNaN
+    doAssert recordedPct(SweepExtent(endMs: 1100), 600, NaN, 0).isNaN
+    doAssert recordedPct(SweepExtent(startMs: 100, endMs: 100), 50, NaN, 0).isNaN
+    doAssert recordedPct(SweepExtent(startMs: 100, endMs: 50), 10, NaN, 0).isNaN,
+      "an end before the start"
+
+  block force_agreement:
+    proc stats(force: seq[float64]): WindowStats =
+      result = WindowStats(windowMs: 100, meanForce: force)
+      for i in 0 ..< force.len: result.startMs.add float64(i) * 100
+    proc phases(deg: seq[float64]): SweepTrack =
+      result = SweepTrack(timeMs: newSeq[float64](deg.len), phaseDeg: deg)
+      for m in 0 ..< deg.len: result.timeMs[m] = float64(m) * 25
+    let none = forceAgreement(WindowStats(), WindowStats(), SweepTrack(), SweepTrack())
+    doAssert none.rangeDb.isNaN and none.maxPhaseDeg.isNaN and not none.mismatch
+    # the level ratio's range: a constant gain is none; windows without force skipped
+    let zero = phases(@[])
+    doAssert forceAgreement(stats(@[2.0, 4, 6]), stats(@[1.0, 2, 3]), zero, zero).rangeDb == 0
+    let r = forceAgreement(stats(@[2.0, 4, 3, 1, 5]), stats(@[1.0, 2, 3, 0, NaN]), zero, zero)
+    doAssert abs(r.rangeDb - 20 * log10(2.0)) < 1e-12, $r.rangeDb
+    doAssert r.maxPhaseDeg.isNaN
+    doAssert forceAgreement(stats(@[2.0, 1]), stats(@[1.0]), zero, zero).rangeDb == 0,
+      "the windows both have"
+    # the phase difference per window (4 points each), circular: ±175 averages to 180
+    let flat = stats(@[1.0, 1, 1])
+    let tw = phases(@[0.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    let a = forceAgreement(flat, flat, phases(@[5.0, 5, 5, 5, 12, NaN, 12, 12, 1, 1, 1,
+      1]), tw)
+    doAssert abs(a.maxPhaseDeg - 12) < 1e-12, $a.maxPhaseDeg
+    let b = forceAgreement(flat, flat, phases(@[0.0, 0, 0, 0, 175, -175, 175, -175, 1, 1,
+      1, 1]), tw)
+    doAssert abs(b.maxPhaseDeg - 180) < 1e-9, $b.maxPhaseDeg
+    let c = forceAgreement(flat, flat, phases(@[3.0, 3, 3, 3]), phases(@[1.0, 1, 1, NaN]))
+    doAssert abs(c.maxPhaseDeg - 2) < 1e-12, "the formed's NaN is passed over"
+    let five = phases(@[5.0, 5, 5, 5])
+    let count = allocsIn:
+      discard forceAgreement(flat, flat, five, tw)
+    doAssert count == 0, $count & " allocations"
+    # the limits: more than 3 dB, more than 10 degrees
+    doAssert not ForceAgreement(rangeDb: 3, maxPhaseDeg: 10).mismatch
+    doAssert ForceAgreement(rangeDb: 3.01, maxPhaseDeg: 10).mismatch
+    doAssert ForceAgreement(rangeDb: 3, maxPhaseDeg: 10.01).mismatch
+    doAssert ForceAgreement(rangeDb: NaN, maxPhaseDeg: 10.01).mismatch
+    doAssert not ForceAgreement(rangeDb: 3.5).mismatch(maxRangeDb = 4)
+
 proc main*() =
+  shortTraces()
   const
     dt = 1.0
     g = 9.80665

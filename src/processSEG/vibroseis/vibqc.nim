@@ -107,6 +107,11 @@
 ## recorded and generated; the other signals are summarized over the same
 ## judged part without them.
 ##
+## A trace shorter than its reference: `shortEndMs` gives the last point whose
+## window lies in it (for `VibLimits.toMs`), `recordedPct` the share of the
+## sweep then judged. `forceAgreement` sets the recorded ground force against
+## the one formed from M and B, window by window.
+##
 ## **Data.** A failed row's measures are NaN (and so is the generated force
 ## when M or B failed); a dead row is analysed as it is. Bad arguments raise
 ## `ValueError` before any result changes.
@@ -532,6 +537,105 @@ proc windowStats*(track: SweepTrack, limits = VibLimits(), windowMs = 500.0,
   if nPhase > 0: sum.meanAbsPhaseDeg = sumPhase / float64(nPhase)
   if nThd > 0: sum.meanThdPct = sumThd / float64(nThd)
   result.summary = sum
+
+# ------------------------------------------------- a trace shorter than its reference --
+
+func shortEndMs*(track: SweepTrack; params: TrackParams; shortest, samples: int;
+    dtMs: float64): float64 {.raises: [].} =
+  ## The last point (ms) of the reference's `track` whose window lies inside the shortest
+  ## signal row, `shortest` samples long, when that is shorter than `samples` (the reference's,
+  ## or the longest row's): the time a point's half window (`windowCycles(params, f)` periods
+  ## of the reference's frequency `f`) after it is at or before the row's last sample. The
+  ## caller finds the shortest of a unit's GF, M and B rows. `params` as the track was made
+  ## with; `dtMs` the sample interval.
+  ##
+  ## NaN when `shortest` is not below `samples`, is 0 or below, or no point with a frequency
+  ## above 0 fits. A point past the shorter of `track.timeMs` and `track.referenceHz` is not
+  ## read.
+  result = NaN
+  if shortest < samples and shortest > 0:
+    let last = float64(shortest - 1) * dtMs
+    for m in countdown(min(track.timeMs.len, track.referenceHz.len) - 1, 0):
+      let f = track.referenceHz[m]
+      if not f.isNaN and f > 0 and
+          track.timeMs[m] + 500.0 * float64(windowCycles(params, f)) / f <= last:
+        return track.timeMs[m]
+
+func recordedPct*(extent: SweepExtent; traceEndMs, cutMs, marginMs: float64): float64 {.
+    raises: [].} =
+  ## The share (%) of the reference's sweep (`extent`, its `startMs .. endMs`) that is
+  ## judged when the traces end before it does: from the sweep's start to the judged part's
+  ## end, of the sweep's length, at least 0. The judged part ends at `cutMs` (the last point
+  ## whose window lies in the traces, `shortEndMs`; NaN: at the traces' end), never past
+  ## `traceEndMs`, the last sample (ms) of the shortest signal row.
+  ##
+  ## NaN, nothing cut, when the traces reach the sweep's end (`traceEndMs + marginMs` at or
+  ## past `extent.endMs`; `marginMs` is the caller's allowance, ms), when the extent has no
+  ## sweep (a NaN start or end, or an end not after the start), or when `traceEndMs` is
+  ## below 0 or NaN (no samples). A reference longer only by time after its sweep (its
+  ## listen time) loses nothing.
+  result = NaN
+  if traceEndMs >= 0 and not (extent.startMs.isNaN or extent.endMs.isNaN) and
+      extent.endMs > extent.startMs and traceEndMs + marginMs < extent.endMs:
+    let judgedEnd = if cutMs.isNaN: traceEndMs else: min(cutMs, traceEndMs)
+    result = 100 * max(0.0, judgedEnd - extent.startMs) / (extent.endMs - extent.startMs)
+
+# ------------------------------------------------------- recorded against formed GF --
+
+type
+  ForceAgreement* = object
+    ## How the recorded ground force agrees with the one formed from M and B
+    ## (`forceAgreement`), window by window along the sweep. NaN where no
+    ## window has the measure.
+    rangeDb*: float64 = NaN
+      ## The range (largest less smallest) of the level ratio recorded / formed,
+      ## dB, over the windows where both mean fundamentals are above 0: a
+      ## constant gain is no mismatch.
+    maxPhaseDeg*: float64 = NaN
+      ## The largest `|phase difference|` of a window, degrees: the circular
+      ## mean of the recorded's phase less the formed's over the window's
+      ## points where both have one.
+
+func forceAgreement*(recorded, formed: WindowStats; recordedTrack, formedTrack: SweepTrack):
+    ForceAgreement {.raises: [].} =
+  ## The recorded ground force against the one formed from M and B with the typed masses:
+  ## `recorded` and `formed` are their `windowStats`, `recordedTrack` and `formedTrack` their
+  ## tracks (one point each per time). Window `i` is `recorded`'s (its `startMs[i]` and
+  ## `windowMs`); the first `min` of the two statistics' windows are compared. A recorder
+  ## that wrote the sum with its own masses shows here when they differ from the typed ones
+  ## (`mismatch`). Allocates nothing.
+  result = ForceAgreement()
+  let windows = min([recorded.startMs.len, formed.startMs.len, recorded.meanForce.len,
+    formed.meanForce.len])
+  var lo, hi = NaN
+  for i in 0 ..< windows:
+    if recorded.meanForce[i] > 0 and formed.meanForce[i] > 0:
+      let r = 20 * log10(recorded.meanForce[i] / formed.meanForce[i])
+      lo = if lo.isNaN: r else: min(lo, r)
+      hi = if hi.isNaN: r else: max(hi, r)
+  if not lo.isNaN: result.rangeDb = hi - lo
+  let points = min([recordedTrack.timeMs.len, recordedTrack.phaseDeg.len,
+    formedTrack.phaseDeg.len])
+  for i in 0 ..< windows:
+    var sx, sy = 0.0
+    var n = 0
+    for m in 0 ..< points:
+      let t = recordedTrack.timeMs[m]
+      if t >= recorded.startMs[i] and t < recorded.startMs[i] + recorded.windowMs and
+          not (recordedTrack.phaseDeg[m].isNaN or formedTrack.phaseDeg[m].isNaN):
+        let d = degToRad(recordedTrack.phaseDeg[m] - formedTrack.phaseDeg[m])
+        sx += cos(d)
+        sy += sin(d)
+        inc n
+    if n > 0:
+      let d = abs(radToDeg(arctan2(sy, sx)))
+      result.maxPhaseDeg = if result.maxPhaseDeg.isNaN: d else: max(result.maxPhaseDeg, d)
+
+func mismatch*(a: ForceAgreement; maxRangeDb = 3.0; maxPhaseDeg = 10.0): bool {.raises: [].} =
+  ## Whether the recorded and formed ground forces disagree: the level ratio varies by more
+  ## than `maxRangeDb` along the sweep, or a window's phase differs by more than
+  ## `maxPhaseDeg`. A NaN measure is no mismatch.
+  a.rangeDb > maxRangeDb or a.maxPhaseDeg > maxPhaseDeg
 
 proc reversePolarity*(track: var SweepTrack) {.raises: [].} =
   ## The measures of the signal reversed: every phase turned by 180°
