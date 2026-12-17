@@ -527,10 +527,12 @@ keeps the assignment with the file). processSEG fills each plot's buffers, value
   points only, so `limits` leaves out the tapers or an empty tail; a window cut short by
   the judged range is kept when its points span `minFill` of it.
 - **A trace shorter than its reference:** its end is zeros, measured as force 0 and failed.
-  Pass the trace's own end (the last point whose window lies in the trace) as
-  `VibLimits.toMs` to `analyzeVibrators`, `summarize`, `limitFlagsInto`, `judgedInto` and
-  `windowStats`; `shortEndMs` gives it from the shortest of the unit's GF, M and B rows
-  (the caller finds that row: the library does not look at the samples), and `recordedPct`
+  Find the shortest of the unit's GF, M and B rows and pass its sample count to
+  `shortEndMs`. If no window fits the shorter row, `shortEndMs` returns NaN. Skip QC
+  for that row or judge an empty interval (`fromMs > toMs`). Passing NaN to
+  `VibLimits.toMs` removes the upper bound and can include the zero padding.
+  Otherwise, pass the returned time as `VibLimits.toMs` to `analyzeVibrators`,
+  `summarize`, `limitFlagsInto`, `judgedInto` and `windowStats`. `recordedPct` gives
   the share of the sweep that is then judged.
 - **Recorded against formed GF:** when the recorder wrote the ground force from its own
   masses, `forceAgreement` of the two forces' `windowStats` and tracks gives the level
