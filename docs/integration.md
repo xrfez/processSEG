@@ -526,14 +526,17 @@ keeps the assignment with the file). processSEG fills each plot's buffers, value
   peak and mean THD, and in `.summary` their average and worst window with its time. Judged
   points only, so `limits` leaves out the tapers or an empty tail; a window cut short by
   the judged range is kept when its points span `minFill` of it.
-- **A trace shorter than its reference:** its end is zeros, measured as force 0 and failed.
-  Find the shortest of the unit's GF, M and B rows and pass its sample count to
-  `shortEndMs`. If no window fits the shorter row, `shortEndMs` returns NaN. Skip QC
-  for that row or judge an empty interval (`fromMs > toMs`). Passing NaN to
-  `VibLimits.toMs` removes the upper bound and can include the zero padding.
-  Otherwise, pass the returned time as `VibLimits.toMs` to `analyzeVibrators`,
-  `summarize`, `limitFlagsInto`, `judgedInto` and `windowStats`. `recordedPct` gives
-  the share of the sweep that is then judged.
+- **A trace shorter than its reference** can fail QC because the zero padding reads as
+  zero force. Find the shortest of the unit's GF, M and B rows and pass its sample count
+  to `shortEndMs`. It uses the local reference frequency to estimate the window length
+  and returns the time of the last point whose estimated window fits. When the frequency
+  changes, the actual window can still extend into the padding.
+  For a finite cutoff, pass it as `VibLimits.toMs` to `analyzeVibrators`, `summarize`,
+  `limitFlagsInto`, `judgedInto` and `windowStats`. `recordedPct` gives the share of the
+  sweep that is then judged.
+  If no window fits the shorter row, `shortEndMs` returns NaN. Skip QC for that row or
+  judge an empty interval (`fromMs > toMs`). Passing NaN to `VibLimits.toMs` removes
+  the upper bound.
 - **Recorded against formed GF:** when the recorder wrote the ground force from its own
   masses, `forceAgreement` of the two forces' `windowStats` and tracks gives the level
   ratio's range along the sweep and the largest phase difference of a window; `mismatch`

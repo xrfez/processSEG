@@ -3,7 +3,7 @@
 ## Unreleased
 
 - `vibroseis/sweepedge` adds `lineTopHz` (the top of the line through a reference's frequency track, taken to the sweep's end with a taper's share), `plausible`, `markedTopHz` (the band's edge when a reading is uncertain: the median of the plausible estimates) and `roundedTop` (to a whole hertz within 0.5 %, else a tenth).
-- `vibroseis/vibqc` adds, for a trace shorter than its reference, `shortEndMs` (the last point whose window lies in the shortest row) and `recordedPct` (the share of the sweep judged), and `ForceAgreement`, `forceAgreement` and `mismatch`: the recorded ground force against the one formed from M and B, window by window (the level ratio's range in dB, the largest phase difference).
+- `vibroseis/vibqc` adds, for a trace shorter than its reference, `shortEndMs` (uses local frequency to estimate window length, so the cutoff is approximate on a changing sweep) and `recordedPct` (the share of the sweep judged), and `ForceAgreement`, `forceAgreement` and `mismatch`: the recorded ground force against the one formed from M and B, window by window (the level ratio's range in dB, the largest phase difference).
 - `vibroseis/sweeptrack`: `windowCycles` is exported. It gives a window's periods at a frequency, the same rule the tracks are measured with. A frequency so high that the count would not fit an `int` now gives `high(int) - 1`; every finite frequency below that gives the same count as before.
 - `qc/breakrule` adds first-break quality control for a record. `applyRule` returns per-trace verdicts, supplied-model mismatch and residual lean. `guideWindowMs`, `isComparable`, `isSupported`, `stationLines` and `expectedRange` prepare the guided comparison.
 
