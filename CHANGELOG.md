@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `vibroseis/sweeptrack`: `windowCycles` is exported. It gives a window's periods at a frequency, the same rule the tracks are measured with. A frequency so high that the count would not fit an `int` now gives `high(int) - 1`; every finite frequency below that gives the same count as before.
 - `qc/breakrule` adds first-break quality control for a record. `applyRule` returns per-trace verdicts, supplied-model mismatch and residual lean. `guideWindowMs`, `isComparable`, `isSupported`, `stationLines` and `expectedRange` prepare the guided comparison.
 
 ## 0.14.2

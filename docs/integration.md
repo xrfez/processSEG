@@ -554,8 +554,8 @@ keeps the assignment with the file). processSEG fills each plot's buffers, value
   at 2 ms) or all that fit (`thAllThatFit`, with the count per point; up to 16 harmonics);
   peak force is the largest |GF| per period of the band-limited signal (within 3e-4 for
   a fundamental up to 0.8 of Nyquist); the window is 4
-  periods of the fundamental but at least 100 ms (an even count of periods), points every
-  10 ms.
+  periods of the fundamental but at least 100 ms (an even count of periods; `windowCycles`
+  gives the count at a frequency, the same rule the track uses), points every 10 ms.
 - **Where values are NaN:** outside the sweep (where the reference is more than 40 dB
   below its peak), within half a window of its ends, a harmonic above 0.8 of Nyquist (and
   THD, by default, where one of its harmonics is), a window holding a NaN or infinite

@@ -603,14 +603,22 @@ func wrapDeg*(deg: float64): float64 {.raises: [].} =
   let r = floorMod(deg, 360.0)
   if r > 180: r - 360 else: r
 
-func windowCycles(p: TrackParams, f: float64): int {.raises: [].} =
-  ## The window's periods at the frequency `f`: `cycles`, or where those
-  ## are shorter than `minWindowMs`, the smallest even number that is not
-  ## (an odd count lets a subharmonic at f/2 into the fundamental).
+func windowCycles*(p: TrackParams, f: float64): int {.raises: [].} =
+  ## The window's periods at the frequency `f` (Hz), the one rule the tracks
+  ## are measured with (`cyclesAt`): `cycles`, or where those are shorter than
+  ## `minWindowMs`, the smallest even number that is not (an odd count lets a
+  ## subharmonic at f/2 into the fundamental). `p` as `validate` accepts it.
+  ##
+  ## - `minWindowMs·f/1000` periods within 1e-9 of `cycles` (relative) count
+  ##   as `cycles`, and within 1e-9 (absolute) above an even number as that
+  ##   number: a rounding past an edge does not move it.
+  ## - `f` NaN, ≤ 0 or `minWindowMs` 0: `cycles`.
+  ## - 1e18 periods or more (`f` infinite among them), a count near the end
+  ##   of an `int`: `high(int) - 1`, a window longer than any row.
   result = p.cycles
   let need = p.minWindowMs * f / 1000 # periods in minWindowMs
   if need > float64(p.cycles) * (1 + 1e-9): # (a rounding past the edge is not)
-    result = 2 * int(ceil(need / 2 - 1e-9))
+    result = if need < 1e18: 2 * int(ceil(need / 2 - 1e-9)) else: high(int) - 1
 
 proc flatPart(e: ptr UncheckedArray[float64], first, last, look: int,
     floor: float64): (int, int) {.raises: [].} =
