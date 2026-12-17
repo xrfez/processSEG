@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.15.0
 
 - `vibroseis/sweepedge` adds `lineTopHz` (the top of the line through a reference's frequency track, taken to the sweep's end with a taper's share), `plausible`, `markedTopHz` (the band's edge when a reading is uncertain: the median of the plausible estimates) and `roundedTop` (to a whole hertz within 0.5 %, else a tenth).
 - `vibroseis/vibqc` adds, for a trace shorter than its reference, `shortEndMs` (uses local frequency to estimate window length, so the cutoff is approximate on a changing sweep) and `recordedPct` (the share of the sweep judged), and `ForceAgreement`, `forceAgreement` and `mismatch`: the recorded ground force against the one formed from M and B, window by window (the level ratio's range in dB, the largest phase difference).
