@@ -49,8 +49,10 @@
 ## before the first break and the signal window after it.
 ##
 ## Each time window must have at least `minSamples` live samples after
-## clipping (default 4). With `removeMean`, each window's power is taken
-## about its own mean. `windowPowersInto` and `unitSnrDb` from samples center
+## clipping (default 4). With `removeMean`, each window's power is the sum
+## of its squared deviations from its own mean over `n − 1` (not `n`), so
+## noise alone has the same expected power in windows of any length; a
+## window of one sample gives NaN. `windowPowersInto` and `unitSnrDb` from samples center
 ## by default. `meanPower`, `windowSnrDb` and `windowSnrInto` default to raw
 ## power for compatibility, including the first-break picker's confidence.
 ## The column kernels accept any nonempty window by default.
@@ -176,7 +178,10 @@ func powerAbout[T: SampleType](x: openArray[T], origin, offset: float64,
     let v = when centered: (float64(sample) - origin) - offset
       else: float64(sample)
     sum += v * v
-  result = sum / float64(x.len)
+  # Centered on the window's own mean, the squares carry n − 1 degrees of
+  # freedom: dividing by n would bias noise power low in short windows.
+  let dof = when centered: x.len - 1 else: x.len
+  result = sum / float64(dof)
 
 func windowPower[T: SampleType](x: openArray[T], cols: Slice[int], minSamples: int,
     removeMean: bool): float64 {.raises: [].} =
@@ -184,7 +189,7 @@ func windowPower[T: SampleType](x: openArray[T], cols: Slice[int], minSamples: i
   let b = min(cols.b, x.high)
   if a > b: return NaN
   let n = b - a + 1
-  if n < minSamples: return NaN
+  if minSamples < 1 or n < minSamples: return NaN
   if removeMean:
     # Accumulate relative to one sample so a large DC offset does not
     # hide small variations or leave a residual on a constant window.
@@ -196,9 +201,10 @@ func windowPower[T: SampleType](x: openArray[T], cols: Slice[int], minSamples: i
 
 func meanPower*[T: SampleType](x: openArray[T], cols: Slice[int],
     removeMean: bool): float64 {.raises: [].} =
-  ## Mean squared samples, or mean squared deviations from the window
-  ## mean with `removeMean`. Cuts `cols` to `0 ..< x.len` and sums in
-  ## float64. An empty window gives NaN.
+  ## Mean squared samples, or with `removeMean` the squared deviations from
+  ## the window mean summed and divided by `n − 1`. Cuts `cols` to
+  ## `0 ..< x.len` and sums in float64. An empty window gives NaN, and so
+  ## does one sample with `removeMean`.
   windowPower(x, cols, 1, removeMean)
 
 func meanPower*[T: SampleType](x: openArray[T], cols: Slice[int]): float64 {.raises: [].} =
@@ -232,11 +238,12 @@ func windowSnrDb*[T: SampleType](x: openArray[T], signal, noise: Slice[int],
     stabilization)
 
 func windowSnrDb*[T: SampleType](x: openArray[T], signal, noise: Slice[int],
-    minSamples: Positive, removeMean = false, estimator = seRatio,
+    minSamples: int, removeMean = false, estimator = seRatio,
     floorDb = DefaultSnrFloorDb, stabilization = 0.0): float64 {.raises: [].} =
   ## Windowed SNR with an explicit minimum length after clipping each window.
-  ## With `removeMean`, take the power about each window's own mean. A
-  ## window shorter than `minSamples` gives NaN.
+  ## With `removeMean`, take the power about each window's own mean over
+  ## `n − 1`. A window shorter than `minSamples` gives NaN, and so does a
+  ## `minSamples` below 1 (this proc does not raise).
   powerSnrDb(windowPower(x, signal, minSamples, removeMean),
     windowPower(x, noise, minSamples, removeMean), estimator, floorDb, stabilization)
 
@@ -372,20 +379,26 @@ proc windowPowersInto*[T: SampleType](samples: Tensor[T], meta: ChunkMeta,
   ## Window powers relative to a moveout guide, on a tensor.
   windowPowersInto(rowBlock(samples), meta, params, guide, dst, removeMean)
 
-proc checkUnitRow(row, count: int) =
-  if row notin 0 ..< count:
-    badSnr("unit row " & $row & " is outside 0 ..< " & $count)
+proc checkUnitRows(rows: openArray[int], count: int) =
+  # A unit's rows are few: the quadratic repeat check allocates nothing.
+  for i, row in rows:
+    if row notin 0 ..< count:
+      badSnr("unit row " & $row & " is outside 0 ..< " & $count)
+    for j in 0 ..< i:
+      if rows[j] == row:
+        badSnr("unit row " & $row & " is listed twice")
 
 proc unitSnrDb*(powers: openArray[WindowPowers], rows: openArray[int],
     estimator = seRatio, floorDb = DefaultSnrFloorDb): float64 =
   ## Sums the signal and noise powers over the given row indices separately
   ## and converts the sums to one dB value. NaN for an empty unit, an
   ## unmeasurable component or zero total noise power. Raises `ValueError`
-  ## for an out-of-range row or invalid floor. Allocates nothing.
+  ## for an out-of-range or repeated row or an invalid floor. Allocates
+  ## nothing.
   checkFloor(floorDb)
+  checkUnitRows(rows, powers.len)
   var total: WindowPowers
   for r in rows:
-    checkUnitRow(r, powers.len)
     total.signal += powers[r].signal
     total.noise += powers[r].noise
   result = powerSnrDb(total.signal, total.noise, estimator, floorDb)
@@ -396,13 +409,13 @@ proc unitSnrDb*[T: SampleType](b: RowBlock[T], meta: ChunkMeta, params: WindowSn
   ## row of `b`. Use a NaN reference for a row without a first-break time.
   ## Centers each window by default. Uses the same window and shape rules
   ## as `windowSnrInto` and returns NaN as the powers overload does. Raises
-  ## `ValueError` for an out-of-range row. Allocates nothing.
+  ## `ValueError` for an out-of-range or repeated row. Allocates nothing.
   meta.checkShape(b)
   checkParams(params)
   checkReference(meta, rkTimes, refMs, Moveout())
+  checkUnitRows(rows, meta.len)
   var total: WindowPowers
   for r in rows:
-    checkUnitRow(r, meta.len)
     let powers = rowWindowPowers(b, meta, params, r, rkTimes, refMs, Moveout(), removeMean)
     total.signal += powers.signal
     total.noise += powers.noise

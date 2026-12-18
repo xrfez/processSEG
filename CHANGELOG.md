@@ -5,6 +5,11 @@
 - `qc/snr` adds optional window mean removal, a configurable minimum window length
   (four live samples by default), per-row `windowPowersInto`, and `unitSnrDb` from
   summed component powers. Mean removal is on by default for the new measurements.
+  Mean removal divides by `n − 1`, so noise alone reads 0 dB whatever the window
+  lengths. `unitSnrDb` raises `ValueError` for a row listed twice, and
+  `windowSnrDb` takes `minSamples: int`, giving NaN for a value below 1.
+- `windowSnrInto` now gives NaN for a window of 1–3 live samples (the default
+  `minSamples` is 4). Set `minSamples = 1` for the old behaviour.
 
 ## 0.16.1
 

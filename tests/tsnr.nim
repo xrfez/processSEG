@@ -5,7 +5,13 @@
 ## no allocation, NaN cases and errors.
 ## Failures checked by bypassing the minimum length, its validation or the
 ## unit row check, using raw power, taking only the last component's powers,
-## and using the ratio estimator for the known excess SNR.
+## and using the ratio estimator for the known excess SNR. The n − 1 divisor
+## of mean removal, the minimum below 1 and the repeated-row check were each
+## removed in turn: the n − 1 divisor failed clipped_three_sample_window (the
+## noise window's power); the minimum below 1 failed
+## short_windows_and_minimum_length; a repeated row raised nothing and an
+## out-of-range row raised an IndexDefect, not a ValueError
+## (sum_component_powers).
 ##
 ## Window sizes of the accuracy checks (a ±1 dB estimate at −10 dB needs
 ## them; see the module documentation for the spread):
@@ -44,7 +50,8 @@ proc main*() =
     doAssert windowSnrDb(x, 0 .. 3, 4 .. 7, minSamples = 4).isNaN
     var powers: array[1, WindowPowers]
     windowPowersInto(g.data, meta, p, refs, powers)
-    doAssert powers[0].signal.isNaN and powers[0].noise == 1
+    doAssert powers[0].signal.isNaN and powers[0].noise == 4.0 / 3,
+      "the noise window's 4 samples are centred over 3 degrees of freedom"
     doAssert unitSnrDb(powers, [0]).isNaN
     doAssert unitSnrDb(g.data, meta, p, refs, [0]).isNaN
     g.setLive(0, 8)
@@ -84,6 +91,38 @@ proc main*() =
     windowSnrInto(g.data, meta, p, dst)
     doAssert dst[0] == 20
 
+  block mean_removal_divides_by_n_minus_one:
+    let four = [1.0, -1, 1, -1]
+    let ten = [1.0, -1, 1, -1, 1, -1, 1, -1, 1, -1]
+    doAssert meanPower(four, 0 .. 3, removeMean = true) == 4.0 / 3
+    doAssert meanPower(ten, 0 .. 9, removeMean = true) == 10.0 / 9
+    doAssert meanPower(four, 0 .. 99, removeMean = true) == 4.0 / 3, "a clipped window"
+    doAssert meanPower(ten, 0 .. 99, removeMean = true) == 10.0 / 9, "a clipped window"
+    doAssert meanPower([5.0], 0 .. 0, removeMean = true).isNaN
+    # Noise alone (σ = 1) in disjoint windows of 4 and of 10 samples: each
+    # window's power has expectation 1 whatever its length.
+    var x = newSeq[float64](400_000)
+    x.addNoise(1.0, 7)
+    for n in [4, 10]:
+      var sum = 0.0
+      var windows = 0
+      for start in countup(0, x.len - n, n):
+        sum += meanPower(x, start .. start + n - 1, removeMean = true)
+        inc windows
+      let mean = sum / float64(windows)
+      doAssert abs(mean - 1) < 0.01, "noise windows of " & $n & " samples average " & $mean
+
+  block short_windows_and_minimum_length:
+    let x = [1.0, 2, 3, 4, 5, 6, 7, 8]
+    var minSamples = 0
+    doAssert windowSnrDb(x, 4 .. 7, 0 .. 3, minSamples).isNaN, "a minimum of 0 gives NaN"
+    minSamples = -2
+    doAssert windowSnrDb(x, 4 .. 7, 0 .. 3, minSamples).isNaN, "a negative minimum gives NaN"
+    minSamples = 1
+    doAssert windowSnrDb(x, 4 .. 7, 0 .. 3, minSamples) == windowSnrDb(x, 4 .. 7, 0 .. 3)
+    doAssert windowSnrDb(x, 4 .. 4, 0 .. 3, minSamples, removeMean = true).isNaN,
+      "one sample has no deviations to measure"
+
   block sum_component_powers:
     var g = initSynthGather[float32](liveKeys(4, 1), 8, 1)
     for k in g.keys.mitems: k.offset = 0
@@ -101,31 +140,36 @@ proc main*() =
     let b = rowBlock(g.data)
     var powers: array[4, WindowPowers]
     template checkPowers() =
-      doAssert powers[0] == WindowPowers(signal: 4, noise: 1)
-      doAssert powers[2] == WindowPowers(signal: 4, noise: 4)
-      doAssert powers[3] == WindowPowers(signal: 81, noise: 9)
+      # Centred over n − 1 = 3 degrees of freedom (four samples each).
+      doAssert powers[0] == WindowPowers(signal: 16.0 / 3, noise: 4.0 / 3)
+      doAssert powers[2] == WindowPowers(signal: 16.0 / 3, noise: 16.0 / 3)
+      doAssert powers[3] == WindowPowers(signal: 324.0 / 3, noise: 36.0 / 3)
     template checkPaths(src: untyped) =
       var snr: array[4, float64]
       windowPowersInto(src, meta, p, powers)
       checkPowers()
       windowSnrInto(src, meta, p, snr, removeMean = true)
-      doAssert snr[0] == powerSnrDb(4, 1)
+      doAssert snr[0] == powerSnrDb(16.0 / 3, 4.0 / 3)
       windowPowersInto(src, meta, p, refs, powers)
       checkPowers()
       windowSnrInto(src, meta, p, refs, snr, removeMean = true)
-      doAssert snr[0] == powerSnrDb(4, 1)
+      doAssert snr[0] == powerSnrDb(16.0 / 3, 4.0 / 3)
       windowPowersInto(src, meta, p, guide, powers)
       checkPowers()
       windowSnrInto(src, meta, p, guide, snr, removeMean = true)
-      doAssert snr[0] == powerSnrDb(4, 1)
+      doAssert snr[0] == powerSnrDb(16.0 / 3, 4.0 / 3)
     checkPaths(b)
     checkPaths(g.data)
-    doAssert unitSnrDb(powers, unit) == want, "a unit must use the sum of all component powers"
-    doAssert unitSnrDb(b, meta, p, refs, unit) == want
+    # The centred powers are not exact in binary, so the dB may differ in the last bits.
+    doAssert abs(unitSnrDb(powers, unit) - want) < 1e-12,
+      "a unit must use the sum of all component powers"
+    doAssert abs(unitSnrDb(b, meta, p, refs, unit) - want) < 1e-12
     doAssert unitSnrDb(powers, []).isNaN
     doAssert unitSnrDb(b, meta, p, refs, []).isNaN
     doAssertRaises ValueError: discard unitSnrDb(powers, [4])
     doAssertRaises ValueError: discard unitSnrDb(b, meta, p, refs, [-1])
+    doAssertRaises ValueError: discard unitSnrDb(powers, [0, 2, 0])
+    doAssertRaises ValueError: discard unitSnrDb(b, meta, p, refs, [0, 0])
     var missing = refs
     missing[2] = NaN
     doAssert unitSnrDb(b, meta, p, missing, unit).isNaN
@@ -135,8 +179,8 @@ proc main*() =
 
     let allocations = allocsIn:
       windowPowersInto(g.data, meta, p, refs, powers)
-      doAssert unitSnrDb(powers, unit) == want
-      doAssert unitSnrDb(b, meta, p, refs, unit) == want
+      doAssert abs(unitSnrDb(powers, unit) - want) < 1e-12
+      doAssert abs(unitSnrDb(b, meta, p, refs, unit) - want) < 1e-12
     doAssert allocations == 0, "windowed unit SNR must allocate nothing"
 
   block known_excess_snr:
