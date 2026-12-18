@@ -107,9 +107,13 @@
 ## recorded and generated; the other signals are summarized over the same
 ## judged part without them.
 ##
-## A trace shorter than its reference: `shortEndMs` gives the last point whose
-## window lies in it (for `VibLimits.toMs`), `recordedPct` the share of the
-## sweep then judged. `forceAgreement` sets the recorded ground force against
+## For a trace shorter than its reference, `shortEndMs` gives the time of the last
+## point whose estimated window fits in the shortest row. It uses the local
+## reference frequency. When that changes, the actual window may reach into
+## zero padding. Pass a finite cutoff as `VibLimits.toMs`. If a shorter row
+## yields NaN, skip QC for it or judge an empty interval (`fromMs > toMs`).
+## A NaN `toMs` removes the upper bound. `recordedPct` gives the share of the
+## sweep judged. `forceAgreement` sets the recorded ground force against
 ## the one formed from M and B, matching windows by start time and comparing
 ## phases only where both tracks are judged.
 ##
@@ -546,16 +550,19 @@ proc windowStats*(track: SweepTrack, limits = VibLimits(), windowMs = 500.0,
 
 func shortEndMs*(track: SweepTrack; params: TrackParams; shortest, samples: int;
     dtMs: float64): float64 {.raises: [].} =
-  ## The last point (ms) of the reference's `track` whose window lies inside the shortest
-  ## signal row, `shortest` samples long, when that is shorter than `samples` (the reference's,
-  ## or the longest row's): the time a point's half window (`windowCycles(params, f)` periods
-  ## of the reference's frequency `f`) after it is at or before the row's last sample. The
-  ## caller finds the shortest of a unit's GF, M and B rows. `params` as the track was made
-  ## with; `dtMs` the sample interval.
+  ## The time (ms) of the last point of the reference's `track` whose estimated window
+  ## ends at or before the shortest signal row's last sample. The window length is
+  ## estimated as `windowCycles(params, f)` periods at the local reference frequency
+  ## `f`. When the frequency changes, the actual window can extend into zero padding.
+  ## Pass the sample count of the shortest of the unit's GF, M and B rows as `shortest`,
+  ## the reference's or longest row's count as `samples`, the track's `params` and the
+  ## sample interval `dtMs`.
   ##
   ## NaN when `shortest` is not below `samples`, is 0 or below, or no point with a frequency
-  ## above 0 fits. A point past the shorter of `track.timeMs` and `track.referenceHz` is not
-  ## read.
+  ## above 0 fits. Pass a finite cutoff as `VibLimits.toMs`. If a shorter row yields NaN,
+  ## skip QC for it or judge an empty interval (`fromMs > toMs`). A NaN `toMs` removes
+  ## the upper bound. Points past the shorter of `track.timeMs` and `track.referenceHz`
+  ## are ignored.
   result = NaN
   if shortest < samples and shortest > 0:
     let last = float64(shortest - 1) * dtMs

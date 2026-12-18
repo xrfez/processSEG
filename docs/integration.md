@@ -536,7 +536,8 @@ keeps the assignment with the file). processSEG fills each plot's buffers, value
   sweep that is then judged.
   If no window fits the shorter row, `shortEndMs` returns NaN. Skip QC for that row or
   judge an empty interval (`fromMs > toMs`). Passing NaN to `VibLimits.toMs` removes
-  the upper bound.
+  the upper bound. Show a row with no usable data as **not judged**. Never count it
+  as a pass.
 - **Recorded against formed GF** compares the recorded ground force with the one formed
   using the typed masses. Pass the two forces' `windowStats` and tracks on the same time
   grid to `forceAgreement`. It pairs windows by start time, skipping any window missing
