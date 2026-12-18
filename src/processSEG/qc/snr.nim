@@ -1,7 +1,8 @@
 ## Signal-to-noise ratios, in dB: per trace from the power in a signal
-## window over the power in a noise window (`windowSnrDb`, `windowSnrInto`),
-## and per gather from the coherence of flattened traces, sample by sample
-## (`coherenceSnrInto`).
+## window over the power in a noise window (`windowSnrDb`, `windowSnrInto`);
+## per unit from the sum of its rows' window powers (`windowPowersInto`,
+## `unitSnrDb`); and per gather from the coherence of flattened traces,
+## sample by sample (`coherenceSnrInto`).
 ##
 ## ```nim
 ## # Per trace: 0 .. 40 ms after each pick over 60 .. 20 ms before it.
@@ -20,8 +21,8 @@
 ## per sample of one trace (so windows and gathers of different sizes
 ## compare), in dB: `10·log₁₀(S / N)`.
 ##
-## **Windowed SNR.** For one trace, with `Ps` and `Pn` the mean of `x²`
-## over the signal and the noise window:
+## **Windowed SNR.** With `Ps` and `Pn` the mean squared samples in the
+## signal and noise windows, or the respective sums of those powers for a unit:
 ##
 ##     seRatio:   Ps / Pn          (signal + noise over noise)
 ##     seExcess:  (Ps − Pn) / Pn   (signal over noise)
@@ -46,6 +47,13 @@
 ## `Moveout`: its time at each row's offset). A window is cut by the
 ## trace's live samples. They may overlap; usually the noise window lies
 ## before the first break and the signal window after it.
+##
+## Each time window must have at least `minSamples` live samples after
+## clipping (default 4). With `removeMean`, each window's power is taken
+## about its own mean. `windowPowersInto` and `unitSnrDb` from samples center
+## by default. `meanPower`, `windowSnrDb` and `windowSnrInto` default to raw
+## power for compatibility, including the first-break picker's confidence.
+## The column kernels accept any nonempty window by default.
 ##
 ## **Coherence SNR.** For `N` flattened traces `xᵢ(t) = s(t) + nᵢ(t)` (the
 ## same signal on each, noise independent from trace to trace, of power
@@ -93,9 +101,10 @@
 ## `floorDb = -Inf` turns the clamp off (no signal is then −Inf).
 ##
 ## **NaN** means the SNR cannot be measured: a non-live row, a NaN pick,
-## offset or `t0Ms`, an empty window, a zero noise power (a muted noise
-## window), fewer than two traces at every sample of a coherence window,
-## or a NaN in the data. Noise-free identical traces give +Inf.
+## offset or `t0Ms`, a window with too few samples, a zero noise power (a
+## muted or mean-removed constant noise window), fewer than two traces at
+## every sample of a coherence window, or a NaN in the data. Noise-free
+## identical traces give +Inf in coherence SNR.
 ##
 ## Nothing here changes the samples; nothing raises on data.
 
@@ -122,6 +131,10 @@ type
     noiseEndMs*: float64 = -20
     estimator*: SnrEstimator = seRatio
     floorDb*: float64 = -40 ## Returned for no signal; results are clamped up to it.
+    minSamples*: int = 4 ## Minimum live samples in each clipped window.
+
+  WindowPowers* = object     ## Mean squared amplitude in the two windows of a row.
+    signal*, noise*: float64 ## NaN for a window with no measurement.
 
 const
   DefaultSnrFloorDb* = -40.0
@@ -144,21 +157,53 @@ proc checkParams(p: WindowSnrParams) =
       badSnr("the " & what & " window must have finite ends, got " & $a & " .. " & $b)
     if b < a:
       badSnr("the " & what & " window ends before it starts: " & $a & " .. " & $b)
+  if p.minSamples < 1:
+    badSnr("minSamples must be positive, got " & $p.minSamples)
   checkFloor(p.floorDb)
 
 # ----------------------------------------------------------------- kernels --
 
-func meanPower*[T: SampleType](x: openArray[T], cols: Slice[int]): float64 {.raises: [].} =
-  ## The mean of `x[j]²` over the columns `cols` within `0 ..< x.len`, summed
-  ## in float64; NaN when none is.
+func meanOffset[T: SampleType](x: openArray[T], origin: float64): float64 {.raises: [].} =
+  var sum = 0.0
+  for v in x:
+    sum += float64(v) - origin
+  result = sum / float64(x.len)
+
+func powerAbout[T: SampleType](x: openArray[T], origin, offset: float64,
+    centered: static bool): float64 {.raises: [].} =
+  var sum = 0.0
+  for sample in x:
+    let v = when centered: (float64(sample) - origin) - offset
+      else: float64(sample)
+    sum += v * v
+  result = sum / float64(x.len)
+
+func windowPower[T: SampleType](x: openArray[T], cols: Slice[int], minSamples: int,
+    removeMean: bool): float64 {.raises: [].} =
   let a = max(cols.a, 0)
   let b = min(cols.b, x.high)
   if a > b: return NaN
-  var s = 0.0
-  for j in a .. b:
-    let v = float64(x[j])
-    s += v * v
-  s / float64(b - a + 1)
+  let n = b - a + 1
+  if n < minSamples: return NaN
+  if removeMean:
+    # Accumulate relative to one sample so a large DC offset does not
+    # hide small variations or leave a residual on a constant window.
+    let origin = float64(x[a])
+    let offset = meanOffset(x.toOpenArray(a, b), origin)
+    result = powerAbout(x.toOpenArray(a, b), origin, offset, true)
+  else:
+    result = powerAbout(x.toOpenArray(a, b), 0, 0, false)
+
+func meanPower*[T: SampleType](x: openArray[T], cols: Slice[int],
+    removeMean: bool): float64 {.raises: [].} =
+  ## Mean squared samples, or mean squared deviations from the window
+  ## mean with `removeMean`. Cuts `cols` to `0 ..< x.len` and sums in
+  ## float64. An empty window gives NaN.
+  windowPower(x, cols, 1, removeMean)
+
+func meanPower*[T: SampleType](x: openArray[T], cols: Slice[int]): float64 {.raises: [].} =
+  ## Raw mean squared samples over `cols`, as used for first-break confidence.
+  meanPower(x, cols, removeMean = false)
 
 func powerSnrDb*(signal, noise: float64, estimator = seRatio,
     floorDb = DefaultSnrFloorDb, stabilization = 0.0): float64 {.raises: [].} =
@@ -181,10 +226,19 @@ func windowSnrDb*[T: SampleType](x: openArray[T], signal, noise: Slice[int],
     estimator = seRatio, floorDb = DefaultSnrFloorDb,
     stabilization = 0.0): float64 {.raises: [].} =
   ## The SNR of one trace, in dB: `powerSnrDb` of the mean powers over the
-  ## columns `signal` and `noise` (cut to `0 ..< x.len`; an empty window
-  ## gives NaN).
+  ## columns `signal` and `noise` (cut to `0 ..< x.len`). Uses raw power
+  ## and accepts any nonempty window for compatibility.
   powerSnrDb(meanPower(x, signal), meanPower(x, noise), estimator, floorDb,
     stabilization)
+
+func windowSnrDb*[T: SampleType](x: openArray[T], signal, noise: Slice[int],
+    minSamples: Positive, removeMean = false, estimator = seRatio,
+    floorDb = DefaultSnrFloorDb, stabilization = 0.0): float64 {.raises: [].} =
+  ## Windowed SNR with an explicit minimum length after clipping each window.
+  ## With `removeMean`, take the power about each window's own mean. A
+  ## window shorter than `minSamples` gives NaN.
+  powerSnrDb(windowPower(x, signal, minSamples, removeMean),
+    windowPower(x, noise, minSamples, removeMean), estimator, floorDb, stabilization)
 
 func windowCols(startMs, endMs, originMs, dtMs: float64, n: int): Slice[int] {.inline.} =
   # The columns c in 0 ..< n whose time originMs + c·dtMs lies in
@@ -199,70 +253,165 @@ func windowCols(startMs, endMs, originMs, dtMs: float64, n: int): Slice[int] {.i
 
 type RefKind = enum rkFixed, rkTimes, rkGuide
 
-proc windowSnrImpl[T](b: RowBlock[T], meta: ChunkMeta, p: WindowSnrParams,
-    kind: RefKind, refMs: openArray[float64], guide: Moveout,
-    dst: var openArray[float64]) =
-  meta.checkShape(b)
-  checkParams(p)
-  if dst.len != meta.len:
-    badSnr("dst holds " & $dst.len & " values, the meta " & $meta.len & " rows")
+proc checkReference(meta: ChunkMeta, kind: RefKind, refMs: openArray[float64],
+    guide: Moveout) =
   if kind == rkTimes and refMs.len != meta.len:
     badSnr("refMs holds " & $refMs.len & " times, the meta " & $meta.len & " rows")
   if kind == rkGuide and not (guide.velocity > 0):
     badSnr("the guide is not a valid Moveout (build it with linearMoveout)")
+
+func rowWindowPowers[T: SampleType](b: RowBlock[T], meta: ChunkMeta, p: WindowSnrParams,
+    r: int, kind: RefKind, refMs: openArray[float64], guide: Moveout,
+    removeMean: bool): WindowPowers {.raises: [].} =
+  result = WindowPowers(signal: NaN, noise: NaN)
+  if meta.isLive(r):
+    let n = meta.liveSamples(r, b.cols)
+    let origin = meta.sampleTimeMs(r, 0)
+    let t = case kind
+      of rkFixed: 0.0
+      of rkTimes: refMs[r]
+      of rkGuide: guide.timeMs(meta.keys(r).offset)
+    if n > 0 and finite(origin) and finite(t):
+      let sig = windowCols(t + p.signalStartMs, t + p.signalEndMs, origin, meta.dtMs, n)
+      let noi = windowCols(t + p.noiseStartMs, t + p.noiseEndMs, origin, meta.dtMs, n)
+      result.signal = windowPower(b.row(r, n), sig, p.minSamples, removeMean)
+      result.noise = windowPower(b.row(r, n), noi, p.minSamples, removeMean)
+
+proc windowSnrImpl[T: SampleType; D: float64 | WindowPowers](b: RowBlock[T],
+    meta: ChunkMeta, p: WindowSnrParams, kind: RefKind, refMs: openArray[float64],
+    guide: Moveout, dst: var openArray[D], removeMean: bool) =
+  meta.checkShape(b)
+  checkParams(p)
+  if dst.len != meta.len:
+    badSnr("dst holds " & $dst.len & " values, the meta " & $meta.len & " rows")
+  checkReference(meta, kind, refMs, guide)
   for r in 0 ..< meta.len:
-    dst[r] = NaN
-    if meta.isLive(r):
-      let n = meta.liveSamples(r, b.cols)
-      let origin = meta.sampleTimeMs(r, 0)
-      let t = case kind
-        of rkFixed: 0.0
-        of rkTimes: refMs[r]
-        of rkGuide: guide.timeMs(meta.keys(r).offset)
-      if n > 0 and finite(origin) and finite(t):
-        let sig = windowCols(t + p.signalStartMs, t + p.signalEndMs, origin, meta.dtMs, n)
-        let noi = windowCols(t + p.noiseStartMs, t + p.noiseEndMs, origin, meta.dtMs, n)
-        dst[r] = windowSnrDb(b.row(r, n), sig, noi, p.estimator, p.floorDb)
+    let powers = rowWindowPowers(b, meta, p, r, kind, refMs, guide, removeMean)
+    when D is WindowPowers:
+      dst[r] = powers
+    else:
+      dst[r] = powerSnrDb(powers.signal, powers.noise, p.estimator, p.floorDb)
 
 proc windowSnrInto*[T: SampleType](b: RowBlock[T], meta: ChunkMeta,
-    params: WindowSnrParams, dst: var openArray[float64]) =
+    params: WindowSnrParams, dst: var openArray[float64], removeMean = false) =
   ## The windowed SNR of every row of `b` into `dst[row]`, in dB, with the
   ## windows at fixed times on the trace axis (`t0Ms` based); NaN for
   ## non-live rows and as the module documentation lists. Raises
   ## `ValueError` when a window is not finite or ends before it starts,
-  ## `floorDb` is NaN or +Inf, `b` does not match `meta`, or `dst` is not
-  ## `meta.len` long. Allocates nothing.
-  windowSnrImpl(b, meta, params, rkFixed, [], Moveout(), dst)
+  ## `floorDb` is NaN or +Inf, `minSamples` is below 1, `b` does not match
+  ## `meta`, or `dst` is not `meta.len` long. `removeMean` centers each
+  ## window's samples before measuring power. Allocates nothing.
+  windowSnrImpl(b, meta, params, rkFixed, [], Moveout(), dst, removeMean)
 
 proc windowSnrInto*[T: SampleType](b: RowBlock[T], meta: ChunkMeta,
-    params: WindowSnrParams, refMs: openArray[float64], dst: var openArray[float64]) =
+    params: WindowSnrParams, refMs: openArray[float64], dst: var openArray[float64],
+    removeMean = false) =
   ## `windowSnrInto` with the windows relative to `refMs[row]`, a time on
   ## the trace axis per row (a pick: `FirstBreakPick.timeMs`); a NaN time
   ## gives NaN. Raises `ValueError` also when `refMs` is not `meta.len` long.
-  windowSnrImpl(b, meta, params, rkTimes, refMs, Moveout(), dst)
+  windowSnrImpl(b, meta, params, rkTimes, refMs, Moveout(), dst, removeMean)
 
 proc windowSnrInto*[T: SampleType](b: RowBlock[T], meta: ChunkMeta,
-    params: WindowSnrParams, guide: Moveout, dst: var openArray[float64]) =
+    params: WindowSnrParams, guide: Moveout, dst: var openArray[float64], removeMean = false) =
   ## `windowSnrInto` with the windows relative to the moveout `guide` at
   ## each row's offset (`linearMoveout(velocity, t0Ms)`: the LMO guide of
   ## the first breaks); a NaN offset gives NaN. Raises `ValueError` also for
   ## a default (unbuilt) `Moveout`.
-  windowSnrImpl(b, meta, params, rkGuide, [], guide, dst)
+  windowSnrImpl(b, meta, params, rkGuide, [], guide, dst, removeMean)
 
 proc windowSnrInto*[T: SampleType](samples: Tensor[T], meta: ChunkMeta,
-    params: WindowSnrParams, dst: var openArray[float64]) =
+    params: WindowSnrParams, dst: var openArray[float64], removeMean = false) =
   ## `windowSnrInto` on a row-major `[rows, samples]` tensor.
-  windowSnrInto(rowBlock(samples), meta, params, dst)
+  windowSnrInto(rowBlock(samples), meta, params, dst, removeMean)
 
 proc windowSnrInto*[T: SampleType](samples: Tensor[T], meta: ChunkMeta,
-    params: WindowSnrParams, refMs: openArray[float64], dst: var openArray[float64]) =
+    params: WindowSnrParams, refMs: openArray[float64], dst: var openArray[float64],
+    removeMean = false) =
   ## `windowSnrInto` relative to per-row times, on a tensor.
-  windowSnrInto(rowBlock(samples), meta, params, refMs, dst)
+  windowSnrInto(rowBlock(samples), meta, params, refMs, dst, removeMean)
 
 proc windowSnrInto*[T: SampleType](samples: Tensor[T], meta: ChunkMeta,
-    params: WindowSnrParams, guide: Moveout, dst: var openArray[float64]) =
+    params: WindowSnrParams, guide: Moveout, dst: var openArray[float64], removeMean = false) =
   ## `windowSnrInto` relative to a moveout guide, on a tensor.
-  windowSnrInto(rowBlock(samples), meta, params, guide, dst)
+  windowSnrInto(rowBlock(samples), meta, params, guide, dst, removeMean)
+
+proc windowPowersInto*[T: SampleType](b: RowBlock[T], meta: ChunkMeta,
+    params: WindowSnrParams, dst: var openArray[WindowPowers], removeMean = true) =
+  ## Writes the signal and noise powers of each row into `dst`, one entry
+  ## per row. Uses the same window and shape rules as `windowSnrInto`. Each
+  ## unmeasurable window gives NaN. The estimator and floor apply when the
+  ## powers are converted to dB. Allocates nothing.
+  windowSnrImpl(b, meta, params, rkFixed, [], Moveout(), dst, removeMean)
+
+proc windowPowersInto*[T: SampleType](b: RowBlock[T], meta: ChunkMeta,
+    params: WindowSnrParams, refMs: openArray[float64], dst: var openArray[WindowPowers],
+    removeMean = true) =
+  ## Window powers relative to a reference time per row, as in `windowSnrInto`.
+  windowSnrImpl(b, meta, params, rkTimes, refMs, Moveout(), dst, removeMean)
+
+proc windowPowersInto*[T: SampleType](b: RowBlock[T], meta: ChunkMeta,
+    params: WindowSnrParams, guide: Moveout, dst: var openArray[WindowPowers],
+    removeMean = true) =
+  ## Window powers relative to a moveout guide, as in `windowSnrInto`.
+  windowSnrImpl(b, meta, params, rkGuide, [], guide, dst, removeMean)
+
+proc windowPowersInto*[T: SampleType](samples: Tensor[T], meta: ChunkMeta,
+    params: WindowSnrParams, dst: var openArray[WindowPowers], removeMean = true) =
+  ## Fixed-time window powers on a row-major `[rows, samples]` tensor.
+  windowPowersInto(rowBlock(samples), meta, params, dst, removeMean)
+
+proc windowPowersInto*[T: SampleType](samples: Tensor[T], meta: ChunkMeta,
+    params: WindowSnrParams, refMs: openArray[float64], dst: var openArray[WindowPowers],
+    removeMean = true) =
+  ## Window powers relative to per-row times, on a tensor.
+  windowPowersInto(rowBlock(samples), meta, params, refMs, dst, removeMean)
+
+proc windowPowersInto*[T: SampleType](samples: Tensor[T], meta: ChunkMeta,
+    params: WindowSnrParams, guide: Moveout, dst: var openArray[WindowPowers],
+    removeMean = true) =
+  ## Window powers relative to a moveout guide, on a tensor.
+  windowPowersInto(rowBlock(samples), meta, params, guide, dst, removeMean)
+
+proc checkUnitRow(row, count: int) =
+  if row notin 0 ..< count:
+    badSnr("unit row " & $row & " is outside 0 ..< " & $count)
+
+proc unitSnrDb*(powers: openArray[WindowPowers], rows: openArray[int],
+    estimator = seRatio, floorDb = DefaultSnrFloorDb): float64 =
+  ## Sums the signal and noise powers over the given row indices separately
+  ## and converts the sums to one dB value. NaN for an empty unit, an
+  ## unmeasurable component or zero total noise power. Raises `ValueError`
+  ## for an out-of-range row or invalid floor. Allocates nothing.
+  checkFloor(floorDb)
+  var total: WindowPowers
+  for r in rows:
+    checkUnitRow(r, powers.len)
+    total.signal += powers[r].signal
+    total.noise += powers[r].noise
+  result = powerSnrDb(total.signal, total.noise, estimator, floorDb)
+
+proc unitSnrDb*[T: SampleType](b: RowBlock[T], meta: ChunkMeta, params: WindowSnrParams,
+    refMs: openArray[float64], rows: openArray[int], removeMean = true): float64 =
+  ## Measures a unit directly from the named rows, with a reference time per
+  ## row of `b`. Use a NaN reference for a row without a first-break time.
+  ## Centers each window by default. Uses the same window and shape rules
+  ## as `windowSnrInto` and returns NaN as the powers overload does. Raises
+  ## `ValueError` for an out-of-range row. Allocates nothing.
+  meta.checkShape(b)
+  checkParams(params)
+  checkReference(meta, rkTimes, refMs, Moveout())
+  var total: WindowPowers
+  for r in rows:
+    checkUnitRow(r, meta.len)
+    let powers = rowWindowPowers(b, meta, params, r, rkTimes, refMs, Moveout(), removeMean)
+    total.signal += powers.signal
+    total.noise += powers.noise
+  result = powerSnrDb(total.signal, total.noise, params.estimator, params.floorDb)
+
+proc unitSnrDb*[T: SampleType](samples: Tensor[T], meta: ChunkMeta, params: WindowSnrParams,
+    refMs: openArray[float64], rows: openArray[int], removeMean = true): float64 =
+  ## Measures a unit directly on a row-major `[rows, samples]` tensor.
+  unitSnrDb(rowBlock(samples), meta, params, refMs, rows, removeMean)
 
 # --------------------------------------------------------------- coherence --
 

@@ -24,7 +24,7 @@ with no hidden allocation and no hidden threads.
   (STA/LTA, modified energy ratio, modified Coppens) with a confidence per pick, a
   robust start and trimmed model of those picks, per-trace first-break verdicts against
   model times, and a robust per-shot refraction fit that flags swapped receivers;
-  windowed and coherence SNR.
+  windowed SNR per trace or sensor unit, and coherence SNR versus time.
 - **Vibroseis:** sweep generation (linear, dB/octave, dB/Hz, exponential, table; nine taper
   shapes), generated or recorded pilots (resampling, instrument filters, SEG-Y sweep
   headers), correlation and sweep deconvolution, vertical and diversity stacking of

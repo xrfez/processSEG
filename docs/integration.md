@@ -746,6 +746,23 @@ processSEG's QC modules score this automatically (experimental for land data):
 - [`qc/breakrule`](../src/processSEG/qc/breakrule.nim) compares a record's first-break picks
   with model times. See the module documentation for the rule and its inputs.
 
+## Windowed SNR for a sensor unit
+
+Use `windowPowersInto(samples, meta, params, refMs, powers)` with one first-break
+reference time and one caller-owned `WindowPowers` slot per row. Pass NaN for a
+missing reference. The calculation removes each window's mean by default and
+requires at least `params.minSamples` live samples in each clipped window (4 by
+default).
+
+Pass the row indices of an unrotated node's geophones to
+`unitSnrDb(powers, rows, params.estimator, params.floorDb)` for one value in dB.
+Pass a hydrophone's row on its own. The library sums signal and noise powers
+separately before converting to dB. If only one unit is needed,
+`unitSnrDb(samples, meta, params, refMs, rows)` measures its rows directly.
+Both calls return NaN for an empty unit, a component with an unavailable
+window, or zero total noise power. The caller can show NaN as “not measured”
+and apply its own QC limit to measured values.
+
 ## Noisy traces and the exclusion area
 
 `recordAmplitude` judges every trace of a record against one median, so the loud traces near

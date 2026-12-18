@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `qc/snr` adds optional window mean removal, a configurable minimum window length
+  (four live samples by default), per-row `windowPowersInto`, and `unitSnrDb` from
+  summed component powers. Mean removal is on by default for the new measurements.
+
 ## 0.16.1
 
 - `forceAgreement` now compares only windows with matching start times and uses only phases inside both judged intervals. A missing window or a partially judged window could trigger a false warning or hide a real mismatch.

@@ -3,6 +3,9 @@
 ## −10 … +30 dB, noise alone, windows fixed and relative to picks and to an
 ## LMO guide, a flattened shot, mutes, non-live rows, float32 and float64,
 ## no allocation, NaN cases and errors.
+## Failures checked by bypassing the minimum length, its validation or the
+## unit row check, using raw power, taking only the last component's powers,
+## and using the ratio estimator for the known excess SNR.
 ##
 ## Window sizes of the accuracy checks (a ±1 dB estimate at −10 dB needs
 ## them; see the module documentation for the spread):
@@ -24,6 +27,140 @@ proc main*() =
 
   proc setRow[T](g: var SynthGather[T], r: int, x: openArray[float64]) =
     for j in 0 ..< g.cols: g.data[r, j] = T(x[j])
+
+  block clipped_three_sample_window:
+    var g = initSynthGather[float32](liveKeys(1, 1), 8, 1)
+    g.setRow(0, [-1.0, 1, -1, 1, -3, 3, -3, 3])
+    g.setLive(0, 7)
+    let meta = initChunkMeta(g.rows, 1)
+    let p = WindowSnrParams(noiseStartMs: 0, noiseEndMs: 3,
+      signalStartMs: 4, signalEndMs: 7)
+    let refs = [0.0]
+    let x = [-1.0, 1, -1, 1, -3, 3, -3]
+    var dst: array[1, float64]
+    windowSnrInto(rowBlock(g.data), meta, p, dst)
+    doAssert dst[0].isNaN, "three live signal samples must give NaN"
+    doAssert windowSnrDb(x, 4 .. 7, 0 .. 3, minSamples = 4).isNaN
+    doAssert windowSnrDb(x, 0 .. 3, 4 .. 7, minSamples = 4).isNaN
+    var powers: array[1, WindowPowers]
+    windowPowersInto(g.data, meta, p, refs, powers)
+    doAssert powers[0].signal.isNaN and powers[0].noise == 1
+    doAssert unitSnrDb(powers, [0]).isNaN
+    doAssert unitSnrDb(g.data, meta, p, refs, [0]).isNaN
+    g.setLive(0, 8)
+    g.data[0, 7] = 3
+    let full = initChunkMeta(g.rows, 1)
+    windowSnrInto(g.data, full, p, dst)
+    doAssert dst[0] == powerSnrDb(9, 1), "four samples qualify at the default"
+    var longer = p
+    longer.minSamples = 5
+    windowSnrInto(g.data, full, longer, dst)
+    doAssert dst[0].isNaN, "a caller can raise the minimum length"
+    longer.minSamples = 0
+    doAssertRaises ValueError: windowSnrInto(g.data, full, longer, dst)
+
+  block remove_window_means:
+    let x = [10.0, 10, 10, 10, 100, 100, 100, 100]
+    var g = initSynthGather[float64](liveKeys(1, 1), x.len, 1)
+    g.setRow(0, x)
+    let meta = initChunkMeta(g.rows, 1)
+    let p = WindowSnrParams(noiseStartMs: 0, noiseEndMs: 3,
+      signalStartMs: 4, signalEndMs: 7)
+    let refs = [0.0]
+    let unit = [0]
+    doAssert unitSnrDb(g.data, meta, p, refs, unit).isNaN, "a DC-only unit must give NaN"
+    doAssert unitSnrDb(g.data, meta, p, refs, unit, removeMean = false) == 20
+    doAssert meanPower(x, 4 .. 7, removeMean = true) == 0
+    doAssert windowSnrDb(x, 4 .. 7, 0 .. 3, 4, removeMean = true).isNaN
+    doAssert windowSnrDb(x, 4 .. 7, 0 .. 3) == 20
+    var powers: array[1, WindowPowers]
+    windowPowersInto(g.data, meta, p, powers)
+    doAssert powers[0].signal == 0 and powers[0].noise == 0
+    windowPowersInto(g.data, meta, p, powers, removeMean = false)
+    doAssert powers[0] == WindowPowers(signal: 10_000, noise: 100)
+    var dst: array[1, float64]
+    windowSnrInto(g.data, meta, p, dst, removeMean = true)
+    doAssert dst[0].isNaN
+    windowSnrInto(g.data, meta, p, dst)
+    doAssert dst[0] == 20
+
+  block sum_component_powers:
+    var g = initSynthGather[float32](liveKeys(4, 1), 8, 1)
+    for k in g.keys.mitems: k.offset = 0
+    g.setRow(0, [9.0, 11, 9, 11, 102, 98, 102, 98])
+    g.setRow(1, [-1.0, 1, -1, 1, -50, 50, -50, 50])
+    g.setRow(2, [2.0, -2, 2, -2, 2, -2, 2, -2])
+    g.setRow(3, [3.0, -3, 3, -3, 9, -9, 9, -9])
+    let meta = initChunkMeta(g.rows, 1)
+    let p = WindowSnrParams(noiseStartMs: 0, noiseEndMs: 3,
+      signalStartMs: 4, signalEndMs: 7)
+    let refs = [0.0, 0, 0, 0]
+    let guide = linearMoveout(1000, 0)
+    let unit = [0, 2, 3]
+    let want = 10 * log10(89.0 / 14.0)
+    let b = rowBlock(g.data)
+    var powers: array[4, WindowPowers]
+    template checkPowers() =
+      doAssert powers[0] == WindowPowers(signal: 4, noise: 1)
+      doAssert powers[2] == WindowPowers(signal: 4, noise: 4)
+      doAssert powers[3] == WindowPowers(signal: 81, noise: 9)
+    template checkPaths(src: untyped) =
+      var snr: array[4, float64]
+      windowPowersInto(src, meta, p, powers)
+      checkPowers()
+      windowSnrInto(src, meta, p, snr, removeMean = true)
+      doAssert snr[0] == powerSnrDb(4, 1)
+      windowPowersInto(src, meta, p, refs, powers)
+      checkPowers()
+      windowSnrInto(src, meta, p, refs, snr, removeMean = true)
+      doAssert snr[0] == powerSnrDb(4, 1)
+      windowPowersInto(src, meta, p, guide, powers)
+      checkPowers()
+      windowSnrInto(src, meta, p, guide, snr, removeMean = true)
+      doAssert snr[0] == powerSnrDb(4, 1)
+    checkPaths(b)
+    checkPaths(g.data)
+    doAssert unitSnrDb(powers, unit) == want, "a unit must use the sum of all component powers"
+    doAssert unitSnrDb(b, meta, p, refs, unit) == want
+    doAssert unitSnrDb(powers, []).isNaN
+    doAssert unitSnrDb(b, meta, p, refs, []).isNaN
+    doAssertRaises ValueError: discard unitSnrDb(powers, [4])
+    doAssertRaises ValueError: discard unitSnrDb(b, meta, p, refs, [-1])
+    var missing = refs
+    missing[2] = NaN
+    doAssert unitSnrDb(b, meta, p, missing, unit).isNaN
+    windowPowersInto(b, meta, p, missing, powers)
+    doAssert powers[2].signal.isNaN and powers[2].noise.isNaN
+    doAssert unitSnrDb(powers, unit).isNaN
+
+    let allocations = allocsIn:
+      windowPowersInto(g.data, meta, p, refs, powers)
+      doAssert unitSnrDb(powers, unit) == want
+      doAssert unitSnrDb(b, meta, p, refs, unit) == want
+    doAssert allocations == 0, "windowed unit SNR must allocate nothing"
+
+  block known_excess_snr:
+    const n = 128
+    var g = initSynthGather[float64](liveKeys(1, 1), 2 * n, 1)
+    var zeroMean, shifted: array[2 * n, float64]
+    for j in 0 ..< n:
+      zeroMean[j] = [-1.0, 1][j mod 2]
+      zeroMean[n + j] = [4.0, 2, -4, -2][j mod 4]
+      shifted[j] = zeroMean[j] + 1e12
+      shifted[n + j] = zeroMean[n + j] - 1e12
+    g.setRow(0, shifted)
+    let meta = initChunkMeta(g.rows, 1)
+    let p = WindowSnrParams(noiseStartMs: 0, noiseEndMs: float64(n - 1),
+      signalStartMs: float64(n), signalEndMs: float64(2 * n - 1), estimator: seExcess)
+    let want = 10 * log10(9.0)
+    let db = unitSnrDb(g.data, meta, p, [0.0], [0])
+    doAssert abs(db - want) <= 0.1, "known excess SNR must be within 0.1 dB"
+    g.setRow(0, zeroMean)
+    let legacy = windowSnrDb(zeroMean, n ..< 2 * n, 0 ..< n, seExcess)
+    doAssert legacy == want
+    var dst: array[1, float64]
+    windowSnrInto(g.data, meta, p, dst)
+    doAssert dst[0] == legacy, "long zero-mean windows must preserve the exact legacy SNR"
 
   # ---------------------------------------------------------------- windowed --
 
