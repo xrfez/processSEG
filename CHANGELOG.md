@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.17.0
 
 - `qc/snr` adds optional window mean removal, a configurable minimum window length
   (four live samples by default), per-row `windowPowersInto`, and `unitSnrDb` from
