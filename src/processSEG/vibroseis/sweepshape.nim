@@ -15,11 +15,15 @@
 ##   fit averages over the span.
 ## - `why` says why a shape is not read (`ShapeReason`); its numbers are then NaN or partial
 ##   and are not compared.
+## - The caller holds the `HilbertPlan` beside its `Workspace`, one of each for a reference
+##   length, as it holds an `FftPlan` or a `SweepTrackPlan`: `measureShape` only reads the
+##   plan, and `hp.shapeWorkspace` is the scratch it needs. A row may be empty and a plan may
+##   not: the plan is made for `max(x.len, 1)` samples, and an empty row reads as `srNoSweep`.
 ##
 ## ```nim
-## let hp = initHilbertPlan(float32, x.len)
+## let hp = initHilbertPlan(float32, max(x.len, 1)) # once for a reference length
 ## var ws = initWorkspace()
-## ws.reserve(shapeWorkspace(float32, x.len))
+## ws.reserve(hp.shapeWorkspace)
 ## let shape = measureShape(x, track, dtMs, hp, ws) # track: the reference's own SweepTrack
 ## let diff = compareShapes(plan, shape, traceEndMs)
 ## ```
@@ -102,17 +106,14 @@ proc badShape(msg: string) {.noinline, noreturn.} =
 func elems(s: WorkspaceSize; T: typedesc): int {.inline.} =
   when T is float32: s.f32 else: s.f64
 
-func neededSize[T](hp: HilbertPlan[T]): WorkspaceSize {.raises: [].} =
-  # the plan's scratch, then the Hilbert transform of up to `samples` values
+func shapeWorkspace*[T](hp: HilbertPlan[T]): WorkspaceSize {.raises: [].} =
+  ## The scratch `measureShape` needs with the plan `hp`: the plan's own `workspaceSize`,
+  ## then `hp.samples` values of its sample type for the transform. Reserve it with
+  ## `ws.reserve(hp.shapeWorkspace)` (`ws.reserve(hp)` holds the plan's own part only).
+  ## Allocates nothing.
   result = hp.workspaceSize
   when T is float32: result.f32 += hp.samples
   else: result.f64 += hp.samples
-
-proc shapeWorkspace*(T: typedesc[SampleType]; samples: int; nfft = 0): WorkspaceSize =
-  ## The scratch `measureShape` needs for up to `samples` samples of `T`, with the plan
-  ## `initHilbertPlan(T, samples, nfft)`: the plan's `workspaceSize` and `samples` values.
-  ## Raises `ValueError` where `initHilbertPlan` does.
-  neededSize(initHilbertPlan(T, samples, nfft))
 
 func levelAtMs[T](x: openArray[T]; dtMs, level: float64;
     fromEnd: bool): tuple[ms: float64; rose: bool] {.raises: [].} =
@@ -206,21 +207,25 @@ proc measureShape*[T: SampleType](x: openArray[T]; track: SweepTrack; dtMs: floa
   ## The sweep of the reference `x` (at `dtMs`, the first sample at 0 ms) whose own track
   ## `track` is (`trackInto` of `x` against itself): its first and last samples, the
   ## frequencies there and its length (module documentation). `why` is `srNone` when the
-  ## shape is read; otherwise the numbers are NaN, or partial with `srNoPhase`.
-  ## `hp` takes `x` (`samples ≥ x.len`); `initHilbertPlan(T, x.len)` gives the numbers of
-  ## the form without a plan. `ws` must hold `shapeWorkspace(T, hp.samples, hp.nfft)`.
+  ## shape is read; otherwise the numbers are NaN, or partial with `srNoPhase`. An empty
+  ## `x` is `srNoSweep`, whatever the track.
+  ## `hp` is the caller's plan, only read: `initHilbertPlan(T, max(x.len, 1))`, held beside
+  ## `ws` for each reference length. A plan for more samples takes `x` too and reads the
+  ## same sweep, but its last bits can differ (the transform is padded to another length). `ws`
+  ## must hold `hp.shapeWorkspace`. Neither holds anything reference-counted: both may be
+  ## moved to another thread and used there.
   ## Raises `ValueError` for a `dtMs` not finite and positive, an `x` longer than the plan's
   ## samples or a workspace too small. Allocates nothing.
   if not (dtMs > 0 and dtMs < Inf):
     badShape("measureShape: dtMs must be finite and positive, got " & $dtMs)
   if x.len > hp.samples:
     badShape("measureShape: " & $x.len & " samples, the Hilbert plan takes " & $hp.samples)
-  if not ws.fits(neededSize(hp)):
-    badShape("measureShape: the workspace holds " & $ws.capacity & "; reserve " &
-      "shapeWorkspace(" & $T & ", " & $hp.samples & ", " & $hp.nfft & ")")
+  if not ws.fits(hp.shapeWorkspace):
+    badShape("measureShape: the workspace holds " & $ws.capacity &
+      "; reserve hp.shapeWorkspace, " & $hp.shapeWorkspace)
   result = SweepShape()
   let e = track.extent
-  if e.startMs.isNaN or e.endMs.isNaN:
+  if x.len == 0 or e.startMs.isNaN or e.endMs.isNaN:
     result.why = srNoSweep
     return
   var tracked = 0
@@ -254,14 +259,6 @@ proc measureShape*[T: SampleType](x: openArray[T]; track: SweepTrack; dtMs: floa
   if result.startHz.isNaN or result.endHz.isNaN or result.lengthMs.isNaN:
     # (a NaN compares as no difference: never the same sweep unread)
     result.why = srNoPhase
-
-proc measureShape*[T: SampleType](x: openArray[T]; track: SweepTrack; dtMs: float64;
-    ws: var Workspace): SweepShape =
-  ## `measureShape` with the plan `initHilbertPlan(T, x.len)` made for the call (its FFT
-  ## tables allocate; pass a plan to allocate nothing). `ws` must hold
-  ## `shapeWorkspace(T, x.len)`. Raises `ValueError` as the form with a plan does.
-  let hp = initHilbertPlan(T, max(x.len, 1))
-  measureShape(x, track, dtMs, hp, ws)
 
 func compareShapes*(plan, pilot: SweepShape; traceEndMs: float64): ShapeDiff {.raises: [].} =
   ## Whether the recorded pilot's sweep `pilot` is the stored reference's `plan`: which of

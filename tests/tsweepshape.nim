@@ -1,12 +1,16 @@
 ## A reference's sweep read from its samples matches the original arithmetic
-## bit for bit (every number with ==, NaN equal to NaN, the reason with the
-## original sentence) on synthetic sweeps: tapers of three lengths, a
+## bit for bit (every number as its 64 bits, `cast[uint64]`: a NaN's payload
+## and a zero's sign count; the reason with the original sentence) on
+## synthetic sweeps: tapers of three lengths, a
 ## dB-per-octave law, a down sweep, noise, a hole, listen time, a sweep cut
 ## short, one from the first sample, a sweep shorter than the fitted span, and
 ## each `ShapeReason` (no sweep, too few points, no half peak by both of its
 ## ways, a NaN that hides the phase). The readings lie where the sweeps were
-## made; float64 reads as float32 does; the form with a plan allocates
-## nothing; refusals. `compareShapes` matches the original `offs` and
+## made; float64 reads as float32 does; sizing the workspace off the plan and
+## three calls with a fitting plan and workspace allocate nothing; a plan and
+## a workspace used here, then moved to a worker thread, measure the same
+## bits there and are freed there; refusals; an empty row is no sweep.
+## `compareShapes` matches the original `offs` and
 ## `sweepFails` on random pairs, at each tolerance's edge, with ends read
 ## outside the traces, and is all false for a shape not read.
 ##
@@ -16,7 +20,11 @@
 ## `< 2`; `srNone` set before the NaN check dropped (every shape srNoSweep);
 ## compareShapes's length floor; its `startRead` tolerance sign. Removed each
 ## guard alone and saw this fail: the dtMs, plan-length and workspace refusals,
-## the all-false diff of a shape not read, the empty row's one-sample plan.
+## the all-false diff of a shape not read, the empty row's `x.len == 0`
+## (srNoHalfPeak under a track with a sweep). A Hilbert plan made inside
+## measureShape for the call: 5 allocations a call where 0 are asserted. A
+## reference-counted object kept by measureShape and dropped on the worker:
+## the thread block fails under `-d:addressSanitizer`.
 
 import std/[assertions, math, random]
 import processSEG
@@ -175,15 +183,22 @@ proc sentence(w: ShapeReason): string =
   of srNoHalfPeak: "its envelope does not rise to half its peak"
   of srNoPhase: "its frequency could not be read off its phase"
 
-func sameFloat(a, b: float64): bool =
-  a == b or (a.isNaN and b.isNaN)
+func sameBits(a, b: float64): bool =
+  # the same 64 bits: -0.0 is not 0.0, and a NaN is only the NaN of the same payload
+  cast[uint64](a) == cast[uint64](b)
+
+func sameNumbers(a: SweepShape; b: SweepShape | SrcShape): bool =
+  sameBits(a.startHz, b.startHz) and sameBits(a.endHz, b.endHz) and
+    sameBits(a.lengthMs, b.lengthMs) and sameBits(a.firstMs, b.firstMs) and
+    sameBits(a.lastMs, b.lastMs) and sameBits(a.startStepHz, b.startStepHz) and
+    sameBits(a.endStepHz, b.endStepHz) and sameBits(a.stepMs, b.stepMs) and
+    a.lastCut == b.lastCut
 
 proc sameShape(a: SweepShape; b: SrcShape): bool =
-  sameFloat(a.startHz, b.startHz) and sameFloat(a.endHz, b.endHz) and
-    sameFloat(a.lengthMs, b.lengthMs) and sameFloat(a.firstMs, b.firstMs) and
-    sameFloat(a.lastMs, b.lastMs) and sameFloat(a.startStepHz, b.startStepHz) and
-    sameFloat(a.endStepHz, b.endStepHz) and sameFloat(a.stepMs, b.stepMs) and
-    a.lastCut == b.lastCut and sentence(a.why) == b.why
+  sameNumbers(a, b) and sentence(a.why) == b.why
+
+func sameShape(a, b: SweepShape): bool =
+  sameNumbers(a, b) and a.why == b.why
 
 proc gauss(rng: var Rand): float64 =
   sqrt(-2.0 * ln(max(1e-12, rng.rand(1.0)))) * cos(2.0 * PI * rng.rand(1.0))
@@ -207,15 +222,27 @@ proc bareTrack(n: int; f: float64): SweepTrack =
     result.referenceHz[i] = f
 
 proc shapeOf(x: seq[float32]; track: SweepTrack; dtMs: float64): SweepShape =
-  var ws = initWorkspace()
-  ws.reserve(shapeWorkspace(float32, x.len))
-  measureShape(x, track, dtMs, ws)
-
-proc shapeWithPlan(x: seq[float32]; track: SweepTrack; dtMs: float64): SweepShape =
   let hp = initHilbertPlan(float32, max(x.len, 1))
   var ws = initWorkspace()
-  ws.reserve(shapeWorkspace(float32, max(x.len, 1)))
+  ws.reserve(hp.shapeWorkspace)
   result = measureShape(x, track, dtMs, hp, ws)
+
+type ShapeJob = object
+  # What a worker thread takes over (the plan and the workspace: moved out of the job
+  # there) and what it only reads while its maker waits, with the shapes it measures.
+  hp: HilbertPlan[float32]
+  ws: Workspace
+  x: ptr seq[float32]
+  track: ptr SweepTrack
+  dtMs: float64
+  shapes: array[2, SweepShape]
+
+proc measureInWorker(job: ptr ShapeJob) {.thread.} =
+  # the plan and the workspace are this thread's from here, and freed when it ends
+  let hp = move job.hp
+  var ws = move job.ws
+  for s in job.shapes.mitems:
+    s = measureShape(job.x[], job.track[], job.dtMs, hp, ws)
 
 proc main*() =
   block sentences:
@@ -230,7 +257,6 @@ proc main*() =
     let b = srcSweepShape(track, x, dtMs)
     doAssert sameShape(result, b), label & ": start " & $result.startHz & " / " & $b.startHz &
       ", end " & $result.endHz & " / " & $b.endHz & ", why " & $result.why & " / " & b.why
-    doAssert sameShape(shapeWithPlan(x, track, dtMs), b), label & " (plan)"
     seen.incl result.why
 
   block parity_and_facts:
@@ -255,7 +281,7 @@ proc main*() =
           doAssert abs(s.lengthMs - 4000) < 30, name & " length " & $s.lengthMs
           # 72 Hz in 4 s: 0.18 Hz a step; the 8 Hz end in 80 ms rises within a half period
           doAssert abs(s.startStepHz - 0.18) < 0.01 and abs(s.endStepHz - 0.18) < 0.01, name
-          doAssert s.stepMs == 10 and s.lastCut == (law == "down" and te < 100), name
+          doAssert sameBits(s.stepMs, 10) and s.lastCut == (law == "down" and te < 100), name
         var noisy = x
         for v in noisy.mitems: v += float32(0.05 * gauss(rng))
         let n = check(name & " noise", noisy, tracked(noisy, spec.dtMs), spec.dtMs)
@@ -285,7 +311,7 @@ proc main*() =
     let bare = linearSweep(8, 80, 4000, 2, initSweepTaper(0, 250, tpCos2))
     let bx = bare.sweepSamples(float32)
     let b = check("bare start", bx, tracked(bx, bare.dtMs), bare.dtMs)
-    doAssert b.why == srNone and b.firstMs == 2, "bare start " & $b.firstMs
+    doAssert b.why == srNone and sameBits(b.firstMs, 2), "bare start " & $b.firstMs
     # shorter than the fitted span: head and tail share the sweep
     let short = linearSweep(20, 60, 400, 1, initSweepTaper(50, 50, tpCos2))
     let sx = short.sweepSamples(float32)
@@ -330,31 +356,66 @@ proc main*() =
     let track = tracked(x, spec.dtMs)
     var x64 = newSeq[float64](x.len)
     for j in 0 ..< x.len: x64[j] = float64(x[j])
+    let hp = initHilbertPlan(float64, x.len)
+    doAssert hp.shapeWorkspace == hp.workspaceSize + WorkspaceSize(f64: x.len)
     var ws = initWorkspace()
-    ws.reserve(shapeWorkspace(float64, x.len))
-    let a = measureShape(x64, track, spec.dtMs, ws)
+    ws.reserve(hp.shapeWorkspace)
+    let a = measureShape(x64, track, spec.dtMs, hp, ws)
     let b = shapeOf(x, track, spec.dtMs)
     doAssert a.why == srNone and a.lastCut == b.lastCut
     doAssert abs(a.startHz - b.startHz) < 1e-3 and abs(a.endHz - b.endHz) < 1e-3
-    doAssert abs(a.lengthMs - b.lengthMs) < 1e-6 and a.stepMs == b.stepMs
+    doAssert abs(a.lengthMs - b.lengthMs) < 1e-6 and sameBits(a.stepMs, b.stepMs)
 
   block no_allocation:
     let spec = linearSweep(8, 80, 4000, 2, initSweepTaper(250, 250, tpCos2))
     let x = spec.sweepSamples(float32)
     let track = tracked(x, spec.dtMs)
     let hp = initHilbertPlan(float32, x.len)
+    # the workspace is sized off the plan, with no plan made for it
+    var size = WorkspaceSize()
+    let sizing = allocsIn:
+      size = hp.shapeWorkspace
+    doAssert sizing == 0, $sizing
+    doAssert size == hp.workspaceSize + WorkspaceSize(f32: x.len), $size
     var ws = initWorkspace()
-    ws.reserve(shapeWorkspace(float32, x.len))
-    var s = SweepShape()
-    let n = allocsIn:
-      s = measureShape(x, track, spec.dtMs, hp, ws)
-    doAssert n == 0 and s.why == srNone, $n
-    # a plan made for more samples reads the same sweep
+    ws.reserve(size)
+    var shapes: array[3, SweepShape]
+    var counts: array[3, int]
+    for k in 0 ..< 3:
+      counts[k] = allocsIn:
+        shapes[k] = measureShape(x, track, spec.dtMs, hp, ws)
+    doAssert counts == [0, 0, 0], $counts
+    let s = shapes[0]
+    doAssert s.why == srNone and sameShape(shapes[1], s) and sameShape(shapes[2], s)
+    doAssert sameShape(s, shapeOf(x, track, spec.dtMs))
+    # a plan made for more samples reads the same sweep (not to the last bit)
     let wide = initHilbertPlan(float32, x.len + 500)
     var ws2 = initWorkspace()
-    ws2.reserve(shapeWorkspace(float32, x.len + 500))
+    ws2.reserve(wide.shapeWorkspace)
     let w = measureShape(x, track, spec.dtMs, wide, ws2)
-    doAssert w.why == srNone and abs(w.endHz - s.endHz) < 0.05 and w.lengthMs == s.lengthMs
+    doAssert w.why == srNone and abs(w.endHz - s.endHz) < 0.05
+    doAssert sameBits(w.lengthMs, s.lengthMs)
+
+  block moved_to_a_worker_thread:
+    # A plan and a workspace that have measured here are moved into a worker, which
+    # measures with them and frees them: nothing in them belongs to this thread (ASan,
+    # `-d:addressSanitizer`, sees a part that does).
+    let spec = linearSweep(8, 80, 4000, 2, initSweepTaper(250, 250, tpCos2))
+    var x = spec.sweepSamples(float32)
+    var track = tracked(x, spec.dtMs)
+    var hp = initHilbertPlan(float32, x.len)
+    var ws = initWorkspace()
+    ws.reserve(hp.shapeWorkspace)
+    let here = measureShape(x, track, spec.dtMs, hp, ws)
+    doAssert here.why == srNone
+    var job = ShapeJob(hp: move hp, ws: move ws, x: addr x, track: addr track,
+      dtMs: spec.dtMs)
+    var th: Thread[ptr ShapeJob]
+    createThread(th, measureInWorker, addr job)
+    joinThread(th)
+    for s in job.shapes: doAssert sameShape(s, here), $s
+    # moved, not shared: the job holds neither any more
+    doAssert job.ws.capacity == WorkspaceSize() and job.hp.samples == 0
 
   block refusals:
     let spec = linearSweep(8, 80, 1000, 2, initSweepTaper(100, 100, tpCos2))
@@ -362,27 +423,35 @@ proc main*() =
     let track = tracked(x, spec.dtMs)
     let hp = initHilbertPlan(float32, x.len)
     var ws = initWorkspace()
-    ws.reserve(shapeWorkspace(float32, x.len))
+    ws.reserve(hp.shapeWorkspace)
     for dt in [0.0, -2.0, NaN, Inf]:
       doAssertRaises(ValueError): discard measureShape(x, track, dt, hp, ws)
-      doAssertRaises(ValueError): discard measureShape(x, track, dt, ws)
     let longer = x & @[0'f32, 0]
     doAssertRaises(ValueError): discard measureShape(longer, track, 2, hp, ws)
-    doAssertRaises(ValueError): discard measureShape(longer, track, 2, ws)
-    var empty = initWorkspace()
-    doAssertRaises(ValueError): discard measureShape(x, track, 2, hp, empty)
-    doAssertRaises(ValueError): discard measureShape(x, track, 2, empty)
+    var unreserved = initWorkspace()
+    doAssertRaises(ValueError): discard measureShape(x, track, 2, hp, unreserved)
     var small = initWorkspace()
-    small.reserve(shapeWorkspace(float32, x.len, hp.nfft) + WorkspaceSize(f32: -1))
+    small.reserve(hp.shapeWorkspace + WorkspaceSize(f32: -1))
     doAssertRaises(ValueError): discard measureShape(x, track, 2, hp, small)
-    doAssertRaises(ValueError): discard shapeWorkspace(float32, 0)
-    doAssertRaises(ValueError): discard shapeWorkspace(float32, 100, nfft = 150)
+    # the plan's own scratch (`reserve(hp)`) is not the shape's
+    var planOnly = initWorkspace()
+    planOnly.reserve(hp)
+    doAssertRaises(ValueError): discard measureShape(x, track, 2, hp, planOnly)
     # the refusals come before the data is looked at: an unread track is refused too
     doAssertRaises(ValueError): discard measureShape(x, SweepTrack(), 0, hp, ws)
-    # an empty row is no sweep, not a refusal
-    var ew = initWorkspace()
-    ew.reserve(shapeWorkspace(float32, 1))
-    doAssert measureShape(newSeq[float32](0), SweepTrack(), 2, ew).why == srNoSweep
+
+  block empty_row:
+    # An empty row is no sweep, not a refusal, whatever the track says and whatever the
+    # plan's length. There is no plan of 0 samples: its own is `max(x.len, 1)`.
+    let none = newSeq[float32](0)
+    doAssertRaises(ValueError): discard initHilbertPlan(float32, none.len)
+    for samples in [max(none.len, 1), 500]:
+      let hp = initHilbertPlan(float32, samples)
+      var ws = initWorkspace()
+      ws.reserve(hp.shapeWorkspace)
+      for track in [SweepTrack(), bareTrack(30, 40)]:
+        let s = measureShape(none, track, 2, hp, ws)
+        doAssert s.why == srNoSweep and sameNumbers(s, SweepShape()), $s
 
   block compare_shapes:
     proc read(startHz, endHz, lengthMs: float64; firstMs = 0.0; lastCut = false;

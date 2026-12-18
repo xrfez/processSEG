@@ -544,12 +544,24 @@ keeps the assignment with the file). processSEG fills each plot's buffers, value
 - **The recorded pilot against the plan's sweep:** `measureShape` (module
   `vibroseis/sweepshape`) reads a reference's sweep from its samples and its own track: its
   first and last samples, the frequencies there and its length (`why`, a `ShapeReason`, when
-  it cannot). Hold a `HilbertPlan` and a `Workspace` of `shapeWorkspace(T, samples)` per
-  reference length, and nothing allocates. `compareShapes(plan, pilot, traceEndMs)` says which
-  of the length and the end frequencies differ beyond the `Sweep*` tolerances and whether the
-  pilot `fails` (another sweep); pass the traces' end (the shortest of the pilot and the force
-  traces), so that a pilot cut while it runs is not read as a short sweep. Two shapes not
-  both read are not compared (all false). The words are the viewer's.
+  it cannot). The caller holds the plan beside its workspace, one of each per reference
+  length:
+
+  ```nim
+  let hp = initHilbertPlan(float32, max(x.len, 1)) # once; an empty row reads as srNoSweep
+  var ws = initWorkspace()
+  ws.reserve(hp.shapeWorkspace)                    # sized off the plan, no allocation
+  let shape = measureShape(x, track, dtMs, hp, ws) # allocates nothing
+  ```
+
+  `measureShape` only reads the plan. Keep the plan made for the reference's own length: one
+  made for more samples reads the same sweep, but its last bits can differ. Neither holds
+  anything reference-counted, so both may be moved to the thread that measures.
+  `compareShapes(plan, pilot, traceEndMs)` says which of the length and the end frequencies
+  differ beyond the `Sweep*` tolerances and whether the pilot `fails` (another sweep); pass
+  the traces' end (the shortest of the pilot and the force traces), so that a pilot cut while
+  it runs is not read as a short sweep. Two shapes not both read are not compared (all
+  false). The words are the viewer's.
 - **THD in the sweep's band:** `TrackParams(harmonicBandHz: edge)` makes THD the controller's
   distortion: give the edge in Hz **from the sweep's design** for QC. `harmonicBandAuto: true`
   sets it at `SweepReference.topFrequencyHz` inside `trackInto` instead (reported in

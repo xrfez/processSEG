@@ -66,7 +66,9 @@ These hold throughout; a row below only mentions what departs from them.
 - **Workspaces, no allocation.** Kernels that need scratch take a `Workspace` and expose
   `workspaceSize`; `ws.reserve(size)` grows it (a no-op when it fits). Once it is
   reserved, applying a plan, a pool job, statistics, spectra, moveout, statics, NMO and
-  stacking allocate nothing. What allocates: the constructors (`compile`, `init*Plan`,
+  stacking allocate nothing, nor does reading a sweep's shape (`measureShape` with the
+  caller's `HilbertPlan` and a workspace of `hp.shapeWorkspace`, itself no allocation). What
+  allocates: the constructors (`compile`, `init*Plan`,
   `newProcessPool`, `initVelocityField`, `initStackAccumulator`, the velocity parsers),
   `reserve` when it grows, `bruteStack`, `fitShot` (a little scratch per call),
   scratch storage for `expectedRange`, `stationLines` and `applyRule` (the last two also return the
@@ -768,8 +770,8 @@ length; and two such sweeps compared within the `Sweep*` tolerances. A shape not
 | `SweepEndDb` (-20.0) | The level below the peak (with half the peak) at which the ends are read. |
 | `ShapeReason` (`srNone`, `srNoSweep`, `srFewPoints`, `srNoHalfPeak`, `srNoPhase`) | Why a shape is not read. `srNone`: it is. `srNoSweep`: its envelope is nowhere within `TrackParams().minReferenceDb` dB of its peak (the track has no extent). `srFewPoints`: fewer than 3 points of it could be tracked. `srNoHalfPeak`: its envelope does not rise to half its peak. `srNoPhase`: its frequency could not be read off its phase (a NaN or Inf sample). |
 | `SweepShape` (`startHz`, `endHz`, `lengthMs`, `firstMs`, `lastMs`, `startStepHz`, `endStepHz`, `stepMs`, `lastCut`, `why`) | The frequencies at the sweep's first and last samples, its length (`lastMs − firstMs`, ms from the row's first sample), the frequency moved through in one tracked step at each end, the track's step, and `lastCut`: the envelope is still up at the row's last sample that is not zero. Numbers not read are NaN; `why` defaults to `srNoSweep`. |
-| `shapeWorkspace(T, samples, nfft = 0)` | The scratch `measureShape` needs for up to `samples` samples with the plan `initHilbertPlan(T, samples, nfft)`. `ValueError` where `initHilbertPlan` raises. |
-| `measureShape(x, track, dtMs, hp, ws)`, `measureShape(x, track, dtMs, ws)` | The sweep of the reference `x` (at `dtMs`) whose own track is `track`. `hp` takes `x`; the form without it makes `initHilbertPlan(T, x.len)` for the call (its FFT tables allocate); with a plan it allocates nothing. `ws` holds `shapeWorkspace(T, hp.samples, hp.nfft)`. `ValueError` for a `dtMs` not finite and positive, an `x` longer than the plan or a workspace too small. |
+| `hp.shapeWorkspace` | The scratch `measureShape` needs with the `HilbertPlan` `hp`: the plan's own `workspaceSize`, then `hp.samples` values of its sample type. Reserve it with `ws.reserve(hp.shapeWorkspace)` (`ws.reserve(hp)` holds the plan's own part only). A func of the plan: allocates nothing, never raises. |
+| `measureShape(x, track, dtMs, hp, ws)` | The sweep of the reference `x` (at `dtMs`) whose own track is `track`. `hp` is the caller's `HilbertPlan[T]`, only read: `initHilbertPlan(T, max(x.len, 1))`, held beside `ws` for each reference length (a plan for more samples takes `x` too and reads the same sweep, but its last bits can differ). `ws` holds `hp.shapeWorkspace`. An empty `x` is `srNoSweep`, whatever the track (there is no plan of 0 samples, hence `max(x.len, 1)`). Allocates nothing; the plan and the workspace hold nothing reference-counted and may be moved to another thread and used there. `ValueError` for a `dtMs` not finite and positive, an `x` longer than the plan or a workspace too small. |
 | `ShapeDiff` (`lengthOff`, `startOff`, `endOff`, `fails`); `compareShapes(plan, pilot, traceEndMs)` | Which of the length, start and end frequency differ beyond the tolerances, and whether the pilot `fails`: another sweep than the plan. An end read outside the traces (the pilot's envelope still up within one step of `traceEndMs`, or its start taken on to before the row's first sample) fails nothing, nor does the length then. All false when either shape is not read. |
 
 ## vibroseis/crosscorrelate: a signal against its reference
