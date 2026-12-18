@@ -51,11 +51,14 @@
 ## Each time window must have at least `minSamples` live samples after
 ## clipping (default 4). With `removeMean`, each window's power is the sum
 ## of its squared deviations from its own mean over `n − 1` (not `n`), so
-## noise alone has the same expected power in windows of any length; a
-## window of one sample gives NaN. `windowPowersInto` and `unitSnrDb` from samples center
-## by default. `meanPower`, `windowSnrDb` and `windowSnrInto` default to raw
-## power for compatibility, including the first-break picker's confidence.
-## The column kernels accept any nonempty window by default.
+## the expected power of white noise is the same for every window length,
+## for uncorrelated noise of constant mean and variance and `n ≥ 2`. The dB
+## of a ratio between windows of unequal length is still biased (about 1.1 dB
+## for 4 against 10 samples, as measured). A window of one sample gives NaN.
+## `windowPowersInto` and `unitSnrDb` from samples center by default.
+## `meanPower`, `windowSnrDb` and `windowSnrInto` default to raw power for
+## compatibility, including the first-break picker's confidence. The column
+## kernels accept any nonempty window by default.
 ##
 ## **Coherence SNR.** For `N` flattened traces `xᵢ(t) = s(t) + nᵢ(t)` (the
 ## same signal on each, noise independent from trace to trace, of power

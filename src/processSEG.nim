@@ -44,7 +44,9 @@
 ## - `processSEG/batch`: `bruteStack` of a file (prefetch transform, per-worker stacks), `writeStack`;
 ## - `processSEG/qc/geometry`: geometry QC flags per trace (`checkGeometryInto`);
 ## - `processSEG/qc/firstbreak`: first-break pickers with a confidence (`FirstBreakPlan`, `pickInto`);
-## - `processSEG/qc/snr`: windowed SNR per trace, coherence SNR per gather versus time (`windowSnrInto`, `coherenceSnrInto`);
+## - `processSEG/qc/snr`: windowed SNR per trace, per-unit SNR (`windowSnrInto`,
+##   `windowPowersInto`, `unitSnrDb`), coherence SNR per gather versus time
+##   (`coherenceSnrInto`);
 ## - `processSEG/qc/shotfit`: robust per-shot refraction fit, swapped-geometry flags (`fitShot`);
 ## - `processSEG/qc/breakfit`: robust start and trimmed model of first-break picks (`trimmedModel`);
 ## - `processSEG/qc/breakrule`: per-trace first-break verdicts and model checks (`applyRule`);
