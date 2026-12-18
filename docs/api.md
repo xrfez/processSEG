@@ -753,6 +753,25 @@ squared, and the data weigh them. `hz` is NaN when there is no reading.
 | `markedTopHz(readHz, lineHz, libraryHz, chordHz, nyquistHz)` | The band's edge when a reading is marked uncertain: the median of the `plausible` ones of the three estimates; of two, their mean; NaN when none is. Allocates nothing. |
 | `roundedTop(est)` | `est` rounded to a whole hertz when within 0.5 % of one (220.4 reads 220), else to a tenth. NaN stays NaN. |
 
+## vibroseis/sweepshape: a reference's sweep, its ends and their frequencies
+
+A reference's sweep read from its own samples: where it starts and ends (its envelope at
+`SweepEndDb` and half its peak, taken on through a cos² taper, assumed), the frequencies there
+(the phase of the analytic signal fitted over 500 ms near each end, taken on to it) and its
+length; and two such sweeps compared within the `Sweep*` tolerances. A shape not read has a
+`why` and is never compared.
+
+| Proc | What |
+|---|---|
+| `SweepTimeSteps` (1.0), `SweepLengthShare` (0.01), `SweepLengthFloorMs` (50.0) | Two sweeps' lengths agree within the most of one tracked step, 1 % of the plan's length and 50 ms. A sweep's end against a trace's agrees within one step. |
+| `SweepHzSteps` (1.0), `SweepHzFloor` (0.5), `SweepBandShare` (0.01) | Two sweeps' start (end) frequencies agree within the most of the frequency moved through in one step at that end, 0.5 Hz and 1 % of the plan's band. |
+| `SweepEndDb` (-20.0) | The level below the peak (with half the peak) at which the ends are read. |
+| `ShapeReason` (`srNone`, `srNoSweep`, `srFewPoints`, `srNoHalfPeak`, `srNoPhase`) | Why a shape is not read. `srNone`: it is. `srNoSweep`: its envelope is nowhere within `TrackParams().minReferenceDb` dB of its peak (the track has no extent). `srFewPoints`: fewer than 3 points of it could be tracked. `srNoHalfPeak`: its envelope does not rise to half its peak. `srNoPhase`: its frequency could not be read off its phase (a NaN or Inf sample). |
+| `SweepShape` (`startHz`, `endHz`, `lengthMs`, `firstMs`, `lastMs`, `startStepHz`, `endStepHz`, `stepMs`, `lastCut`, `why`) | The frequencies at the sweep's first and last samples, its length (`lastMs − firstMs`, ms from the row's first sample), the frequency moved through in one tracked step at each end, the track's step, and `lastCut`: the envelope is still up at the row's last sample that is not zero. Numbers not read are NaN; `why` defaults to `srNoSweep`. |
+| `shapeWorkspace(T, samples, nfft = 0)` | The scratch `measureShape` needs for up to `samples` samples with the plan `initHilbertPlan(T, samples, nfft)`. `ValueError` where `initHilbertPlan` raises. |
+| `measureShape(x, track, dtMs, hp, ws)`, `measureShape(x, track, dtMs, ws)` | The sweep of the reference `x` (at `dtMs`) whose own track is `track`. `hp` takes `x`; the form without it makes `initHilbertPlan(T, x.len)` for the call (its FFT tables allocate); with a plan it allocates nothing. `ws` holds `shapeWorkspace(T, hp.samples, hp.nfft)`. `ValueError` for a `dtMs` not finite and positive, an `x` longer than the plan or a workspace too small. |
+| `ShapeDiff` (`lengthOff`, `startOff`, `endOff`, `fails`); `compareShapes(plan, pilot, traceEndMs)` | Which of the length, start and end frequency differ beyond the tolerances, and whether the pilot `fails`: another sweep than the plan. An end read outside the traces (the pilot's envelope still up within one step of `traceEndMs`, or its start taken on to before the row's first sample) fails nothing, nor does the length then. All false when either shape is not read. |
+
 ## vibroseis/crosscorrelate: a signal against its reference
 
 | Proc | What |

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `vibroseis/sweepshape` (new): a reference's sweep read from its own samples, `measureShape` (its first and last samples, the frequencies there off the phase of its analytic signal, its length; `why` a `ShapeReason` when not read), with a `HilbertPlan` and `shapeWorkspace` to allocate nothing; `compareShapes` (`ShapeDiff`: which of the length, start and end frequency differ, and whether a recorded pilot is another sweep than the plan), and the `Sweep*` tolerances they use.
+
 ## 0.15.0
 
 - `vibroseis/sweepedge` adds `lineTopHz` (the top of the line through a reference's frequency track, taken to the sweep's end with a taper's share), `plausible`, `markedTopHz` (the band's edge when a reading is uncertain: the median of the plausible estimates) and `roundedTop` (to a whole hertz within 0.5 %, else a tenth).

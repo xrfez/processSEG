@@ -470,7 +470,7 @@ force (GF), reaction-mass (M) and baseplate (B) acceleration, which the user sel
 record and assigns (by default the record's channels in the order Ref, GF, M, B; the viewer
 keeps the assignment with the file). processSEG fills each plot's buffers, values and axes
 ([guide](guide/vibrator-qc.md), modules `vibroseis/sweeptrack`, `vibroseis/crosscorrelate`,
-`vibroseis/vibqc`, `fft/spectrogram`, `fft/hilbert`):
+`vibroseis/vibqc`, `vibroseis/sweepshape`, `fft/spectrogram`, `fft/hilbert`):
 
 | Plot | Call | Axis |
 |---|---|---|
@@ -541,6 +541,15 @@ keeps the assignment with the file). processSEG fills each plot's buffers, value
   masses, `forceAgreement` of the two forces' `windowStats` and tracks gives the level
   ratio's range along the sweep and the largest phase difference of a window; `mismatch`
   (over 3 dB or 10°) says the typed masses tell another story. The words are the viewer's.
+- **The recorded pilot against the plan's sweep:** `measureShape` (module
+  `vibroseis/sweepshape`) reads a reference's sweep from its samples and its own track: its
+  first and last samples, the frequencies there and its length (`why`, a `ShapeReason`, when
+  it cannot). Hold a `HilbertPlan` and a `Workspace` of `shapeWorkspace(T, samples)` per
+  reference length, and nothing allocates. `compareShapes(plan, pilot, traceEndMs)` says which
+  of the length and the end frequencies differ beyond the `Sweep*` tolerances and whether the
+  pilot `fails` (another sweep); pass the traces' end (the shortest of the pilot and the force
+  traces), so that a pilot cut while it runs is not read as a short sweep. Two shapes not
+  both read are not compared (all false). The words are the viewer's.
 - **THD in the sweep's band:** `TrackParams(harmonicBandHz: edge)` makes THD the controller's
   distortion: give the edge in Hz **from the sweep's design** for QC. `harmonicBandAuto: true`
   sets it at `SweepReference.topFrequencyHz` inside `trackInto` instead (reported in

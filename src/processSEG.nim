@@ -64,6 +64,9 @@
 ##   harmonics, THD, peak and frequency (`SweepTrackPlan`, `trackInto`);
 ## - `processSEG/vibroseis/sweepedge`: the top frequency of a reference sweep (`readTop`,
 ##   `TopReading`, `TopReason`; `lineTopHz`, `markedTopHz`, `roundedTop`);
+## - `processSEG/vibroseis/sweepshape`: a reference's sweep read from its samples, its ends,
+##   their frequencies and its length, and two of them compared (`measureShape`,
+##   `compareShapes`, the `Sweep*` tolerances);
 ## - `processSEG/vibroseis/recfilter`: a reference through a recorder's filter, its bulk delay backed out
 ##   (`RecordingFilter`, `applyRecordingFilter`, `suggestedShift`);
 ## - `processSEG/vibroseis/crosscorrelate`: a signal against its reference: correlation over lags,
@@ -99,7 +102,7 @@ import processSEG/stack/[nmo, binning, stack]
 import processSEG/qc/[geometry, firstbreak, snr, shotfit, breakfit, breakrule, fold, record]
 import processSEG/qc/[amplitude, exclusion, signalend]
 import processSEG/vibroseis/[taper, sweep, pilot, correlate, vstack, sweeptrack, sweepedge]
-import processSEG/vibroseis/[crosscorrelate, matchpeak, vibqc, recfilter]
+import processSEG/vibroseis/[crosscorrelate, matchpeak, vibqc, recfilter, sweepshape]
 import processSEG/continuous/slice
 import processSEG/survey/patch
 import processSEG/synth
@@ -110,4 +113,4 @@ export types, rows, workspace, basic, mute, plan, spectrum, hilbert, spectrogram
     shotfit, breakfit, breakrule, filescales
 export taper, sweep, pilot, correlate, vstack, slice, patch, fold, record, amplitude, units,
     calibrate, sweeptrack, sweepedge, crosscorrelate, matchpeak, vibqc, recfilter, synth,
-    exclusion, signalend, leaptime
+    exclusion, signalend, leaptime, sweepshape
