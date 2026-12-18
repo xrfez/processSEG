@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.16.1
 
 - `forceAgreement` now compares only windows with matching start times and uses only phases inside both judged intervals. A missing window or a partially judged window could trigger a false warning or hide a real mismatch.
 
