@@ -34,7 +34,8 @@ with no hidden allocation and no hidden threads.
   correlation with the reference (envelope, spectrum, phase), comparisons, a time-frequency
   picture, the ground force from mass and baseplate, a polarity per signal (given or decided
   from the phase), and optional limits with a summary per unit, judged over the sweep without
-  its tapers.
+  its tapers. Recorded and formed ground forces are compared in windows with matching
+  start times, using phases only where both tracks are judged.
 - **Survey QC:** receiver patches of an X survey described as a template or a distance box,
   X records generated from either (roll, shift, static edges), automatic bin grids,
   pre-plot and actual fold maps (offset classes, azimuth sectors) and their difference,

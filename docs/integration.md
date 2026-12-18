@@ -537,10 +537,12 @@ keeps the assignment with the file). processSEG fills each plot's buffers, value
   If no window fits the shorter row, `shortEndMs` returns NaN. Skip QC for that row or
   judge an empty interval (`fromMs > toMs`). Passing NaN to `VibLimits.toMs` removes
   the upper bound.
-- **Recorded against formed GF:** when the recorder wrote the ground force from its own
-  masses, `forceAgreement` of the two forces' `windowStats` and tracks gives the level
-  ratio's range along the sweep and the largest phase difference of a window; `mismatch`
-  (over 3 dB or 10°) says the typed masses tell another story. The words are the viewer's.
+- **Recorded against formed GF** compares the recorded ground force with the one formed
+  using the typed masses. Pass the two forces' `windowStats` and tracks on the same time
+  grid to `forceAgreement`. It pairs windows by start time, skipping any window missing
+  from either series. Only points judged in both tracks contribute to a window's phase
+  difference. `mismatch` warns when the level ratio varies by more than 3 dB along the
+  sweep or a window's phase differs by more than 10°.
 - **The recorded pilot against the plan's sweep:** `measureShape` (module
   `vibroseis/sweepshape`) reads a reference's sweep from its samples and its own track: its
   first and last samples, the frequencies there and its length (`why`, a `ShapeReason`, when

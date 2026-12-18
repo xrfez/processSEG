@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `forceAgreement` now compares only windows with matching start times and uses only phases inside both judged intervals. A missing window or a partially judged window could trigger a false warning or hide a real mismatch.
+
 ## 0.16.0
 
 - `vibroseis/sweepshape` (new): a reference's sweep read from its own samples, `measureShape` (its first and last samples, the frequencies there off the phase of its analytic signal, its length; `why` a `ShapeReason` when not read; an empty row is `srNoSweep`), which takes the caller's `HilbertPlan` (`initHilbertPlan(T, max(x.len, 1))`, only read) beside a `Workspace` of `hp.shapeWorkspace` and allocates nothing, both free to move to another thread; `compareShapes` (`ShapeDiff`: which of the length, start and end frequency differ, and whether a recorded pilot is another sweep than the plan), and the `Sweep*` tolerances they use.

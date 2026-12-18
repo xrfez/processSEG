@@ -18,6 +18,9 @@
 ## start, its margin and its `min(cutMs, ...)`;
 ## forceAgreement's `> 0` on the forces, its NaN-phase check and its window
 ## end; mismatch's 3 dB and 10°; windowCycles swapped for the strict rule.
+## Pairing by index and averaging phases over whole windows each gave a false
+## warning and hid a real one. Removing the start match, the advance over
+## earlier starts or the judged interval also broke the comparisons below.
 
 import std/[assertions, math, strutils]
 import parseSEG, processSEG
@@ -124,7 +127,52 @@ proc shortTraces() =
     doAssert ForceAgreement(rangeDb: NaN, maxPhaseDeg: 10.01).mismatch
     doAssert not ForceAgreement(rangeDb: 3.5).mismatch(maxRangeDb = 4)
 
+proc forceWindows() =
+  # Three 500 ms windows with one point every 10 ms.
+  var recorded = initSweepTrack(initSweepTrackPlan(float64, TrackParams(), 1, 1500))
+  recorded.extent = SweepExtent(startMs: 0, endMs: 1490, flatStartMs: 0, flatEndMs: 1490)
+  for m in 0 ..< recorded.len:
+    recorded.amplitude[0][m] = if m < 100: 1.0 else: 2.0
+    recorded.phaseDeg[m] = 0
+  var formed = recorded
+  for m in 50..<100:
+    formed.amplitude[0][m] = NaN
+    formed.phaseDeg[m] = 45
+  let full = recorded.windowStats()
+  let gap = formed.windowStats()
+  doAssert full.startMs == @[0.0, 500, 1000] and full.meanForce == @[1.0, 1, 2]
+  doAssert gap.startMs == @[0.0, 1000] and gap.meanForce == @[1.0, 2]
+
+  block missing_middle:
+    let a = forceAgreement(full, gap, recorded, formed)
+    doAssert not a.mismatch and a.rangeDb == 0, "false level warning: " & $a.rangeDb
+    doAssert a.maxPhaseDeg == 0 and forceAgreement(gap, full, formed, recorded) == a
+
+  block level_after_gap:
+    var weaker = formed
+    for m in 100 ..< weaker.len: weaker.amplitude[0][m] = 1
+    let a = forceAgreement(full, weaker.windowStats(), recorded, weaker)
+    doAssert a.mismatch and a.rangeDb == 20 * log10(2.0), "missed 6 dB: " & $a.rangeDb
+
+  block partial_end:
+    let limits = VibLimits(toMs: 290)
+    var late = recorded
+    for m in 30..<50: late.phaseDeg[m] = 45
+    let clipped = late.windowStats(limits)
+    doAssert clipped.points == @[30]
+    let a = forceAgreement(clipped, recorded.windowStats(limits), late, recorded)
+    doAssert not a.mismatch and a.maxPhaseDeg == 0, "false phase warning: " & $a.maxPhaseDeg
+    doAssert forceAgreement(full, clipped, recorded, late).maxPhaseDeg == 0
+
+  block partial_start:
+    var early = recorded
+    for m in 0..<50: early.phaseDeg[m] = if m < 20: -17.0 else: 17.0
+    let clipped = early.windowStats(VibLimits(fromMs: 200, toMs: 490))
+    let a = forceAgreement(clipped, full, early, recorded)
+    doAssert a.mismatch and abs(a.maxPhaseDeg - 17) < 1e-12, "missed 17 deg: " & $a.maxPhaseDeg
+
 proc main*() =
+  forceWindows()
   shortTraces()
   const
     dt = 1.0

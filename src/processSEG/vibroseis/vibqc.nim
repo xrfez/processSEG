@@ -110,7 +110,8 @@
 ## A trace shorter than its reference: `shortEndMs` gives the last point whose
 ## window lies in it (for `VibLimits.toMs`), `recordedPct` the share of the
 ## sweep then judged. `forceAgreement` sets the recorded ground force against
-## the one formed from M and B, window by window.
+## the one formed from M and B, matching windows by start time and comparing
+## phases only where both tracks are judged.
 ##
 ## **Data.** A failed row's measures are NaN (and so is the generated force
 ## when M or B failed); a dead row is analysed as it is. Bad arguments raise
@@ -441,6 +442,7 @@ type
     peak*: seq[float64] ## The largest `SweepTrack.peak` of the window: its largest `|signal|`.
     meanThdPct*: seq[float64] ## Mean THD of the window's points with a THD (NaN: none).
     summary*: WindowSummary ## The sweep's average and peak of the windows.
+    judged: Slice[float64] = -Inf .. Inf # Unbounded for hand-built statistics.
 
 proc windowStats*(track: SweepTrack, limits = VibLimits(), windowMs = 500.0,
     minFill = 0.5, originMs = NaN): WindowStats =
@@ -459,7 +461,8 @@ proc windowStats*(track: SweepTrack, limits = VibLimits(), windowMs = 500.0,
   ## span at least `minFill` of `windowMs` (their count times the points'
   ## interval); a thinner one is left out and counted nowhere. `minFill = 0`
   ## keeps every window with a point, `1` only the complete ones. The average
-  ## of the windows is of the kept windows, each as one.
+  ## of the windows is of the kept windows, each as one. The statistics retain
+  ## the judged interval for phase comparisons in `forceAgreement`.
   ##
   ## Empty (no window) for a track without a sweep or without points in the
   ## judged part. Raises `ValueError` for a `windowMs` that is not finite and
@@ -475,6 +478,7 @@ proc windowStats*(track: SweepTrack, limits = VibLimits(), windowMs = 500.0,
   result.summary = sum
   let origin = (if originMs.isNaN: track.extent.startMs else: originMs)
   let span = track.extent.judgedPart(limits)
+  result.judged = span
   if origin.isNaN or span.a.isNaN or span.b.isNaN or track.len < 2: return
   let step = track.timeMs[1] - track.timeMs[0]
   if not (step > 0): return
@@ -585,7 +589,7 @@ func recordedPct*(extent: SweepExtent; traceEndMs, cutMs, marginMs: float64): fl
 type
   ForceAgreement* = object
     ## How the recorded ground force agrees with the one formed from M and B
-    ## (`forceAgreement`), window by window along the sweep. NaN where no
+    ## (`forceAgreement`), over windows with the same start. NaN where no
     ## window has the measure.
     rangeDb*: float64 = NaN
       ## The range (largest less smallest) of the level ratio recorded / formed,
@@ -594,34 +598,42 @@ type
     maxPhaseDeg*: float64 = NaN
       ## The largest `|phase difference|` of a window, degrees: the circular
       ## mean of the recorded's phase less the formed's over the window's
-      ## points where both have one.
+      ## points where both have a phase and both are judged.
+
+iterator sharedWindows(recorded, formed: WindowStats): (int, int) =
+  # Both lists are in time order, but either can have gaps.
+  let count = min(formed.startMs.len, formed.meanForce.len)
+  var j = 0
+  for i in 0 ..< min(recorded.startMs.len, recorded.meanForce.len):
+    let start = recorded.startMs[i]
+    while j < count and formed.startMs[j] < start: inc j
+    if j < count and formed.startMs[j] == start:
+      yield (i, j)
 
 func forceAgreement*(recorded, formed: WindowStats; recordedTrack, formedTrack: SweepTrack):
     ForceAgreement {.raises: [].} =
   ## The recorded ground force against the one formed from M and B with the typed masses:
   ## `recorded` and `formed` are their `windowStats`, `recordedTrack` and `formedTrack` their
-  ## tracks (one point each per time). Window `i` is `recorded`'s (its `startMs[i]` and
-  ## `windowMs`); the first `min` of the two statistics' windows are compared. A recorder
+  ## tracks on the same time grid. Only windows kept by both at the same start time
+  ## are compared. Phases count within the recorded window only at points in both
+  ## judged intervals, including their endpoints. A recorder
   ## that wrote the sum with its own masses shows here when they differ from the typed ones
   ## (`mismatch`). Allocates nothing.
   result = ForceAgreement()
-  let windows = min([recorded.startMs.len, formed.startMs.len, recorded.meanForce.len,
-    formed.meanForce.len])
-  var lo, hi = NaN
-  for i in 0 ..< windows:
-    if recorded.meanForce[i] > 0 and formed.meanForce[i] > 0:
-      let r = 20 * log10(recorded.meanForce[i] / formed.meanForce[i])
-      lo = if lo.isNaN: r else: min(lo, r)
-      hi = if hi.isNaN: r else: max(hi, r)
-  if not lo.isNaN: result.rangeDb = hi - lo
+  let span = max(recorded.judged.a, formed.judged.a) .. min(recorded.judged.b, formed.judged.b)
   let points = min([recordedTrack.timeMs.len, recordedTrack.phaseDeg.len,
     formedTrack.phaseDeg.len])
-  for i in 0 ..< windows:
+  var lo, hi = NaN
+  for i, j in sharedWindows(recorded, formed):
+    if recorded.meanForce[i] > 0 and formed.meanForce[j] > 0:
+      let r = 20 * log10(recorded.meanForce[i] / formed.meanForce[j])
+      lo = if lo.isNaN: r else: min(lo, r)
+      hi = if hi.isNaN: r else: max(hi, r)
     var sx, sy = 0.0
     var n = 0
     for m in 0 ..< points:
       let t = recordedTrack.timeMs[m]
-      if t >= recorded.startMs[i] and t < recorded.startMs[i] + recorded.windowMs and
+      if t in span and t >= recorded.startMs[i] and t < recorded.startMs[i] + recorded.windowMs and
           not (recordedTrack.phaseDeg[m].isNaN or formedTrack.phaseDeg[m].isNaN):
         let d = degToRad(recordedTrack.phaseDeg[m] - formedTrack.phaseDeg[m])
         sx += cos(d)
@@ -630,6 +642,7 @@ func forceAgreement*(recorded, formed: WindowStats; recordedTrack, formedTrack: 
     if n > 0:
       let d = abs(radToDeg(arctan2(sy, sx)))
       result.maxPhaseDeg = if result.maxPhaseDeg.isNaN: d else: max(result.maxPhaseDeg, d)
+  if not lo.isNaN: result.rangeDb = hi - lo
 
 func mismatch*(a: ForceAgreement; maxRangeDb = 3.0; maxPhaseDeg = 10.0): bool {.raises: [].} =
   ## Whether the recorded and formed ground forces disagree: the level ratio varies by more
