@@ -156,8 +156,7 @@ proc envelopeInto*[T: SampleType](hp: HilbertPlan[T], x: openArray[T],
   hp.checkCall(x, env.len, ws)
   let buf = hp.transform(x, ws)
   if env.len > 0:
-    envelopeKernel(cast[ptr UncheckedArray[T]](addr x[0]), buf, cast[ptr UncheckedArray[T]](
-        addr env[0]), env.len)
+    envelopeKernel(cast[Buf[T]](addr x[0]), buf, cast[Buf[T]](addr env[0]), env.len)
 
 proc wrapPi(d: float64): float64 {.inline.} =
   ## `d` brought into (−π, π].
@@ -200,6 +199,18 @@ proc phaseSteps[T](x, h: openArray[T], env: openArray[float64], peak: float64,
     steps[k] = (c * a + d * b, d * a - c * b, (env[k] * norm) * (env[k + 1] * norm))
   {.pop.}
 
+func agrees(re, im, limit: float64): bool {.inline.} =
+  ## `hypot(re, im) >= limit`, decided on the squared lengths where they are
+  ## far apart and by `hypot` near the limit, so the result is hypot's. Steps
+  ## are scaled by the peak, so a nonzero sum is assumed far above the range
+  ## where its square underflows.
+  const margin = 1e-12 # relative: the squares round by a few 1e-16
+  let power = re * re + im * im
+  let bound = limit * limit
+  if power > bound * (1 + margin): true
+  elif power < bound * (1 - margin): false
+  else: hypot(re, im) >= limit
+
 proc windowFrequency(steps: openArray[PhaseStep], env: openArray[float64],
     thr, dtMs: float64, frequency: FrequencyOptions,
     hz: var openArray[float64]) {.raises: [].} =
@@ -225,8 +236,7 @@ proc windowFrequency(steps: openArray[PhaseStep], env: openArray[float64],
       re += step.re
       im += step.im
       weight += step.weight
-    let limit = frequency.minAgreement * weight
-    hz[j] = if env[j] >= thr and weight > 0 and re * re + im * im >= limit * limit:
+    hz[j] = if env[j] >= thr and weight > 0 and agrees(re, im, frequency.minAgreement * weight):
       arctan2(im, re) * scale
     else:
       NaN

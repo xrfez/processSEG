@@ -10,13 +10,14 @@
 ## `gated_sweep` failed with the original two-step estimator on the noisy tail.
 ## It also failed with either window boundary check, either gate, or the
 ## windowed dispatch removed. `frequency_short_window` failed without the
-## positive-weight check. Removing the squared agreement test admitted noisy tail readings.
+## positive-weight check. Removing the agreement test admitted noisy tail readings.
 ## 'frequency_step_storage' failed when the steps overlapped the float32 Hilbert output.
 ## 'frequency_options' failed to compile with the unitless field. Removing each
 ## option check admitted its bad inputs. 'frequency_window_off' stopped with an
 ## AssertionDefect while an agreement set with the window turned off was refused.
 ## 'frequency_floor_off' stopped with an AssertionDefect while the default call
-## refused a floor of -Inf, NaN or above 0 dB.
+## refused a floor of -Inf, NaN or above 0 dB. 'frequency_exact_agreement'
+## read NaN while the agreement compared squared lengths alone.
 
 import std/[assertions, math]
 import processSEG
@@ -358,6 +359,22 @@ proc main*() =
     hp.analyticInto(x, 2, env, phase, hz, ws,
       FrequencyOptions(halfWidthSamples: 4, floorDb: -Inf, minAgreement: 0))
     doAssert not hz[200].isNaN, "-Inf turns the window's floor off"
+
+  block frequency_exact_agreement:
+    # With minAgreement = 1.0 a single step agrees with itself exactly: its
+    # hypot equals its weight, where the squared lengths can round apart.
+    # The readings are those of the hypot test.
+    let hp = initHilbertPlan(float64, 2)
+    var ws = initWorkspace()
+    ws.reserve(hp.workspaceSize)
+    var env, phase, hz: array[2, float64]
+    let frequency = FrequencyOptions(halfWidthSamples: 16, floorDb: 0, minAgreement: 1.0)
+    for (x, want) in [([0.12433965750840059, 0.3489715942369833], 89.76034537915967),
+        ([-0.20482761693849927, -0.6647523348869493], 93.21493401878267),
+        ([-0.44549206020417076, -0.8289436271140134], 80.52062247170021),
+        ([0.5638458397253658, -0.8601069202009981], 172.94273858530318)]:
+      hp.analyticInto(x, 2, env, phase, hz, ws, frequency)
+      doAssert hz[1] == want, $x & " read " & $hz[1]
 
   block frequency_window_off:
     # A half-width of 0 selects the two-step estimate whatever `minAgreement`
