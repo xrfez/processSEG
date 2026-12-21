@@ -10,7 +10,8 @@
 ## `gated_sweep` failed with the original two-step estimator on the noisy tail.
 ## It also failed with either window boundary check, either gate, or the
 ## windowed dispatch removed. `frequency_short_window` failed without the
-## positive-weight check.
+## positive-weight check. Removing the squared agreement test admitted noisy tail readings.
+## 'frequency_step_storage' failed when the steps overlapped the float32 Hilbert output.
 ## 'frequency_options' failed to compile with the unitless field. Removing each
 ## option check admitted its bad inputs, including an explicit 0.95 without a window.
 
@@ -413,6 +414,21 @@ proc main*() =
         if loud: inc agreementOnly
         doAssert hz[j].isNaN, (if loud: "agreement gate at " else: "envelope gate at ") & $j
     doAssert amplitudeOnly > 0 and agreementOnly > 0, "exercise both gates independently"
+
+  block frequency_step_storage:
+    # At the end of a long float32 trace the stored float64 steps need the
+    # space formerly occupied by both arrays of spectrum bins.
+    const n = 4096
+    let hp = initHilbertPlan(float32, n)
+    var ws = initWorkspace()
+    ws.reserve(hp.workspaceSize)
+    var x = newSeq[float32](n)
+    var env, phase, hz = newSeq[float64](n)
+    for j in 0..<n:
+      x[j] = float32(cos(2 * PI * 50 * 0.002 * float64(j)))
+    hp.analyticInto(x, 2, env, phase, hz, ws, FrequencyOptions(halfWidthSamples: 16))
+    for j in 3500..<4000:
+      doAssert abs(hz[j] - 50) < 0.1, "float32 window at " & $j & " read " & $hz[j]
 
   block frequency_short_window:
     let hp = initHilbertPlan(float32, 4)

@@ -55,6 +55,7 @@ type
       ## Phase-step agreement in 0..1 (default 0.95). Set only with a positive half-width.
 
   Buf[T] = ptr UncheckedArray[T]
+  PhaseStep = tuple[re, im, weight: float64]
 
 converter toFrequencyAgreement*(value: float64): FrequencyAgreement =
   ## Marks a numeric `minAgreement` as supplied, even when equal to the default.
@@ -123,13 +124,13 @@ proc envelopeKernel(x, h: ptr UncheckedArray[float64], env {.noalias.}: ptr Unch
 
 proc transform[T](hp: HilbertPlan[T], x: openArray[T], ws: var Workspace): Buf[T] {.
     raises: [].} =
-  ## `H[x]` in the scratch's first `x.len` elements.
+  ## Leave the FFT work arrays and bins free before `H[x]` for frequency steps.
   let n = hp.fft.len
   let bins = hp.fft.bins
   let at = hp.fft.workspaceSize(batched = false).elems(T)
-  let buf = ws.scratch(T, n + 2 * bins, at)
-  let re = cast[ptr UncheckedArray[T]](addr buf[n])
-  let im = cast[ptr UncheckedArray[T]](addr buf[n + bins])
+  let re = ws.scratch(T, n + 2 * bins, at)
+  let im = cast[ptr UncheckedArray[T]](addr re[bins])
+  let buf = cast[ptr UncheckedArray[T]](addr re[2 * bins])
   if x.len > 0: copyMem(buf, addr x[0], x.len * sizeof(T))
   zeroMem(addr buf[x.len], (n - x.len) * sizeof(T))
   hp.fft.forward(buf.toOpenArray(0, n - 1), re.toOpenArray(0, bins - 1),
@@ -168,7 +169,8 @@ proc envelopeInto*[T: SampleType](hp: HilbertPlan[T], x: openArray[T],
   hp.checkCall(x, env.len, ws)
   let buf = hp.transform(x, ws)
   if env.len > 0:
-    envelopeKernel(cast[Buf[T]](addr x[0]), buf, cast[Buf[T]](addr env[0]), env.len)
+    envelopeKernel(cast[ptr UncheckedArray[T]](addr x[0]), buf, cast[ptr UncheckedArray[T]](
+        addr env[0]), env.len)
 
 proc wrapPi(d: float64): float64 {.inline.} =
   ## `d` brought into (−π, π].
@@ -198,44 +200,46 @@ proc twoStepFrequency(env, phaseDeg: openArray[float64], thr, dtMs: float64,
       # opposite sides of the wrap, and their plain mean would read about 0.
       hz[j] = wrapPi(back + 0.5 * wrapPi(fwd - back)) * (2 * scale)
 
-func phaseStep[T](x, h: openArray[T], env: openArray[float64], k: int,
-    norm: float64): tuple[re, im, weight: float64] {.inline, raises: [].} =
-  {.push boundChecks: off, overflowChecks: off.}
-  let a = float64(x[k]) * norm
-  let b = float64(h[k]) * norm
-  let c = float64(x[k + 1]) * norm
-  let d = float64(h[k + 1]) * norm
-  result = (c * a + d * b, d * a - c * b, (env[k] * norm) * (env[k + 1] * norm))
-  {.pop.}
-
-proc windowFrequency[T](x, h: openArray[T], env: openArray[float64],
-    peak, thr, dtMs: float64, frequency: FrequencyOptions,
-    hz: var openArray[float64]) {.raises: [].} =
-  let n = x.len
-  let radius = min(frequency.halfWidthSamples, n)
-  let scale = 1000 / (2 * PI * dtMs)
+proc phaseSteps[T](x, h: openArray[T], env: openArray[float64], peak: float64,
+    steps: var openArray[PhaseStep]) {.raises: [].} =
   # Common scaling cancels from the angle and agreement. Keep the inverse finite.
   let norm = 1.0 / max(peak, 1e-300)
+  {.push boundChecks: off, overflowChecks: off.}
+  for k in 0..<steps.len:
+    let a = float64(x[k]) * norm
+    let b = float64(h[k]) * norm
+    let c = float64(x[k + 1]) * norm
+    let d = float64(h[k + 1]) * norm
+    steps[k] = (c * a + d * b, d * a - c * b, (env[k] * norm) * (env[k + 1] * norm))
+  {.pop.}
+
+proc windowFrequency(steps: openArray[PhaseStep], env: openArray[float64],
+    thr, dtMs: float64, frequency: FrequencyOptions,
+    hz: var openArray[float64]) {.raises: [].} =
+  let n = env.len
+  let radius = min(frequency.halfWidthSamples, n)
+  let scale = 1000 / (2 * PI * dtMs)
   var re, im, weight = 0.0
   {.push boundChecks: off, overflowChecks: off.}
   for k in 0 ..< radius - 1:
-    let step = phaseStep(x, h, env, k, norm)
+    let step = steps[k]
     re += step.re
     im += step.im
     weight += step.weight
   for j in 0 ..< n:
     # Slide the steps between samples j-radius and j+radius, clipped to the trace.
     if j > radius:
-      let step = phaseStep(x, h, env, j - radius - 1, norm)
+      let step = steps[j - radius - 1]
       re -= step.re
       im -= step.im
       weight -= step.weight
     if j < n - radius:
-      let step = phaseStep(x, h, env, j + radius - 1, norm)
+      let step = steps[j + radius - 1]
       re += step.re
       im += step.im
       weight += step.weight
-    hz[j] = if env[j] >= thr and weight > 0 and hypot(re, im) >= frequency.minAgreement * weight:
+    let limit = frequency.minAgreement.value * weight
+    hz[j] = if env[j] >= thr and weight > 0 and re * re + im * im >= limit * limit:
       arctan2(im, re) * scale
     else:
       NaN
@@ -285,7 +289,12 @@ proc analyticInto*[T: SampleType](hp: HilbertPlan[T], x: openArray[T],
   if frequency.halfWidthSamples == 0:
     twoStepFrequency(env, phaseDeg, thr, dtMs, hz)
   else:
-    windowFrequency(x, h.toOpenArray(0, n - 1), env, peak, thr, dtMs, frequency, hz)
+    # The four FFT work arrays and two bin arrays each hold at least n
+    # samples. Their aligned storage fits three float64s per step even for float32.
+    let storage = ws.scratch(T, (n - 1) * (sizeof(PhaseStep) div sizeof(T)))
+    let steps = cast[ptr UncheckedArray[PhaseStep]](storage)
+    phaseSteps(x, h.toOpenArray(0, n - 1), env, peak, steps.toOpenArray(0, n - 2))
+    windowFrequency(steps.toOpenArray(0, n - 2), env, thr, dtMs, frequency, hz)
 
 proc analyticInto*[T: SampleType](hp: HilbertPlan[T], x: openArray[T],
     dtMs: float64, env, phaseDeg, hz: var openArray[float64],
