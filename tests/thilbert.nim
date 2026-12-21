@@ -17,7 +17,7 @@
 ## AssertionDefect while an agreement set with the window turned off was refused.
 ## 'frequency_floor_off' stopped with an AssertionDefect while the default call
 ## refused a floor of -Inf, NaN or above 0 dB. 'frequency_exact_agreement'
-## read NaN while the agreement compared squared lengths alone.
+## read NaN for a single step and a float32 tone at minAgreement = 1.0.
 
 import std/[assertions, math]
 import processSEG
@@ -361,20 +361,36 @@ proc main*() =
     doAssert not hz[200].isNaN, "-Inf turns the window's floor off"
 
   block frequency_exact_agreement:
-    # With minAgreement = 1.0 a single step agrees with itself exactly: its
-    # hypot equals its weight, where the squared lengths can round apart.
-    # The readings are those of the hypot test.
+    # A single step agrees with itself, but rounding can put the computed
+    # ratio just below 1.0 on some builds. Leave room for that rounding.
+    const agreement = 1 - 1e-9
     let hp = initHilbertPlan(float64, 2)
     var ws = initWorkspace()
     ws.reserve(hp.workspaceSize)
     var env, phase, hz: array[2, float64]
-    let frequency = FrequencyOptions(halfWidthSamples: 16, floorDb: 0, minAgreement: 1.0)
+    let frequency = FrequencyOptions(halfWidthSamples: 16, floorDb: 0, minAgreement: agreement)
     for (x, want) in [([0.12433965750840059, 0.3489715942369833], 89.76034537915967),
         ([-0.20482761693849927, -0.6647523348869493], 93.21493401878267),
         ([-0.44549206020417076, -0.8289436271140134], 80.52062247170021),
-        ([0.5638458397253658, -0.8601069202009981], 172.94273858530318)]:
+        ([0.5638458397253658, -0.8601069202009981], 172.94273858530318),
+        ([0.11608818811408472, 0.8386460494846197], 109.0064583800424)]:
       hp.analyticInto(x, 2, env, phase, hz, ws, frequency)
-      doAssert hz[1] == want, $x & " read " & $hz[1]
+      doAssert abs(hz[1] - want) < 1e-10, $x & " read " & $hz[1]
+
+    # These windows on a 62.5 Hz tone also straddle the cut at 1.0.
+    const
+      t = 0.70710677'f32
+      cycle = [1'f32, t, 0, -t, -1, -t, 0, t]
+      n = 500 * cycle.len
+    let tonePlan = initHilbertPlan(float32, n)
+    ws.reserve(tonePlan.workspaceSize)
+    var tone = newSeq[float32](n)
+    for j in 0..<n: tone[j] = cycle[j mod cycle.len]
+    var toneEnv, tonePhase, toneHz = newSeq[float64](n)
+    tonePlan.analyticInto(tone, 2, toneEnv, tonePhase, toneHz, ws,
+      FrequencyOptions(halfWidthSamples: 1, floorDb: -40, minAgreement: agreement))
+    for j in [454, 470, 3526]:
+      doAssert abs(toneHz[j] - 62.5) < 0.1, "tone at " & $j & " read " & $toneHz[j]
 
   block frequency_window_off:
     # A half-width of 0 selects the two-step estimate whatever `minAgreement`

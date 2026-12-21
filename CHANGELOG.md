@@ -6,7 +6,9 @@
 - `analyticInto` accepts `FrequencyOptions` to average envelope-weighted phase
   steps over a centered window and return NaN below the envelope or agreement
   threshold. `minAgreement` (0 to 1) applies only with a positive `halfWidthSamples`
-  (a sample count). The options refuse a NaN or positive `floorDb`; -Inf turns the
+  (a sample count). The gate compares the ratio as computed, so above about
+  0.999999 rounding can change gaps between builds.
+  The options refuse a NaN or positive `floorDb`; -Inf turns the
   floor off in both overloads.
   Calls with the default settings use the original two-step estimate.
 

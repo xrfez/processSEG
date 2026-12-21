@@ -48,6 +48,8 @@ type
     floorDb*: float64 = -60 ## Envelope floor in dB relative to the peak, at most 0; -Inf for none.
     minAgreement*: float64 = 0.95
       ## Phase-step agreement in 0..1, used only with a positive `halfWidthSamples`.
+      ## The gate compares the ratio as computed, so above about 0.999999
+      ## rounding can decide which samples pass and gaps can differ between builds.
 
   Buf[T] = ptr UncheckedArray[T]
   PhaseStep = tuple[re, im, weight: float64]
@@ -284,7 +286,9 @@ proc analyticInto*[T: SampleType](hp: HilbertPlan[T], x: openArray[T],
   ## adjacent steps in the centered window, clipped to the trace. Its
   ## angle gives `hz[j]` in Hz if `env[j] ≥ peak·10^(frequency.floorDb/20)`
   ## and the magnitude of the sum divided by the sum of step magnitudes
-  ## reaches `frequency.minAgreement`. A window with no positive weight or
+  ## reaches `frequency.minAgreement`. The gate compares the ratio as computed,
+  ## so above about 0.999999 rounding can decide which samples pass and gaps
+  ## can differ between builds. A window with no positive weight or
   ## a sample that misses either test gives NaN. A zero half-width uses the
   ## two-step estimator with `frequency.floorDb` and ignores `minAgreement`.
   ## All three outputs have `x.len` values. Reserve `hp.workspaceSize` in
