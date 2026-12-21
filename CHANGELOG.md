@@ -2,6 +2,7 @@
 
 ## 0.18.0
 
+- Built and tested against parseSEG 0.25.1 (the lock moved from 0.22.1).
 - `analyticInto` accepts `FrequencyOptions` to average envelope-weighted phase
   steps over a centered window and return NaN below the envelope or agreement
   threshold. `minAgreement` (0 to 1) applies only with a positive `halfWidthSamples`
