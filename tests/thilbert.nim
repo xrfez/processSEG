@@ -7,6 +7,10 @@
 ## Fail-first: `analytic_sinusoid` failed while the central difference was
 ## scaled as one sample instead of two, so the frequency read about twice
 ## the carrier (19.8 Hz).
+## `gated_sweep` failed with the original two-step estimator on the noisy tail.
+## It also failed with either window boundary check, either gate, or the
+## windowed dispatch removed. `frequency_short_window` failed without the
+## positive-weight check.
 
 import std/[assertions, math]
 import processSEG
@@ -295,5 +299,103 @@ proc main*() =
       doAssert abs(hz[j] - want) < 1.0, $j & " " & $hz[j] & " " & $want
       lowest = min(lowest, hz[j])
     doAssert lowest < -5, $lowest
+
+  block gated_sweep:
+    const
+      dtMs = 2.0
+      sweepLen = 1500
+      traceLen = 2048
+      halfWidth = 16
+      frequency = FrequencyOptions(halfWidth: halfWidth, floorDb: -40, minAgreement: 0.95)
+    let hp = initHilbertPlan(float64, traceLen)
+    var ws = initWorkspace()
+    ws.reserve(hp.workspaceSize)
+    var clean, env, phase, hz = newSeq[float64](traceLen)
+    for j in 0 ..< sweepLen:
+      let t = float64(j) * dtMs / 1000
+      let edge = min(float64(j) / 24, float64(sweepLen - 1 - j) / 48)
+      let taper = 0.5 - 0.5 * cos(PI * min(edge, 1.0))
+      clean[j] = taper * sin(2 * PI * (8 * t + 17 * t * t) - PI / 4)
+    var tail = 0
+    for seed in [11'i64, 23, 37, 53, 67]:
+      var x = clean
+      x.toOpenArray(sweepLen, traceLen - 1).addNoise(pow(10.0, -47.0 / 20), seed)
+      hp.analyticInto(x, dtMs, env, phase, hz, ws, frequency)
+      for j in sweepLen + halfWidth ..< traceLen:
+        if not hz[j].isNaN: inc tail
+    doAssert tail == 0, $tail & " frequency readings after the sweep plus 16 samples"
+    let allocations = allocsIn:
+      hp.analyticInto(clean, dtMs, env, phase, hz, ws, frequency)
+    doAssert allocations == 0, $allocations & " allocations for windowed frequency"
+    var low = Inf
+    var high = -Inf
+    var seen = 0
+    for j in 0 ..< sweepLen:
+      if not hz[j].isNaN:
+        low = min(low, hz[j])
+        high = max(high, hz[j])
+        inc seen
+    doAssert seen > 1450 and abs(low - 8) < 0.3 and abs(high - 108.6) < 0.3,
+      "clean sweep range " & $low & " to " & $high & " Hz over " & $seen & " readings"
+
+    var noisy = clean
+    noisy.toOpenArray(sweepLen, traceLen - 1).addNoise(pow(10.0, -30.0 / 20), seed = 11)
+    var h, oldEnv, oldPhase, oldHz = newSeq[float64](traceLen)
+    hp.hilbertInto(noisy, h, ws)
+    hp.analyticInto(noisy, dtMs, oldEnv, oldPhase, oldHz, ws)
+    hp.analyticInto(noisy, dtMs, env, phase, hz, ws, FrequencyOptions())
+    func wrap(d: float64): float64 =
+      result = d - 2 * PI * floor((d + PI) / (2 * PI))
+      if result <= -PI: result += 2 * PI
+      elif result > PI: result -= 2 * PI
+    let oldThr = max(oldEnv) * pow(10.0, -60.0 / 20.0)
+    let oldScale = 1000 / (4 * PI * dtMs)
+    for j in 0 ..< traceLen:
+      doAssert cast[uint64](hz[j]) == cast[uint64](oldHz[j]), "default frequency bits at " & $j
+      var expected = NaN
+      if j > 0 and j < traceLen - 1 and
+          min(oldEnv[j - 1], min(oldEnv[j], oldEnv[j + 1])) >= oldThr:
+        let back = wrap((oldPhase[j] - oldPhase[j - 1]) * PI / 180)
+        let fwd = wrap((oldPhase[j + 1] - oldPhase[j]) * PI / 180)
+        expected = wrap(back + 0.5 * wrap(fwd - back)) * (2 * oldScale)
+      doAssert cast[uint64](oldHz[j]) == cast[uint64](expected), "two-step frequency bits at " & $j
+
+    hp.analyticInto(noisy, dtMs, env, phase, hz, ws, frequency)
+    let thr = max(env) * pow(10.0, frequency.floorDb / 20)
+    var amplitudeOnly, agreementOnly = 0
+    for j in 0 ..< traceLen:
+      doAssert cast[uint64](env[j]) == cast[uint64](oldEnv[j]), "envelope bits at " & $j
+      doAssert cast[uint64](phase[j]) == cast[uint64](oldPhase[j]), "phase bits at " & $j
+      var re, im, weight = 0.0
+      for k in max(0, j - halfWidth) ..< min(traceLen - 1, j + halfWidth):
+        let realStep = noisy[k + 1] * noisy[k] + h[k + 1] * h[k]
+        let imagStep = h[k + 1] * noisy[k] - noisy[k + 1] * h[k]
+        re += realStep
+        im += imagStep
+        weight += hypot(realStep, imagStep)
+      let loud = env[j] >= thr
+      let agrees = hypot(re, im) / weight >= frequency.minAgreement
+      if loud and agrees:
+        let expected = arctan2(im, re) * 1000 / (2 * PI * dtMs)
+        doAssert abs(hz[j] - expected) < 1e-8, "window angle at " & $j
+      else:
+        if agrees: inc amplitudeOnly
+        if loud: inc agreementOnly
+        doAssert hz[j].isNaN, (if loud: "agreement gate at " else: "envelope gate at ") & $j
+    doAssert amplitudeOnly > 0 and agreementOnly > 0, "exercise both gates independently"
+
+  block frequency_short_window:
+    let hp = initHilbertPlan(float32, 4)
+    let frequency = FrequencyOptions(halfWidth: high(int), floorDb: -40)
+    var ws = initWorkspace()
+    ws.reserve(hp.workspaceSize)
+    var env, phase, hz: array[4, float64]
+    hp.analyticInto([1.0'f32, 0, -1, 0], 2, env, phase, hz, ws, frequency)
+    doAssert not hz[0].isNaN and hz[0] == hz[2], "wide windows clip to the full trace"
+    hp.analyticInto([0.0'f32, 0, 0, 0], 2, env, phase, hz, ws, frequency)
+    for f in hz: doAssert f.isNaN, "a zero trace has no frequency"
+    var oneEnv, onePhase, oneHz: array[1, float64]
+    hp.analyticInto([1.0'f32], 2, oneEnv, onePhase, oneHz, ws, frequency)
+    doAssert oneHz[0].isNaN, "a single sample has no phase step"
 
 when isMainModule: main()

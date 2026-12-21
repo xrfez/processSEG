@@ -42,6 +42,12 @@ type
     fft: FftPlan[T]
     samples: int
 
+  FrequencyOptions* = object
+    ## Controls instantaneous frequency in `analyticInto`.
+    halfWidth*: Natural           ## Window radius in samples. Zero uses the two-step estimate.
+    floorDb*: float64 = -60       ## Minimum envelope level in dB relative to the trace peak.
+    minAgreement*: float64 = 0.95 ## Minimum phase-step agreement, from 0 to 1, for a window.
+
   Buf[T] = ptr UncheckedArray[T]
 
 proc initHilbertPlan*(T: typedesc[SampleType], samples: int, nfft = 0): HilbertPlan[T] =
@@ -69,7 +75,7 @@ func elems(s: WorkspaceSize, T: typedesc): int {.inline.} =
   when T is float32: s.f32 else: s.f64
 
 func workspaceSize*[T](hp: HilbertPlan[T]): WorkspaceSize {.raises: [].} =
-  ## The scratch `hilbertInto` and `envelopeInto` need.
+  ## The scratch for `hilbertInto`, `envelopeInto` and `analyticInto`.
   let extra = hp.fft.len + 2 * hp.fft.bins
   result = hp.fft.workspaceSize(batched = false)
   when T is float32: result.f32 += extra
@@ -157,45 +163,9 @@ proc wrapPi(d: float64): float64 {.inline.} =
   if result <= -PI: result += two
   elif result > PI: result -= two
 
-proc analyticInto*[T: SampleType](hp: HilbertPlan[T], x: openArray[T],
-    dtMs: float64, env, phaseDeg, hz: var openArray[float64],
-    ws: var Workspace, floorDb = -60.0) {.raises: [].} =
-  ## The envelope, the instantaneous phase and the instantaneous frequency
-  ## of `x` from one Hilbert transform. `env[j] = |x + i·H[x]|`. `phaseDeg`
-  ## is `arg(x + i·H[x])` in (−180, 180], NaN where the envelope is 0.
-  ## `hz[j]` is the circular mean of the two one-sample phase steps around
-  ## sample `j` (`z[j]·conj(z[j-1])` and `z[j+1]·conj(z[j])`, each step taken
-  ## in (−π, π]), in Hz (`dtMs` is the sample interval). So it is right for
-  ## every frequency from 0 up to Nyquist for a clean tone (a tone at exactly
-  ## Nyquist reads +Nyquist). Noise or a second component near Nyquist makes
-  ## the two steps differ; the circular mean keeps them on the same side of
-  ## the wrap, but the reading is then only as good as the phase is, and for a real signal positive for
-  ## `cos(2πft)` with `f > 0` (a negative value is a falling frequency, as in a
-  ## down sweep). The value belongs to sample `j` itself; it is NaN at the
-  ## first and last samples, and where that sample or either neighbour has
-  ## envelope 0 or below `peak·10^(floorDb/20)` (`peak` the largest envelope;
-  ## a zero trace is all NaN, never an infinity). All three outputs
-  ## have `x.len` values. `ws` must hold `hp.workspaceSize`. A `dtMs` that is
-  ## not finite and positive, or another length, is an `AssertionDefect`.
-  ## Nothing allocates.
-  hp.checkCall(x, env.len, ws)
-  doAssert phaseDeg.len == x.len and hz.len == x.len, "env, phase and hz need x.len values"
-  doAssert dtMs > 0 and dtMs < Inf, "dtMs must be finite and > 0"
-  let n = x.len
-  if n == 0: return
-  let h = hp.transform(x, ws)
-  var peak = 0.0
-  for j in 0 ..< n:
-    let e = hypot(float64(x[j]), float64(h[j]))
-    env[j] = e
-    if e > peak: peak = e
-    if e > 0:
-      var deg = arctan2(float64(h[j]), float64(x[j])) * (180 / PI)
-      if deg <= -180: deg += 360
-      phaseDeg[j] = deg
-    else:
-      phaseDeg[j] = NaN
-  let thr = peak * pow(10.0, floorDb / 20.0)
+proc twoStepFrequency(env, phaseDeg: openArray[float64], thr, dtMs: float64,
+    hz: var openArray[float64]) {.raises: [].} =
+  let n = env.len
   let scale = 1000 / (4 * PI * dtMs) # two steps' sum in radians per sample, to Hz
   hz[0] = NaN
   if n > 1: hz[n - 1] = NaN
@@ -213,3 +183,101 @@ proc analyticInto*[T: SampleType](hp: HilbertPlan[T], x: openArray[T],
       # The circular mean of the two steps: near ±π noise can put them on
       # opposite sides of the wrap, and their plain mean would read about 0.
       hz[j] = wrapPi(back + 0.5 * wrapPi(fwd - back)) * (2 * scale)
+
+func phaseStep[T](x, h: openArray[T], env: openArray[float64], k: int,
+    norm: float64): tuple[re, im, weight: float64] {.inline, raises: [].} =
+  {.push boundChecks: off, overflowChecks: off.}
+  let a = float64(x[k]) * norm
+  let b = float64(h[k]) * norm
+  let c = float64(x[k + 1]) * norm
+  let d = float64(h[k + 1]) * norm
+  result = (c * a + d * b, d * a - c * b, (env[k] * norm) * (env[k + 1] * norm))
+  {.pop.}
+
+proc windowFrequency[T](x, h: openArray[T], env: openArray[float64],
+    peak, thr, dtMs: float64, frequency: FrequencyOptions,
+    hz: var openArray[float64]) {.raises: [].} =
+  let n = x.len
+  let radius = min(frequency.halfWidth, n)
+  let scale = 1000 / (2 * PI * dtMs)
+  # Common scaling cancels from the angle and agreement. Keep the inverse finite.
+  let norm = 1.0 / max(peak, 1e-300)
+  var re, im, weight = 0.0
+  {.push boundChecks: off, overflowChecks: off.}
+  for k in 0 ..< radius - 1:
+    let step = phaseStep(x, h, env, k, norm)
+    re += step.re
+    im += step.im
+    weight += step.weight
+  for j in 0 ..< n:
+    # Slide the steps between samples j-radius and j+radius, clipped to the trace.
+    if j > radius:
+      let step = phaseStep(x, h, env, j - radius - 1, norm)
+      re -= step.re
+      im -= step.im
+      weight -= step.weight
+    if j < n - radius:
+      let step = phaseStep(x, h, env, j + radius - 1, norm)
+      re += step.re
+      im += step.im
+      weight += step.weight
+    hz[j] = if env[j] >= thr and weight > 0 and hypot(re, im) >= frequency.minAgreement * weight:
+      arctan2(im, re) * scale
+    else:
+      NaN
+  {.pop.}
+
+proc analyticInto*[T: SampleType](hp: HilbertPlan[T], x: openArray[T],
+    dtMs: float64, env, phaseDeg, hz: var openArray[float64],
+    ws: var Workspace, frequency: FrequencyOptions) {.raises: [].} =
+  ## The envelope, phase and instantaneous frequency of `x` from one Hilbert
+  ## transform. `env[j] = |x + i·H[x]|`. `phaseDeg` is the argument in
+  ## (−180, 180], with NaN where the envelope is zero.
+  ## With a positive `frequency.halfWidth`, sum `z[k+1]·conj(z[k])` over the
+  ## adjacent steps in the centered window, clipped to the trace. Its
+  ## angle gives `hz[j]` in Hz if `env[j] ≥ peak·10^(frequency.floorDb/20)`
+  ## and the magnitude of the sum divided by the sum of step magnitudes
+  ## reaches `frequency.minAgreement`. A window with no positive weight or
+  ## a sample that misses either test gives NaN. A zero half-width uses the
+  ## two-step estimator with `frequency.floorDb`.
+  ## All three outputs have `x.len` values. Reserve `hp.workspaceSize` in
+  ## `ws`. Invalid lengths or a nonpositive or nonfinite `dtMs` (sample
+  ## interval in ms) cause an `AssertionDefect`. Nothing allocates.
+  hp.checkCall(x, env.len, ws)
+  doAssert phaseDeg.len == x.len and hz.len == x.len, "env, phase and hz need x.len values"
+  doAssert dtMs > 0 and dtMs < Inf, "dtMs must be finite and > 0"
+  let n = x.len
+  if n == 0: return
+  let h = hp.transform(x, ws)
+  var peak = 0.0
+  for j in 0 ..< n:
+    let e = hypot(float64(x[j]), float64(h[j]))
+    env[j] = e
+    if e > peak: peak = e
+    if e > 0:
+      var deg = arctan2(float64(h[j]), float64(x[j])) * (180 / PI)
+      if deg <= -180: deg += 360
+      phaseDeg[j] = deg
+    else:
+      phaseDeg[j] = NaN
+  let thr = peak * pow(10.0, frequency.floorDb / 20.0)
+  if frequency.halfWidth == 0:
+    twoStepFrequency(env, phaseDeg, thr, dtMs, hz)
+  else:
+    windowFrequency(x, h.toOpenArray(0, n - 1), env, peak, thr, dtMs, frequency, hz)
+
+proc analyticInto*[T: SampleType](hp: HilbertPlan[T], x: openArray[T],
+    dtMs: float64, env, phaseDeg, hz: var openArray[float64],
+    ws: var Workspace, floorDb = -60.0) {.inline, raises: [].} =
+  ## The envelope, phase and instantaneous Hz from one Hilbert transform.
+  ## Frequency is the circular mean of the two adjacent one-sample steps
+  ## around the sample, in (−π, π] before conversion to Hz. A clean tone
+  ## reads from 0 to +Nyquist. Noise or a second component near Nyquist can
+  ## make the two steps differ. The circular mean accounts for the wrap,
+  ## and the reading is only as good as the phase is. It is positive for
+  ## `cos(2πft)` with `f > 0`. A negative value means that the phase runs
+  ## backwards. Frequency is NaN at the first and last samples and where
+  ## the sample or either neighbour has envelope zero or below
+  ## `peak·10^(floorDb/20)`. See the `FrequencyOptions` overload for the
+  ## output lengths, sample interval and workspace.
+  hp.analyticInto(x, dtMs, env, phaseDeg, hz, ws, FrequencyOptions(floorDb: floorDb))

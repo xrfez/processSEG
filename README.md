@@ -9,6 +9,8 @@ with no hidden allocation and no hidden threads.
   phase.
 - **Gain:** fixed dB, per-trace or per-panel normalization (max, RMS, percentile), AGC,
   time-variant curves (knots, tᵖ, exponential); statistics for GPU uniforms; spectra.
+- **Analytic signal:** Hilbert transform, envelope and instantaneous phase and frequency,
+  with optional frequency averaging and gates for envelope level and phase-step agreement.
 - **Physical units:** recorded counts to volts, then to m/s, m/s² or Pa per row, from the
   file's own descale and sensitivity headers and a sensor table entered with its units (by
   sensor type, component, channel set, channel or unit), with a report of what a file's

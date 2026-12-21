@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `analyticInto` accepts `FrequencyOptions` to average envelope-weighted phase
+  steps over a centered window and return NaN below the envelope or agreement
+  threshold. Calls with the default settings use the original two-step estimate.
+
 ## 0.17.0
 
 - `qc/snr` adds optional window mean removal, a configurable minimum window length
