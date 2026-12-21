@@ -11,6 +11,8 @@
 ## It also failed with either window boundary check, either gate, or the
 ## windowed dispatch removed. `frequency_short_window` failed without the
 ## positive-weight check.
+## 'frequency_options' failed to compile with the unitless field. Removing each
+## option check admitted its bad inputs, including an explicit 0.95 without a window.
 
 import std/[assertions, math]
 import processSEG
@@ -300,13 +302,41 @@ proc main*() =
       lowest = min(lowest, hz[j])
     doAssert lowest < -5, $lowest
 
+  block frequency_options:
+    let hp = initHilbertPlan(float64, 1)
+    var ws = initWorkspace()
+    ws.reserve(hp.workspaceSize)
+    var env, phase, hz: array[0, float64]
+    var accepted: seq[string] = @[]
+    template reject(label: string, options: untyped) =
+      try:
+        hp.analyticInto([], 2, env, phase, hz, ws, options)
+        accepted.add label
+      except AssertionDefect:
+        discard
+    reject("width", FrequencyOptions(halfWidthSamples: -1))
+    for floorDb in [NaN, -Inf, Inf, 1.0]:
+      reject("floor " & $floorDb, FrequencyOptions(floorDb: floorDb))
+      reject("legacy " & $floorDb, floorDb)
+    for a in [NaN, -0.1, 1.1]:
+      reject("agreement " & $a, FrequencyOptions(halfWidthSamples: 1, minAgreement: a))
+    for a in [0.95, 0.0, 0.5]:
+      reject("no window " & $a, FrequencyOptions(floorDb: -40, minAgreement: a))
+    doAssert accepted.len == 0, "accepted " & $accepted
+    doAssert FrequencyOptions(halfWidthSamples: 1).minAgreement == 0.95
+    hp.analyticInto([], 2, env, phase, hz, ws, FrequencyOptions(floorDb: 0))
+    for a in [0.0, 1.0]:
+      hp.analyticInto([], 2, env, phase, hz, ws,
+        FrequencyOptions(halfWidthSamples: 1, minAgreement: a))
+
   block gated_sweep:
     const
       dtMs = 2.0
       sweepLen = 1500
       traceLen = 2048
-      halfWidth = 16
-      frequency = FrequencyOptions(halfWidth: halfWidth, floorDb: -40, minAgreement: 0.95)
+      halfWidthSamples = 16
+      frequency = FrequencyOptions(halfWidthSamples: halfWidthSamples, floorDb: -40,
+          minAgreement: 0.95)
     let hp = initHilbertPlan(float64, traceLen)
     var ws = initWorkspace()
     ws.reserve(hp.workspaceSize)
@@ -321,7 +351,7 @@ proc main*() =
       var x = clean
       x.toOpenArray(sweepLen, traceLen - 1).addNoise(pow(10.0, -47.0 / 20), seed)
       hp.analyticInto(x, dtMs, env, phase, hz, ws, frequency)
-      for j in sweepLen + halfWidth ..< traceLen:
+      for j in sweepLen + halfWidthSamples ..< traceLen:
         if not hz[j].isNaN: inc tail
     doAssert tail == 0, $tail & " frequency readings after the sweep plus 16 samples"
     let allocations = allocsIn:
@@ -367,7 +397,7 @@ proc main*() =
       doAssert cast[uint64](env[j]) == cast[uint64](oldEnv[j]), "envelope bits at " & $j
       doAssert cast[uint64](phase[j]) == cast[uint64](oldPhase[j]), "phase bits at " & $j
       var re, im, weight = 0.0
-      for k in max(0, j - halfWidth) ..< min(traceLen - 1, j + halfWidth):
+      for k in max(0, j - halfWidthSamples) ..< min(traceLen - 1, j + halfWidthSamples):
         let realStep = noisy[k + 1] * noisy[k] + h[k + 1] * h[k]
         let imagStep = h[k + 1] * noisy[k] - noisy[k + 1] * h[k]
         re += realStep
@@ -386,7 +416,7 @@ proc main*() =
 
   block frequency_short_window:
     let hp = initHilbertPlan(float32, 4)
-    let frequency = FrequencyOptions(halfWidth: high(int), floorDb: -40)
+    let frequency = FrequencyOptions(halfWidthSamples: high(int), floorDb: -40)
     var ws = initWorkspace()
     ws.reserve(hp.workspaceSize)
     var env, phase, hz: array[4, float64]

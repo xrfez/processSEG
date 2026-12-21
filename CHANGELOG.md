@@ -4,7 +4,9 @@
 
 - `analyticInto` accepts `FrequencyOptions` to average envelope-weighted phase
   steps over a centered window and return NaN below the envelope or agreement
-  threshold. Calls with the default settings use the original two-step estimate.
+  threshold. Set `halfWidthSamples` to a positive sample count before specifying
+  `minAgreement` (0 to 1). Both overloads require a finite, nonpositive `floorDb`.
+  Calls with the default settings use the original two-step estimate.
 
 ## 0.17.0
 
