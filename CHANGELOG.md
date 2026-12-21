@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.18.0
 
 - `analyticInto` accepts `FrequencyOptions` to average envelope-weighted phase
   steps over a centered window and return NaN below the envelope or agreement
