@@ -45,7 +45,7 @@ type
   FrequencyOptions* = object
     ## Controls instantaneous frequency in `analyticInto`.
     halfWidthSamples*: int  ## Nonnegative radius in samples. Zero uses the two-step estimate.
-    floorDb*: float64 = -60 ## Finite envelope floor in dB relative to the peak, at most 0.
+    floorDb*: float64 = -60 ## Envelope floor in dB relative to the peak, at most 0; -Inf for none.
     minAgreement*: float64 = 0.95
       ## Phase-step agreement in 0..1, used only with a positive `halfWidthSamples`.
 
@@ -232,29 +232,13 @@ proc windowFrequency(steps: openArray[PhaseStep], env: openArray[float64],
       NaN
   {.pop.}
 
-proc analyticInto*[T: SampleType](hp: HilbertPlan[T], x: openArray[T],
-    dtMs: float64, env, phaseDeg, hz: var openArray[float64],
-    ws: var Workspace, frequency: FrequencyOptions) {.raises: [].} =
-  ## The envelope, phase and instantaneous frequency of `x` from one Hilbert
-  ## transform. `env[j] = |x + i·H[x]|`. `phaseDeg` is the argument in
-  ## (−180, 180], with NaN where the envelope is zero.
-  ## With a positive `frequency.halfWidthSamples`, sum `z[k+1]·conj(z[k])` over the
-  ## adjacent steps in the centered window, clipped to the trace. Its
-  ## angle gives `hz[j]` in Hz if `env[j] ≥ peak·10^(frequency.floorDb/20)`
-  ## and the magnitude of the sum divided by the sum of step magnitudes
-  ## reaches `frequency.minAgreement`. A window with no positive weight or
-  ## a sample that misses either test gives NaN. A zero half-width uses the
-  ## two-step estimator with `frequency.floorDb` and ignores `minAgreement`.
-  ## All three outputs have `x.len` values. Reserve `hp.workspaceSize` in
-  ## `ws`. Invalid lengths or a nonpositive or nonfinite `dtMs` (sample
-  ## interval in ms) cause an `AssertionDefect`, as do invalid frequency
-  ## options. Nothing allocates.
+proc analytic[T](hp: HilbertPlan[T], x: openArray[T], dtMs: float64,
+    env, phaseDeg, hz: var openArray[float64], ws: var Workspace,
+    frequency: FrequencyOptions) {.raises: [].} =
+  ## `analyticInto` with options its caller has checked.
   hp.checkCall(x, env.len, ws)
   doAssert phaseDeg.len == x.len and hz.len == x.len, "env, phase and hz need x.len values"
   doAssert dtMs > 0 and dtMs < Inf, "dtMs must be finite and > 0"
-  doAssert frequency.halfWidthSamples >= 0, "halfWidthSamples must be nonnegative"
-  doAssert frequency.floorDb > -Inf and frequency.floorDb <= 0, "floorDb must be finite and ≤ 0"
-  doAssert frequency.minAgreement in 0.0..1.0, "minAgreement must be in 0..1"
   let n = x.len
   if n == 0: return
   let h = hp.transform(x, ws)
@@ -282,6 +266,29 @@ proc analyticInto*[T: SampleType](hp: HilbertPlan[T], x: openArray[T],
 
 proc analyticInto*[T: SampleType](hp: HilbertPlan[T], x: openArray[T],
     dtMs: float64, env, phaseDeg, hz: var openArray[float64],
+    ws: var Workspace, frequency: FrequencyOptions) {.raises: [].} =
+  ## The envelope, phase and instantaneous frequency of `x` from one Hilbert
+  ## transform. `env[j] = |x + i·H[x]|`. `phaseDeg` is the argument in
+  ## (−180, 180], with NaN where the envelope is zero.
+  ## With a positive `frequency.halfWidthSamples`, sum `z[k+1]·conj(z[k])` over the
+  ## adjacent steps in the centered window, clipped to the trace. Its
+  ## angle gives `hz[j]` in Hz if `env[j] ≥ peak·10^(frequency.floorDb/20)`
+  ## and the magnitude of the sum divided by the sum of step magnitudes
+  ## reaches `frequency.minAgreement`. A window with no positive weight or
+  ## a sample that misses either test gives NaN. A zero half-width uses the
+  ## two-step estimator with `frequency.floorDb` and ignores `minAgreement`.
+  ## All three outputs have `x.len` values. Reserve `hp.workspaceSize` in
+  ## `ws`. Invalid lengths or a nonpositive or nonfinite `dtMs` (sample
+  ## interval in ms) cause an `AssertionDefect`, as do a negative
+  ## half-width, a NaN or positive `floorDb` and a `minAgreement` outside
+  ## 0..1. `floorDb = -Inf` turns the envelope floor off. Nothing allocates.
+  doAssert frequency.halfWidthSamples >= 0, "halfWidthSamples must be nonnegative"
+  doAssert frequency.floorDb <= 0, "floorDb must be ≤ 0 and not NaN"
+  doAssert frequency.minAgreement in 0.0..1.0, "minAgreement must be in 0..1"
+  hp.analytic(x, dtMs, env, phaseDeg, hz, ws, frequency)
+
+proc analyticInto*[T: SampleType](hp: HilbertPlan[T], x: openArray[T],
+    dtMs: float64, env, phaseDeg, hz: var openArray[float64],
     ws: var Workspace, floorDb = -60.0) {.inline, raises: [].} =
   ## The envelope, phase and instantaneous Hz from one Hilbert transform.
   ## Frequency is the circular mean of the two adjacent one-sample steps
@@ -293,6 +300,6 @@ proc analyticInto*[T: SampleType](hp: HilbertPlan[T], x: openArray[T],
   ## backwards. Frequency is NaN at the first and last samples and where
   ## the sample or either neighbour has envelope zero or below
   ## `peak·10^(floorDb/20)`. See the `FrequencyOptions` overload for the
-  ## output lengths, sample interval and workspace. A nonfinite or positive
-  ## `floorDb` causes an `AssertionDefect`.
-  hp.analyticInto(x, dtMs, env, phaseDeg, hz, ws, FrequencyOptions(floorDb: floorDb))
+  ## output lengths, sample interval and workspace. `floorDb = -Inf` turns
+  ## the floor off.
+  hp.analytic(x, dtMs, env, phaseDeg, hz, ws, FrequencyOptions(floorDb: floorDb))

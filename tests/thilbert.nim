@@ -15,6 +15,8 @@
 ## 'frequency_options' failed to compile with the unitless field. Removing each
 ## option check admitted its bad inputs. 'frequency_window_off' stopped with an
 ## AssertionDefect while an agreement set with the window turned off was refused.
+## 'frequency_floor_off' stopped with an AssertionDefect while the default call
+## refused a floor of -Inf, NaN or above 0 dB.
 
 import std/[assertions, math]
 import processSEG
@@ -317,9 +319,8 @@ proc main*() =
       except AssertionDefect:
         discard
     reject("width", FrequencyOptions(halfWidthSamples: -1))
-    for floorDb in [NaN, -Inf, Inf, 1.0]:
+    for floorDb in [NaN, Inf, 1.0]:
       reject("floor " & $floorDb, FrequencyOptions(floorDb: floorDb))
-      reject("legacy " & $floorDb, floorDb)
     for a in [NaN, -0.1, 1.1]:
       reject("agreement " & $a, FrequencyOptions(halfWidthSamples: 1, minAgreement: a))
     doAssert accepted.len == 0, "accepted " & $accepted
@@ -328,6 +329,35 @@ proc main*() =
     for a in [0.0, 1.0]:
       hp.analyticInto([], 2, env, phase, hz, ws,
         FrequencyOptions(halfWidthSamples: 1, minAgreement: a))
+
+  block frequency_floor_off:
+    # floorDb = -Inf is no floor in both calls, and the default call takes
+    # any floorDb without an exception, as in 0.17.0: NaN gates nothing and a
+    # positive floor gates every sample.
+    const n = 256
+    let hp = initHilbertPlan(float64, n)
+    var ws = initWorkspace()
+    ws.reserve(hp.workspaceSize)
+    var x = newSeq[float64](n)
+    for j in 0 ..< n:
+      let u = (float64(j) - 64) / 12 # a burst over a tone 100 dB down
+      x[j] = sin(2 * PI * 40 * 0.002 * float64(j)) * (exp(-0.5 * u * u) + 1e-5)
+    var env, phase, hz, noFloor, floored = newSeq[float64](n)
+    hp.analyticInto(x, 2, env, phase, floored, ws)
+    hp.analyticInto(x, 2, env, phase, noFloor, ws, floorDb = -Inf)
+    doAssert floored[200].isNaN and not noFloor[200].isNaN, "-Inf turns the floor off"
+    hp.analyticInto(x, 2, env, phase, hz, ws, FrequencyOptions(floorDb: -Inf))
+    for j in 0 ..< n:
+      doAssert cast[uint64](hz[j]) == cast[uint64](noFloor[j]), "no floor bits at " & $j
+    hp.analyticInto(x, 2, env, phase, hz, ws, floorDb = NaN)
+    for j in 0 ..< n:
+      doAssert cast[uint64](hz[j]) == cast[uint64](noFloor[j]), "NaN floor bits at " & $j
+    for floorDb in [Inf, 1.0]:
+      hp.analyticInto(x, 2, env, phase, hz, ws, floorDb)
+      for f in hz: doAssert f.isNaN, "a floor above the peak gates every sample"
+    hp.analyticInto(x, 2, env, phase, hz, ws,
+      FrequencyOptions(halfWidthSamples: 4, floorDb: -Inf, minAgreement: 0))
+    doAssert not hz[200].isNaN, "-Inf turns the window's floor off"
 
   block frequency_window_off:
     # A half-width of 0 selects the two-step estimate whatever `minAgreement`
