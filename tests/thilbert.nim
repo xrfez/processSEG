@@ -13,7 +13,8 @@
 ## positive-weight check. Removing the squared agreement test admitted noisy tail readings.
 ## 'frequency_step_storage' failed when the steps overlapped the float32 Hilbert output.
 ## 'frequency_options' failed to compile with the unitless field. Removing each
-## option check admitted its bad inputs, including an explicit 0.95 without a window.
+## option check admitted its bad inputs. 'frequency_window_off' stopped with an
+## AssertionDefect while an agreement set with the window turned off was refused.
 
 import std/[assertions, math]
 import processSEG
@@ -321,14 +322,35 @@ proc main*() =
       reject("legacy " & $floorDb, floorDb)
     for a in [NaN, -0.1, 1.1]:
       reject("agreement " & $a, FrequencyOptions(halfWidthSamples: 1, minAgreement: a))
-    for a in [0.95, 0.0, 0.5]:
-      reject("no window " & $a, FrequencyOptions(floorDb: -40, minAgreement: a))
     doAssert accepted.len == 0, "accepted " & $accepted
     doAssert FrequencyOptions(halfWidthSamples: 1).minAgreement == 0.95
     hp.analyticInto([], 2, env, phase, hz, ws, FrequencyOptions(floorDb: 0))
     for a in [0.0, 1.0]:
       hp.analyticInto([], 2, env, phase, hz, ws,
         FrequencyOptions(halfWidthSamples: 1, minAgreement: a))
+
+  block frequency_window_off:
+    # A half-width of 0 selects the two-step estimate whatever `minAgreement`
+    # holds: the viewer's settings with the window turned off read as the
+    # default call does.
+    const n = 256
+    let hp = initHilbertPlan(float64, n)
+    var ws = initWorkspace()
+    ws.reserve(hp.workspaceSize)
+    var x = newSeq[float64](n)
+    for j in 0 ..< n:
+      x[j] = sin(2 * PI * 40 * 0.002 * float64(j)) * (1 + 0.3 * cos(0.05 * float64(j)))
+    var env, phase, hz, twoStep = newSeq[float64](n)
+    hp.analyticInto(x, 2, env, phase, twoStep, ws, floorDb = -40)
+    var frequency = FrequencyOptions(halfWidthSamples: 16, floorDb: -40, minAgreement: 0.5)
+    frequency.halfWidthSamples = 0
+    hp.analyticInto(x, 2, env, phase, hz, ws, frequency)
+    for j in 0 ..< n:
+      doAssert cast[uint64](hz[j]) == cast[uint64](twoStep[j]), "window off bits at " & $j
+    doAssert FrequencyOptions(halfWidthSamples: 16) ==
+      FrequencyOptions(halfWidthSamples: 16, minAgreement: 0.95)
+    let agreement = 0.75'f32
+    doAssert FrequencyOptions(minAgreement: agreement).minAgreement == 0.75
 
   block gated_sweep:
     const

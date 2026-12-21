@@ -42,28 +42,15 @@ type
     fft: FftPlan[T]
     samples: int
 
-  FrequencyAgreement* = object
-    ## A threshold that distinguishes an explicit 0.95 from the window default.
-    value: float64 = 0.95
-    supplied: bool
-
   FrequencyOptions* = object
     ## Controls instantaneous frequency in `analyticInto`.
     halfWidthSamples*: int  ## Nonnegative radius in samples. Zero uses the two-step estimate.
     floorDb*: float64 = -60 ## Finite envelope floor in dB relative to the peak, at most 0.
-    minAgreement*: FrequencyAgreement
-      ## Phase-step agreement in 0..1 (default 0.95). Set only with a positive half-width.
+    minAgreement*: float64 = 0.95
+      ## Phase-step agreement in 0..1, used only with a positive `halfWidthSamples`.
 
   Buf[T] = ptr UncheckedArray[T]
   PhaseStep = tuple[re, im, weight: float64]
-
-converter toFrequencyAgreement*(value: float64): FrequencyAgreement =
-  ## Marks a numeric `minAgreement` as supplied, even when equal to the default.
-  FrequencyAgreement(value: value, supplied: true)
-
-converter agreementValue*(agreement: FrequencyAgreement): float64 =
-  ## Reads the numeric threshold, including the default for an omitted value.
-  agreement.value
 
 proc initHilbertPlan*(T: typedesc[SampleType], samples: int, nfft = 0): HilbertPlan[T] =
   ## A plan for traces of up to `samples` samples, zero padded to `nfft`
@@ -238,7 +225,7 @@ proc windowFrequency(steps: openArray[PhaseStep], env: openArray[float64],
       re += step.re
       im += step.im
       weight += step.weight
-    let limit = frequency.minAgreement.value * weight
+    let limit = frequency.minAgreement * weight
     hz[j] = if env[j] >= thr and weight > 0 and re * re + im * im >= limit * limit:
       arctan2(im, re) * scale
     else:
@@ -257,20 +244,17 @@ proc analyticInto*[T: SampleType](hp: HilbertPlan[T], x: openArray[T],
   ## and the magnitude of the sum divided by the sum of step magnitudes
   ## reaches `frequency.minAgreement`. A window with no positive weight or
   ## a sample that misses either test gives NaN. A zero half-width uses the
-  ## two-step estimator with `frequency.floorDb`.
+  ## two-step estimator with `frequency.floorDb` and ignores `minAgreement`.
   ## All three outputs have `x.len` values. Reserve `hp.workspaceSize` in
   ## `ws`. Invalid lengths or a nonpositive or nonfinite `dtMs` (sample
   ## interval in ms) cause an `AssertionDefect`, as do invalid frequency
-  ## options or supplying `minAgreement` without a positive half-width.
-  ## Nothing allocates.
+  ## options. Nothing allocates.
   hp.checkCall(x, env.len, ws)
   doAssert phaseDeg.len == x.len and hz.len == x.len, "env, phase and hz need x.len values"
   doAssert dtMs > 0 and dtMs < Inf, "dtMs must be finite and > 0"
   doAssert frequency.halfWidthSamples >= 0, "halfWidthSamples must be nonnegative"
   doAssert frequency.floorDb > -Inf and frequency.floorDb <= 0, "floorDb must be finite and ≤ 0"
-  doAssert frequency.minAgreement.value in 0.0..1.0, "minAgreement must be in 0..1"
-  doAssert frequency.halfWidthSamples > 0 or not frequency.minAgreement.supplied,
-    "minAgreement requires positive halfWidthSamples"
+  doAssert frequency.minAgreement in 0.0..1.0, "minAgreement must be in 0..1"
   let n = x.len
   if n == 0: return
   let h = hp.transform(x, ws)
