@@ -206,8 +206,9 @@ func inlineSpacing*(b: Binning): float64 {.inline, raises: [].} =
   if b.kind == bnGrid: b.size1 else: NaN
 
 func azimuthDeg*(b: Binning): float64 {.inline, raises: [].} =
-  ## The grid or line azimuth as passed to its constructor, in degrees
-  ## clockwise from north (+y). NaN for header binnings.
+  ## The azimuth in degrees clockwise from north (+y), as passed to
+  ## `lineBinning` or `gridBinning` or as `surveyGrid` measured it.
+  ## NaN for header binnings.
   if b.kind in {bnLine, bnGrid}: b.azimuth else: NaN
 
 func nearest(u: float64, n: int): int {.inline.} =

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.20.0
 
 - Midpoint binnings expose `crosslineSpacing`, `inlineSpacing` and `azimuthDeg`
   so a grid can be saved and rebuilt even when an axis has only one bin.
