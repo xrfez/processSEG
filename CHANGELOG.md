@@ -3,6 +3,9 @@
 ## Unreleased
 
 - `expectedRange` skips negative and non-finite offsets before counting picks or indexing bins.
+- `bruteStackInto` adds selected traces from successive files to one accumulator,
+  with optional polarity and whole-sample shifts per trace. `finishBruteStack`
+  normalizes the combined stack and moves it into a `StackResult`.
 
 ## 0.18.0
 

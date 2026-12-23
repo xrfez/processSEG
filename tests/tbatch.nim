@@ -5,6 +5,9 @@
 ## onto a longer time axis), a trace subset, a 2D field, progress and
 ## cancel, errors, and parseSEG's demo files (post-stack SEG-Y reproduced
 ## exactly, SEG-D and SEG-2 runs). Memory bound arithmetic.
+## Broke multi-file stacking by resetting between calls, ignoring polarity
+## or shifts, dropping batch metadata on merge, and removing each axis,
+## bin and correction check in turn.
 
 import std/[assertions, math, options, os, random, strutils]
 import processSEG
@@ -118,6 +121,115 @@ proc main*() =
           doAssert abs(t - t0) <= dt, $b & " " & $t0 & " " & $t
           doAssert abs(a - 1) <= 0.03, $b & " " & $t0 & " " & $a
     doAssert res.binning.location(0).cdp == 1
+
+  proc impulses(name: string, amplitudes: openArray[float32], width = 16,
+      us = 2000): SeismicFile =
+    let path = dir / (name & ".sgy")
+    var w = openSeismicWriter(path, SegyOutputOptions())
+    var x = newSeq[float32](width)
+    for a in amplitudes:
+      var k = stationKeys(100, 100, 0, 0, float64(us) / 1000)
+      k.ensemble = 1
+      x[6] = a
+      w.writeTrace(k, x)
+    doAssert not w.close().isFatal
+    result = openSeismic(path, keys = true)
+
+  block several_files:
+    # Rounding each file separately would lose the small term after cancellation.
+    var a = impulses("a", [1'f32, 1e8, 0])
+    var b = impulses("b", [-1e8'f32, 3, 0])
+    var both = impulses("both", [1'f32, 1e8, 0, -1e8, 3, 0])
+    let bins = cdpBinning(1, 1)
+    var opts = initBruteStackOptions()
+    opts.chunkTraces = 1
+    let want = bruteStack(both, float32, bins, vel, opts)
+    doAssert want.stacked == 4 and want.skipped == 2 and want.data[0, 6] == 0.75
+    for workers in [1, 8]:
+      opts.workers = workers
+      var acc = initStackAccumulator[float32](1, 16, dt)
+      acc.bruteStackInto(a, [0, 1, 2], bins, vel, opts)
+      acc.bruteStackInto(b, 0..<b.len, bins, vel, opts)
+      let got = acc.finishBruteStack(bins)
+      doAssert acc.bins == 0
+      doAssert got.fold == want.fold and got.binTraces == want.binTraces, "file folds"
+      doAssert got.cmpX == want.cmpX and got.cmpY == want.cmpY
+      doAssert got.stacked == want.stacked and got.skipped == want.skipped
+      for j in 0..<16:
+        doAssert cast[uint32](got.data[0, j]) == cast[uint32](want.data[0, j]), "file sums"
+    a.close()
+    b.close()
+    both.close()
+
+  block batch_metadata:
+    var f = impulses("metadata", [1'f32, 0, 2], us = 1001)
+    f.mindex.entries[2].offset = int64(getFileSize(dir / "metadata.sgy"))
+    let bins = cdpBinning(1, 1)
+    var acc: StackAccumulator[float32]
+    acc.bruteStackInto(f, 0..<f.len, bins, vel)
+    var copy = acc
+    copy.merge(acc)
+    acc.clear()
+    doAssert acc.skipped == 0 and acc.failed == 0 and acc.intervalUs == 0
+    acc.merge(copy)
+    acc.merge(initStackAccumulator[float32](1, 16, 1.001))
+    let res = acc.finishBruteStack(bins)
+    doAssert res.intervalUs == 1001, "lost header interval"
+    doAssert res.stacked == 2 and res.skipped == 2 and res.failed == 2, "lost batch counts"
+    f.close()
+
+  block corrections:
+    var f = impulses("twins", [2'f32, -2])
+    let bins = cdpBinning(1, 1)
+    var opts = initBruteStackOptions(workers = 8)
+    opts.chunkTraces = 1
+    for sign in [-1, 1]:
+      var acc = initStackAccumulator[float32](1, 16, dt)
+      acc.bruteStackInto(f, [0, 1], bins, vel, opts,
+        [TraceCorrection(), TraceCorrection(polarity: sign)])
+      let res = acc.finishBruteStack(bins, fnNone)
+      doAssert res.fold[0, 6] == 2
+      doAssert res.data[0, 6] == float32(2 - 2 * sign), "twin polarity " & $sign
+    # Each occurrence gets its own correction, even across chunk boundaries.
+    # As in timeShift, +3 moves the impulse from 6 to 3 and -2 from 6 to 8.
+    let field = initVelocityField([1.0, 2.0], [vel, vel], dtMs = dt, tMaxMs = 40)
+    var acc = initStackAccumulator[float64](1, 16, dt)
+    acc.bruteStackInto(f, [1, 1, 0], bins, field, opts,
+      [TraceCorrection(shiftSamples: 3), TraceCorrection(polarity: -1, shiftSamples: -2),
+      TraceCorrection(shiftSamples: 16)])
+    let res = acc.finishBruteStack(bins)
+    doAssert res.data[0, 3] == -2 and res.data[0, 8] == 2, "shift by list position"
+    doAssert res.fold[0, 6] == 0 and res.stacked == 2 and res.skipped == 1
+    f.close()
+
+  block refuses_before_adding:
+    var f = impulses("seed", [2'f32, 1])
+    var other = impulses("interval", [3'f32], us = 1000)
+    var longer = impulses("longer", [1'f32], width = 20)
+    let bins = cdpBinning(1, 1)
+    let two = cdpBinning(1, 2)
+    var acc = initStackAccumulator[float32](1, 16, dt)
+    acc.bruteStackInto(f, [0], bins, vel)
+    doAssertRaises ValueError: acc.bruteStackInto(other, [0], bins, vel)
+    doAssertRaises ValueError: acc.bruteStackInto(longer, [0], bins, vel)
+    doAssertRaises ValueError: acc.bruteStackInto(f, [0], two, vel)
+    var opts = initBruteStackOptions()
+    opts.startMs = dt
+    doAssertRaises ValueError: acc.bruteStackInto(f, [0], bins, vel, opts)
+    doAssertRaises ValueError:
+      acc.bruteStackInto(f, [0], bins, vel, corrections = [TraceCorrection(), TraceCorrection()])
+    doAssertRaises ValueError:
+      acc.bruteStackInto(f, [0, 1], bins, vel, corrections = [TraceCorrection(),
+        TraceCorrection(polarity: 0)])
+    doAssertRaises ValueError: discard acc.finishBruteStack(two)
+    let res = acc.finishBruteStack(bins)
+    let want = bruteStack(f, float32, [0], bins, vel)
+    doAssert res.data == want.data and res.fold == want.fold and res.binTraces == want.binTraces
+    doAssert res.cmpX == want.cmpX and res.cmpY == want.cmpY and res.intervalUs == want.intervalUs
+    doAssert res.stacked == 1 and res.skipped == 0 and res.failed == 0
+    f.close()
+    other.close()
+    longer.close()
 
   block same_bits_for_any_worker_count:
     # The workers correct the traces; the calling thread stacks them in file

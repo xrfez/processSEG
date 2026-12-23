@@ -68,6 +68,8 @@ type
     ## documentation. Build it with `initStackAccumulator`.
     bins, samples: int
     dtMs, startMs: float64
+    intervalUs*: float64 ## Exact header interval of the last batch, 0 before any batch.
+    skipped*, failed*: int ## Live traces skipped and decode failures across batches.
     # Tensors, `[bins, samples]`, so that `finishInto` can hand them over.
     sum: Tensor[T]
     fold: Tensor[int32]
@@ -95,12 +97,16 @@ proc `=copy`*[T](dst: var StackAccumulator[T], src: StackAccumulator[T]) =
   dst.samples = src.samples
   dst.dtMs = src.dtMs
   dst.startMs = src.startMs
+  dst.intervalUs = src.intervalUs
+  dst.skipped = src.skipped
+  dst.failed = src.failed
 
 proc `=dup`*[T](src: StackAccumulator[T]): StackAccumulator[T] =
   ## As `=copy`.
   let size = src.bins * src.samples
   StackAccumulator[T](bins: src.bins, samples: src.samples, dtMs: src.dtMs,
-    startMs: src.startMs, sum: ownCopy(src.sum, size),
+    startMs: src.startMs, intervalUs: src.intervalUs, skipped: src.skipped,
+    failed: src.failed, sum: ownCopy(src.sum, size),
     fold: ownCopy(src.fold, size), traces: src.traces,
     midpoints: src.midpoints, midX: src.midX, midY: src.midY)
 
@@ -318,10 +324,10 @@ proc mergeInto[T](sum {.noalias.}: ptr UncheckedArray[T],
   {.pop.}
 
 proc merge*[T](acc: var StackAccumulator[T], other: StackAccumulator[T]) =
-  ## Adds the sums, folds, trace counts and midpoints of `other` into `acc`
-  ## (another thread's share of the same stack). Raises `ValueError` unless
-  ## they have the same bins, samples and time axis: the interval as
-  ## `sameInterval` compares it, the start time within 1e-9 of a sample (two
+  ## Adds the sums, folds, trace counts, midpoints and batch counts of
+  ## `other` into `acc`, keeping the last available header interval.
+  ## Raises `ValueError` unless the bins, samples and time axis agree.
+  ## Intervals agree by `sameInterval`, starts within 1e-9 of a sample (two
   ## accumulators made from a header's interval and a computed one differ in
   ## the last bit).
   if other.bins != acc.bins or other.samples != acc.samples or
@@ -333,6 +339,9 @@ proc merge*[T](acc: var StackAccumulator[T], other: StackAccumulator[T]) =
   let n = acc.bins * acc.samples
   if n > 0:
     mergeInto(acc.sumPtr, acc.foldPtr, other.sumPtr, other.foldPtr, n)
+  if other.intervalUs != 0: acc.intervalUs = other.intervalUs
+  acc.skipped += other.skipped
+  acc.failed += other.failed
   for bin in 0 ..< acc.bins:
     acc.traces[bin] += other.traces[bin]
     acc.midpoints[bin] += other.midpoints[bin]
@@ -340,7 +349,10 @@ proc merge*[T](acc: var StackAccumulator[T], other: StackAccumulator[T]) =
     acc.midY[bin] += other.midY[bin]
 
 proc clear*[T](acc: var StackAccumulator[T]) {.raises: [].} =
-  ## Zeroes every sum, fold, trace count and midpoint (the storage is kept).
+  ## Zeroes the sums, folds, counts, midpoints and batch metadata, keeping storage.
+  acc.intervalUs = 0
+  acc.skipped = 0
+  acc.failed = 0
   let n = acc.bins * acc.samples
   if n > 0:
     zeroMem(acc.sumPtr, n * sizeof(T))

@@ -21,8 +21,8 @@ with no hidden allocation and no hidden threads.
   runs a plan across cores.
 - **Pre-stack:** mutes, datum statics, LMO and NMO (stretch mute), velocity functions and
   fields (VELF, HANDVEL, CSV), CMP binning (2D, 3D), stacking in any order with per-sample
-  fold, a brute stack of a whole file, written as SEG-Y (or described by `stackKeys` for
-  parseSEG's writer).
+  fold, and a brute stack of one or more files with optional per-trace polarity and
+  whole-sample shifts. Write the stack as SEG-Y or use `stackKeys` with parseSEG's writer.
 - **QC:** geometry checks (header offset against coordinates), first-break pickers
   (STA/LTA, modified energy ratio, modified Coppens) with a confidence per pick, a
   robust start and trimmed model of those picks, per-trace first-break verdicts against

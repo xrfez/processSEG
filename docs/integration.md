@@ -54,7 +54,7 @@ on data from anywhere. Two thin layers sit on top of it:
   (`chunkMeta(c)`) rather than storing it. After `applySurvey` or a header edit, rebuild
   the views (`c.rows = f.rowsOf(c.first ..< c.first + c.count)` for range-mode chunks;
   selection-mode chunks map `first` through the selection) and keep the raw samples.
-- **Batch drivers** (`processSEG/batch`): jobs over a whole file, such as a brute stack or
+- **Batch drivers** (`processSEG/batch`): jobs over selected traces, such as a brute stack or
   a first-break pass. They take a `SeismicFile` and run processing inside parseSEG's
   prefetcher, through its `transform` hook, with one `Workspace` per prefetch worker. They
   report progress through a `Progress`-style hook that can cancel, and return in-memory
@@ -856,7 +856,7 @@ trace's first and last non-zero samples, so muted zeros do not count.
 - **Progress and cancel:** `progress(done, total)` (parseSEG's `Progress`) after every
   chunk, on the calling thread; returning false stops the workers and raises
   `SegCancelledError`.
-- **Thread contract:** `bruteStack` blocks its caller, so a viewer runs it on a background
+- **Thread contract:** Both stack calls block the caller, so a viewer runs them on a background
   thread of its own (`progress` is called on that thread, and the result belongs to it
   until it hands it over). The job only reads the file: its map, its index and its keys.
   While it runs,
@@ -868,7 +868,7 @@ trace's first and last non-zero samples, so muted zeros do not count.
     a prefetcher on one thread while another does the same on that file is a data race.
     With an older parseSEG, create the viewer's prefetchers before the job starts and
     close them after it has returned.)
-  - no thread may change or close the file until `bruteStack` has returned or raised:
+  - no thread may change or close the file until the call has returned or raised:
     no `applySurvey` or `applyGeometry`, no header edit, no assignment to `f.index`, no
     `close`. To do any of these, cancel the job through `progress` and wait for it.
 - **Result:** a `StackResult`: `data` (`[bins, samples]`, normalized by fold, √fold or
@@ -887,6 +887,29 @@ trace's first and last non-zero samples, so muted zeros do not count.
   (`opts.velocityCacheBytes`, 8 MiB: with a field, one column per bin the worker met
   last, so shot-sorted input reads the field once per bin, not once per trace)
   (`bruteStackMemory`). A float32 3D stack of 100 000 bins × 2001 samples is 1.6 GB.
+
+For **several files**, start with `var acc: StackAccumulator[float32]` or use
+`initStackAccumulator` to choose the axis up front. Call
+`bruteStackInto(acc, f, traces, binning, velocity, opts, corrections, progress)` once per file
+on the same thread, then `finishBruteStack(acc, binning, opts.norm)` once. This returns a
+`StackResult` with the combined fold, midpoints and counts. It normalizes the sums in place
+and moves the tensors out of `acc`. The stack is held once across files. Each call needs
+the ring, consumer chunk and worker storage estimated by `bruteStackMemory` less
+`stackMemory`, plus selection storage for a list. The caller owns the corrections.
+
+- Keep the same bins in the same order. A default accumulator takes the first file's axis.
+  A different bin count, output length (`opts.samples`, or the longest selected live trace
+  with an interval when zero), interval or start time raises `ValueError` before any addition.
+  Intervals agree by `sameInterval` and start times within 1e-9 of a sample.
+- Omit `corrections` or pass one `TraceCorrection` per range or list position, including
+  repeats. Keep the array unchanged throughout the call. On the calling thread, after NMO
+  and before measuring the live span, `polarity` keeps (+1, default) or reverses (−1) the
+  sign and `shiftSamples` moves sample j to j − shiftSamples, as in `timeShift`. Positive moves earlier.
+  Samples outside the stack drop out, exposed samples are zero and a fully shifted-out
+  trace counts as skipped. Invalid polarities and lengths raise `ValueError` before stacking.
+- Calls add in file order and selection order, bit for bit across worker counts.
+  A per-panel flow still depends on chunk boundaries, including file boundaries.
+  Progress restarts for each file. Cancellation leaves completed chunks in the accumulator.
 
 The viewer shows the result as an in-memory dataset; processSEG describes results and
 parseSEG writes them (D14): `stackKeys(res, bin)` and `stackOverrides(res, bin)` give each

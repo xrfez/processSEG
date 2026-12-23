@@ -1,6 +1,6 @@
-## Batch jobs over a whole file: `bruteStack`, and `writeStack` to save a
-## stack as SEG-Y (or `stackKeys` and `stackOverrides` to write it yourself
-## through parseSEG's writer).
+## Stack one file with `bruteStack` or several with `bruteStackInto`.
+## Use `writeStack` to save a stack as SEG-Y or `stackKeys` and
+## `stackOverrides` to write it through parseSEG's writer.
 ##
 ## A brute stack reads the traces through parseSEG's prefetcher and, on its
 ## decode workers (decision D13: the prefetcher's `transform` hook, with
@@ -10,9 +10,10 @@
 ## 2. the pre-stack flow, a `Pipeline` (mutes, filters, gain);
 ## 3. NMO with a stretch mute, onto the stack's time axis.
 ##
-## The calling thread takes the corrected chunks in file order and stacks
-## each trace into its bin, with a per-sample fold (the span between its
-## first and last non-zero samples, as `addLive`).
+## The calling thread takes chunks in selection order, applies any
+## per-trace polarity and whole-sample shifts and stacks each trace
+## into its bin. The fold covers the span between the trace's first
+## and last non-zero samples, as in `addLive`.
 ##
 ## ```nim
 ## var f = openSeismic("line.sgy", keys = true)
@@ -37,7 +38,7 @@
 ## trace is skipped, and counted in `StackResult.skipped`, when it falls
 ## outside every bin, has a NaN offset or `t0Ms`, a NaN static (with
 ## `statics`), no sample interval in its headers, or a NaN or infinite
-## sample, or when the stretch mute leaves nothing of it. Traces that could
+## sample, or when the mute or shift leaves nothing of it. Traces that could
 ## not be decoded are counted in `failed` (their diagnostics are dropped:
 ## read them with parseSEG if needed). The live traces with an interval
 ## must all have the same one (a mixed SEG-D record: select the traces of
@@ -61,7 +62,7 @@
 ## interpolations): raise the cache for 3D shots that spread over
 ## thousands of bins. The cache never changes the result.
 ##
-## **Threads.** `bruteStack` blocks its caller: run it on a background
+## **Threads.** Both stack calls block the caller. Run them on a background
 ## thread of your own. The job only reads the file (its map, index and
 ## keys). While it runs, other threads may read the same `SeismicFile`
 ## (`readTracesInto`, `traceKeys`, views, the prefetchers they have) and,
@@ -69,7 +70,7 @@
 ## prefetcher pins the file's map, and the job has one of its own; before
 ## 0.10.0 the pin count is not thread-safe, so two threads must not create
 ## or close prefetchers on one file at the same time.) No thread may
-## change or close the file until `bruteStack` has returned or raised: no
+## change or close the file until the call has returned or raised: no
 ## `applySurvey` or `applyGeometry`, no header edit, no `close`. Cancel
 ## through `progress` and wait for the call to end first.
 ##
@@ -89,7 +90,7 @@
 
 import std/[atomics, math, options]
 import parseSEG
-import core/[rows, types, workspace]
+import core/[basic, rows, timeshift, types, workspace]
 import pipeline
 import stack/[binning, nmo, stack]
 import statics/elevation
@@ -119,6 +120,11 @@ type
     velocityCacheBytes*: int ## Each worker's cache of `VelocityField`
                                ## columns, one per bin it met last (8 MiB;
                                ## 0: one column).
+
+  TraceCorrection* = object
+    ## One entry per selected trace, applied after NMO on the stack's time axis.
+    polarity*: int = 1 ## +1 keeps the sign, -1 reverses it.
+    shiftSamples*: int ## As `timeShift`, positive moves earlier and gaps fill with zeros.
 
   StackResult*[T: SampleType] = object
     ## A brute stack: `data[bin, j]` at time `startMs + j·dtMs`.
@@ -309,7 +315,8 @@ proc correctChunk[T](worker: int, samples: ptr UncheckedArray[T], rows, cols: in
     job.note(s, e.msg)
 
 proc stackChunk[T](acc: var StackAccumulator[T], c: PrefetchChunk[T],
-    binning: Binning, dtMs: float64, stacked, skipped: var int) =
+    binning: Binning, dtMs: float64, corrections: openArray[TraceCorrection],
+    first: int) =
   # On the calling thread: adds the corrected rows of a chunk to their bins,
   # in row order. Which rows are live and where they go is decided from the
   # keys again (the transform has no channel to say so but the samples).
@@ -323,14 +330,18 @@ proc stackChunk[T](acc: var StackAccumulator[T], c: PrefetchChunk[T],
       # No key reaches `add` with a bin outside the stack: its Defect would
       # end the process.
       if bin >= 0 and bin < acc.bins:
+        # The consumer knows the list position even for repeated trace indices.
+        if corrections.len > 0:
+          let edit = corrections[first + r]
+          if edit.polarity == -1: reversePolarity(b.row(r, acc.samples))
+          timeShift(b.row(r, acc.samples), edit.shiftSamples)
         let span = liveSpan(b.row(r, acc.samples))
         added = span.len > 0 and acc.add(bin, b.row(r, acc.samples), span.a,
           span.b + 1)
       if added:
         acc.addMidpoint(bin, meta.keys(r).cmpX, meta.keys(r).cmpY)
-        inc stacked
       else:
-        inc skipped
+        inc acc.skipped
 
 type TraceSel = object
   ## The traces of a job: a range of the file, or a list.
@@ -386,8 +397,21 @@ proc checkCovers(field: VelocityField, startMs, dtMs: float64, samples: int) =
       $field.tMaxMs & " ms, the stack at " & $lastMs & " ms: build the field " &
       "with tMaxMs ≥ " & $lastMs & " (or stack fewer samples)")
 
-proc runStack[T](f: SeismicFile, sel: TraceSel, binning: Binning,
-    job: var Job[T], opts: BruteStackOptions, progress: Progress): StackResult[T] =
+proc checkFunction(velocity: VelocityFunction) =
+  let v = velocity.vrmsAt(0)
+  if v.isNaN or v <= 0:
+    raise newException(ValueError, "the velocity function must come from " &
+      "constantVelocity, gradientVelocity, rmsVelocity or intervalVelocity")
+
+proc runStack[T](acc: var StackAccumulator[T], f: SeismicFile, sel: TraceSel,
+    binning: Binning, velocity: VelocityField | VelocityFunction, opts: BruteStackOptions,
+    corrections: openArray[TraceCorrection], progress: Progress) =
+  when velocity is VelocityField:
+    checkSuits(velocity, binning)
+    var job = Job[T](velKind: velField, field: addr velocity)
+  else:
+    checkFunction(velocity)
+    var job = Job[T](velKind: velFunction, fun: addr velocity)
   if not f.hasKeys:
     raise newException(ValueError, "bruteStack needs stored keys: open the " &
       "file with keys = true (or call ensureKeys)")
@@ -397,9 +421,20 @@ proc runStack[T](f: SeismicFile, sel: TraceSel, binning: Binning,
     if sel.listed: f.rowsOf(sel.list) else: f.rowsOf(sel.span))
   let dtMs = intervalUs / 1000
   let samples = if opts.samples > 0: opts.samples else: inSamples
+  if corrections.len != 0 and corrections.len != sel.len:
+    raise newException(ValueError, "expected one correction per selected trace")
+  for edit in corrections:
+    if edit.polarity != 1 and edit.polarity != -1:
+      raise newException(ValueError, "trace polarity must be +1 or -1")
   if job.velKind == velField:
     checkCovers(job.field[], opts.startMs, dtMs, samples)
   let plan = opts.flow.compile(T, dtMs, max(inSamples, 1))
+  if acc.dtMs == 0:
+    acc = initStackAccumulator[T](binning.len, samples, dtMs, opts.startMs)
+  elif acc.bins != binning.len or acc.samples != samples or
+      not sameInterval(dtMs, acc.dtMs) or
+      not (abs(opts.startMs - acc.startMs) <= 1e-9 * acc.dtMs):
+    raise newException(ValueError, "bruteStackInto: bins, samples or time axis differ")
   # Everything the workers use is allocated here, on the calling thread.
   job.slots =
     if job.velKind == velFunction: 1
@@ -429,9 +464,7 @@ proc runStack[T](f: SeismicFile, sel: TraceSel, binning: Binning,
   # of workers. (An accumulator per worker, merged at the end, held
   # `workers + 1` stacks and was slower with 8 workers than with 1 on a
   # stack of 40 000 bins: 846 against 583 ms, 5.7 against 1.3 GB.)
-  var acc = initStackAccumulator[T](binning.len, samples, dtMs, opts.startMs)
-  result = StackResult[T](binning: binning, dtMs: dtMs, intervalUs: intervalUs,
-    startMs: opts.startMs)
+  acc.intervalUs = intervalUs
   let total = int64(sel.len)
   var done = 0'i64
   block run:
@@ -450,9 +483,9 @@ proc runStack[T](f: SeismicFile, sel: TraceSel, binning: Binning,
     defer: p.close()
     var c: PrefetchChunk[T]
     while p.nextInto(c) and not job.anyFailed.load:
+      acc.failed += c.failed
+      stackChunk(acc, c, binning, dtMs, corrections, int(done))
       done += int64(c.count)
-      result.failed += c.failed
-      stackChunk(acc, c, binning, dtMs, result.stacked, result.skipped)
       if progress != nil and done < total and not progress(done, total):
         raiseCancelled("bruteStack cancelled")
   for s in states:
@@ -460,21 +493,49 @@ proc runStack[T](f: SeismicFile, sel: TraceSel, binning: Binning,
       var msg = newString(s.msgLen)
       for i in 0 ..< s.msgLen: msg[i] = s.msg[i]
       raise newException(ValueError, "bruteStack: " & msg)
+  if progress != nil: discard progress(total, total)
+
+proc bruteStackInto*[T](acc: var StackAccumulator[T], f: SeismicFile,
+    traces: openArray[int], binning: Binning, velocity: VelocityField | VelocityFunction,
+    opts = initBruteStackOptions(), corrections: openArray[TraceCorrection] = [],
+    progress: Progress = nil) =
+  ## Adds the selected traces in list order. A default accumulator takes its
+  ## shape from the first call. Keep the same binning for all calls.
+  ## An empty `corrections` leaves traces alone. Otherwise each list position
+  ## has its own polarity and whole-sample shift, applied after NMO. Keep
+  ## the corrections unchanged until the call returns.
+  ## Raises `ValueError` as `bruteStack`, also before adding for bad corrections
+  ## or a different bin count, sample count, interval or start. Cancellation
+  ## leaves completed chunks in the accumulator. Choose the normalization
+  ## once at `finishBruteStack` (`opts.norm` is unused here).
+  runStack(acc, f, TraceSel(listed: true, list: @traces), binning, velocity,
+    opts, corrections, progress)
+
+proc bruteStackInto*[T](acc: var StackAccumulator[T], f: SeismicFile,
+    traces: Slice[int], binning: Binning, velocity: VelocityField | VelocityFunction,
+    opts = initBruteStackOptions(), corrections: openArray[TraceCorrection] = [],
+    progress: Progress = nil) =
+  ## As the list form, with corrections starting at the first trace of the range.
+  runStack(acc, f, TraceSel(span: traces), binning, velocity, opts, corrections, progress)
+
+proc finishBruteStack*[T](acc: var StackAccumulator[T], binning: Binning,
+    norm = fnFold): StackResult[T] =
+  ## Normalizes the sums once and moves the tensors into the result, leaving
+  ## `acc` with no bins. Pass the binning used for every file. Raises
+  ## `ValueError` for a different bin count.
+  if acc.bins != binning.len:
+    raise newException(ValueError, "finishBruteStack: bin count differs")
+  result = StackResult[T](binning: binning, dtMs: acc.dtMs, intervalUs: acc.intervalUs,
+    startMs: acc.startMs, skipped: acc.skipped, failed: acc.failed)
   result.binTraces = newSeq[int32](acc.bins)
   result.cmpX = newSeq[float64](acc.bins)
   result.cmpY = newSeq[float64](acc.bins)
   for bin in 0 ..< acc.bins:
     result.binTraces[bin] = int32(acc.tracesAt(bin))
+    result.stacked += int(result.binTraces[bin])
     result.cmpX[bin] = acc.cmpXAt(bin)
     result.cmpY[bin] = acc.cmpYAt(bin)
-  acc.finishInto(result.data, result.fold, opts.norm)
-  if progress != nil: discard progress(total, total)
-
-proc checkFunction(velocity: VelocityFunction) =
-  let v = velocity.vrmsAt(0)
-  if v.isNaN or v <= 0:
-    raise newException(ValueError, "the velocity function must come from " &
-      "constantVelocity, gradientVelocity, rmsVelocity or intervalVelocity")
+  acc.finishInto(result.data, result.fold, norm)
 
 proc bruteStack*(f: SeismicFile, T: typedesc[SampleType], traces: Slice[int],
     binning: Binning, velocity: VelocityField, opts = initBruteStackOptions(),
@@ -488,18 +549,18 @@ proc bruteStack*(f: SeismicFile, T: typedesc[SampleType], traces: Slice[int],
   ## suit the binning or ends before the stack's last sample
   ## (`field.tMaxMs`), an option is invalid or the flow does not compile,
   ## and `SegCancelledError` when `progress` cancels.
-  checkSuits(velocity, binning)
-  var job = Job[T](velKind: velField, field: addr velocity)
-  runStack[T](f, TraceSel(span: traces), binning, job, opts, progress)
+  var acc: StackAccumulator[T]
+  acc.bruteStackInto(f, traces, binning, velocity, opts, progress = progress)
+  result = acc.finishBruteStack(binning, opts.norm)
 
 proc bruteStack*(f: SeismicFile, T: typedesc[SampleType], traces: Slice[int],
     binning: Binning, velocity: VelocityFunction,
     opts = initBruteStackOptions(), progress: Progress = nil): StackResult[T] =
   ## A brute stack with one velocity function for every bin; see the field
   ## form.
-  checkFunction(velocity)
-  var job = Job[T](velKind: velFunction, fun: addr velocity)
-  runStack[T](f, TraceSel(span: traces), binning, job, opts, progress)
+  var acc: StackAccumulator[T]
+  acc.bruteStackInto(f, traces, binning, velocity, opts, progress = progress)
+  result = acc.finishBruteStack(binning, opts.norm)
 
 proc bruteStack*(f: SeismicFile, T: typedesc[SampleType],
     traces: openArray[int], binning: Binning, velocity: VelocityField,
@@ -508,20 +569,18 @@ proc bruteStack*(f: SeismicFile, T: typedesc[SampleType],
   ## channel set), read and stacked in list order: `traces[i]` is a trace
   ## index, and a trace listed twice is stacked twice. `progress` counts
   ## list positions. The list is copied. Otherwise as the range form.
-  checkSuits(velocity, binning)
-  var job = Job[T](velKind: velField, field: addr velocity)
-  runStack[T](f, TraceSel(listed: true, list: @traces), binning, job, opts,
-    progress)
+  var acc: StackAccumulator[T]
+  acc.bruteStackInto(f, traces, binning, velocity, opts, progress = progress)
+  result = acc.finishBruteStack(binning, opts.norm)
 
 proc bruteStack*(f: SeismicFile, T: typedesc[SampleType],
     traces: openArray[int], binning: Binning, velocity: VelocityFunction,
     opts = initBruteStackOptions(), progress: Progress = nil): StackResult[T] =
   ## A brute stack of a list of traces with one velocity function; see the
   ## other list form.
-  checkFunction(velocity)
-  var job = Job[T](velKind: velFunction, fun: addr velocity)
-  runStack[T](f, TraceSel(listed: true, list: @traces), binning, job, opts,
-    progress)
+  var acc: StackAccumulator[T]
+  acc.bruteStackInto(f, traces, binning, velocity, opts, progress = progress)
+  result = acc.finishBruteStack(binning, opts.norm)
 
 proc bruteStack*(f: SeismicFile, T: typedesc[SampleType], binning: Binning,
     velocity: VelocityField, opts = initBruteStackOptions(),

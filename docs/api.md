@@ -70,7 +70,8 @@ These hold throughout; a row below only mentions what departs from them.
   caller's `HilbertPlan` and a workspace of `hp.shapeWorkspace`, itself no allocation). What
   allocates: the constructors (`compile`, `init*Plan`,
   `newProcessPool`, `initVelocityField`, `initStackAccumulator`, the velocity parsers),
-  `reserve` when it grows, `bruteStack`, `fitShot` (a little scratch per call),
+  `reserve` when it grows, `bruteStack`, `bruteStackInto`, `finishBruteStack`,
+  `fitShot` (a little scratch per call),
   scratch storage for `expectedRange`, `stationLines` and `applyRule` (the last two also return the
   `seq`s the caller keeps), and results returned as
   `seq` (`flaggedRows`, `knots`).
@@ -425,16 +426,20 @@ auxiliary rows go to volts (`scaleAuxiliary`); failed rows are not touched. Guid
 | `acc.bins`, `acc.samples`, `acc.dtMs`, `acc.startMs`, `acc.foldAt(bin, j)`, `acc.sumAt(bin, j)` | Its shape and contents. |
 | `acc.add(bin, x, first = 0, last = -1): bool`, `acc.addLive(bin, x): bool`, `liveSpan(x)` | Add a trace in any order (false: bin < 0 or a non-finite sample, nothing added); `addLive` counts the fold only between the first and last non-zero samples, so mutes do not count. |
 | `acc.addMidpoint(bin, cmpX, cmpY)`; `acc.tracesAt(bin)`, `acc.cmpXAt(bin)`, `acc.cmpYAt(bin)` | Per bin: the traces added (a fold map), and the mean of the midpoints given for them (NaN when none): where a bin of header numbers lies on the map. |
+| `acc.intervalUs`, `acc.skipped`, `acc.failed` | Last batch's exact header interval in µs and cumulative counts of skipped and undecodable traces. A copy keeps them, `merge` adds counts and keeps the last available interval, and `clear` resets all three to zero. |
 | `acc.merge(other)`, `acc.clear` | Add another thread's share (`ValueError` unless the bins, samples and time axis agree: the interval by `sameInterval`, the start within 1e-9 of a sample); zero it. |
 | `FoldNorm` (`fnNone`, `fnFold`, `fnSqrtFold`); `acc.stackInto(dst, norm = fnFold)`, `acc.foldInto(dst: var Tensor[int32])` | The normalized stack and the fold copied into caller tensors `[bins, samples]`; the accumulator stays open. |
 | `acc.finishInto(data, fold, norm = fnFold)` | Ends the accumulation without a copy: the sums are normalized in place and the accumulator's storage is moved into `data` and `fold` (a large stack is held once); `acc` is left with no bins. |
 
-## batch: brute stack of a file
+## batch: brute stack of one or more files
 
 | Proc | What |
 |---|---|
 | `BruteStackOptions` (`flow`, `statics`, `staticsInterp`, `nmo`, `norm`, `samples`, `startMs`, `workers`, `chunkTraces`, `maxRingBytes`, `velocityCacheBytes`); `initBruteStackOptions(flow = initPipeline(), nmo = initNmoParams(), norm = fnFold, workers = 1)` | The processing and resources of a job. `statics` is an `Option[DatumStatics]`: `some(datumStatics(datumZ, vReplacement))` applies them first, `none` (the default) applies none; the module re-exports std/`options`. `velocityCacheBytes` (8 MiB): each worker's cache of `VelocityField` columns, one per bin it met last, so shot-sorted input reads the field once per bin; it never changes the result. |
 | `bruteStack(f: SeismicFile, T, [traces: Slice[int] \| openArray[int],] binning, velocity: VelocityField \| VelocityFunction, opts = initBruteStackOptions(), progress: Progress = nil): StackResult[T]` | Statics, the flow and NMO inside parseSEG's prefetcher (`uniform = true`) on `opts.workers` threads; the calling thread stacks the corrected traces in order, so the result is the same bit for bit for any number of workers. `traces`: the whole file, a range, or a list of trace indices (a map selection, one channel set; stacked in list order, a trace listed twice counts twice). Blocks; `progress(done, total)` counts traces, and false raises `SegCancelledError`. `ValueError` for a file without keys, a trace outside the file, mixed intervals, a field that does not suit the binning or ends before the stack's last sample (`field.tMaxMs`), or bad options. |
+| `TraceCorrection(polarity: 1, shiftSamples: 0)` | Defaults to unchanged. Use −1 to reverse the sign. After NMO, a positive shift moves events earlier and a negative one later, with zero fill as in `timeShift`. |
+| `bruteStackInto(acc: var StackAccumulator[T], f, traces, binning, velocity, opts = initBruteStackOptions(), corrections: openArray[TraceCorrection] = [], progress: Progress = nil)` | Adds one range or list in order. The first call can initialize a default accumulator. Use the same binning throughout. Raises `ValueError` as `bruteStack`, also before adding for a different bin count, output length, interval or start time, a polarity outside ±1 or a nonempty correction list of the wrong length. Progress counts positions in this call. Cancellation keeps completed chunks. |
+| `finishBruteStack(acc: var StackAccumulator[T], binning, norm = fnFold): StackResult[T]` | Applies `norm` once across all files (`bruteStackInto` ignores `opts.norm`). Allocates per-bin metadata and moves the tensors, leaving `acc` with no bins. Raises `ValueError` for a different bin count. |
 | `StackResult[T]` (`data`, `fold`, `binning`, `dtMs`, `intervalUs`, `startMs`, `binTraces`, `cmpX`, `cmpY`, `stacked`, `skipped`, `failed`) | The stack `[bins, samples]`, its fold and counts. Per bin: `binTraces`, the traces stacked into it (a fold map), and `cmpX`, `cmpY`, their mean midpoint (NaN for an empty bin). `intervalUs` is the input's interval in µs, which `stackKeys` writes (`dtMs · 1000` is not always whole microseconds; 0 in a result built by hand: `dtMs · 1000`). |
 | `bruteStackMemory(T, bins, samples, inSamples, workers, chunkTraces = 256, maxRingBytes = 4 shl 20, velocityCacheBytes = 8 shl 20)` | An estimate of the job's memory in bytes: one stack (it becomes the result), the prefetch ring and each worker's scratch and velocity columns. `ValueError` for bad arguments or a total beyond `int`. |
 | `writeStack(path, res, opts = SegyOutputOptions(traceSorting: 4)): DiagLog` | The stack as SEG-Y, one trace per bin, headers from `TraceKeys` (CDP or bin index, inline/crossline, centre or mean midpoint, fold in `numHorzStacked`); empty bins are dead traces. Each trace is `stackKeys` + `stackOverrides`. |
@@ -711,6 +716,7 @@ The last time a trace's signal is still up, in ms. `blockLevels` is the largest 
 | `acc.rows`, `acc.samples`, `acc.dtMs`, `acc.params`, `acc.windowSamples`, `acc.workspaceSize`, `acc.countAt(row, j)` | Its shape, window (`2h + 1` samples), scratch (`3·samples + 1` float64, diversity only) and counts. |
 | `acc.add(outRow, x, ws): bool` | Add one trace to an output row, in any order (false: `outRow < 0` or a non-finite sample, nothing added). No allocation once `ws` holds `workspaceSize`. |
 | `acc.addRecord(b \| samples, [meta,] ws, rowMap = []): int` | Add a record's rows, row `r` to output row `rowMap[r]` (`-1`: skipped; empty: row `r`); with a meta only live rows, over their `liveSamples`. Returns the rows added; `ValueError` (nothing added) for a shape or map that does not fit, and with a meta for another interval than the stack's or a window (`firstSample > 0`). |
+| `acc.intervalUs`, `acc.skipped`, `acc.failed` | Last batch's exact header interval in µs and cumulative counts of skipped and undecodable traces. A copy keeps them, `merge` adds counts and keeps the last available interval, and `clear` resets all three to zero. |
 | `acc.merge(other)`, `acc.clear` | Add another thread's share; zero it. |
 | `acc.stackInto(dst, norm = fnFold)`, `acc.foldInto(dst: var Tensor[int32])` | The stack `[rows, samples]`: the mean (diversity: `Σ w·x / Σ w`), × count (`fnNone`) or × √count (`fnSqrtFold`); the per-sample count. |
 
