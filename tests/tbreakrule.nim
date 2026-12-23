@@ -16,6 +16,9 @@
 ## ring, stations along their line and the range where the two passes stop agreeing. Seen
 ## fail, run without the blocks above: LimitSigmas 1, "limit 12.0"; StatementSigmas 20, the
 ## 200 ft shift says "{}".
+## Without offset filtering, negative and infinite offsets indexed outside the bins or
+## supplied false support in danger. Removing the NaN filter also let NaN reach a bin.
+## Checking only the farthest offset for zero missed a width that rounded to zero.
 
 import std/[assertions, math, strutils]
 import processSEG/qc/breakrule
@@ -150,6 +153,27 @@ proc main*() =
     let eligible = [true, true, true, true, true, true, true, true, false]
     doAssert stationLines(lines, points, eligible) == @[@[6, 2], @[3, 5, 1], @[0, 4, 7]]
     doAssert stationLines([], [], []).len == 0
+
+  block range_offsets:
+    let both = [true, true]
+    for bad in [-1.0, NaN, Inf, -Inf]:
+      let offsets = [bad, 1.0]
+      doAssert expectedRange(offsets, both, both, both) == 1.0
+      doAssert expectedRange(offsets, both, both, [true, false]).isNaN,
+        "invalid offset supplied support"
+    # Two of ten near picks meet RangeShare exactly. An extra unseen trace would
+    # dilute that bin and leave the supported offset at 100 as the fallback.
+    var offsets: array[21, float64]
+    var eligible, seen: array[offsets.len, bool]
+    for i in 0..<offsets.len:
+      eligible[i] = true
+      offsets[i] = if i <= 10: 1.0 else: 100.0
+    offsets[0] = -0.1
+    seen[1] = true
+    seen[2] = true
+    doAssert expectedRange(offsets, eligible, seen, eligible) == 5.0, "invalid offset counted"
+    doAssert expectedRange([5e-324, 0.0], both, both, both) == 5e-324
+    doAssert expectedRange([1e308, 1.0], both, both, both) == 1e308
 
   block range_across_a_gap:
     var offset: array[81, float64]

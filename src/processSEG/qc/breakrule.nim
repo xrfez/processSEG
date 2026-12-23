@@ -68,7 +68,7 @@
 ## `TrimRounds` times, so a noise pick at a long offset does not set the model. A second segment
 ## stays only when `keepSecond` says it is the better fit.
 
-import std/[algorithm, math]
+import std/[algorithm, fenv, math]
 import ./breakfit
 
 const
@@ -221,30 +221,35 @@ func stationLines*(line, point: openArray[float64]; eligible: openArray[bool]):
 
 func expectedRange*(offsetAbs: openArray[float64]; eligible, seen, supported: openArray[bool]):
     float64 =
-  ## The largest offset at which a break is expected: the eligible traces with an offset are cut
-  ## into `RangeBins` bins of offset (a bin of fewer than `RangeBinTraces` traces merged with the
-  ## next one out, a short last one with the one before); the range ends at the outer edge of
+  ## The largest offset at which a break is expected. Only eligible traces with finite,
+  ## non-negative offsets contribute to the bins and supported picks. The largest such
+  ## offset sets the width of `RangeBins` equal bins. A bin with fewer than `RangeBinTraces`
+  ## traces merges with the next one out, a short last one with the one before.
+  ## The range ends at the outer edge of
   ## the farthest bin where at least `RangeShare` of the traces have a `seen` pick (a comparable
   ## guided one), whatever lies between (a stretch of noise, dead traces or a drift the window
   ## misses does not end it when such bins lie beyond), and never beyond
   ## `RangeSupportedPercentile` of the offsets of the `supported` picks (those both passes agree
   ## on: a guided pick alone may be noise its window held). NaN when no trace has a supported
-  ## pick.
+  ## pick at a usable offset. If the bin width rounds to zero, use the supported percentile.
+  template usable(i: int): bool =
+    eligible[i] and offsetAbs[i] >= 0.0 and offsetAbs[i] <= maximumPositiveValue(float64)
+
   var far = 0.0
   var held: seq[float64]
   for i in 0 ..< offsetAbs.len:
-    if eligible[i] and not offsetAbs[i].isNaN:
+    if usable(i):
       far = max(far, offsetAbs[i])
       if supported[i]: held.add offsetAbs[i]
   if held.len == 0: return NaN
   held.sort()
   let top = held[min(held.high, max(0, int(ceil(RangeSupportedPercentile * float64(
     held.len))) - 1))]
-  if far <= 0: return top
   let width = far / float64(RangeBins)
+  if width <= 0: return top
   var count, inBin = newSeq[int](RangeBins)
   for i in 0 ..< offsetAbs.len:
-    if eligible[i] and not offsetAbs[i].isNaN:
+    if usable(i):
       let b = min(RangeBins - 1, int(offsetAbs[i] / width))
       inc count[b]
       if seen[i]: inc inBin[b]

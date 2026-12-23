@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `expectedRange` skips negative and non-finite offsets before counting picks or indexing bins.
+
 ## 0.18.0
 
 - Built and tested against parseSEG 0.25.1 (the lock moved from 0.22.1).
