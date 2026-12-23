@@ -9,12 +9,14 @@ from ./breakrule import LeanMinTraces, LeanMinSpanDeg, MinLeanEigen, GuideMaxMs,
 type
   StationFitWhy* = enum
     sfSuggested   ## A displacement is resolved and within reach.
-    sfInPlace     ## The recorded position is within the ellipse or movement tolerance.
+    sfInPlace     ## The recorded position is within the ellipse or movement tolerance. A large
+                  ## ellipse means the move is not resolved, not that the position is confirmed.
     sfTooFew      ## Too few usable picks with directions from the receiver.
     sfOneSided    ## The shot azimuths span too little of the circle.
     sfAlongLine   ## The shots are collinear or their directions poorly constrain one axis.
-    sfNoBetter    ## No resolved fit with positive velocity improves on the recorded position, or
-                  ## the picks bend away from one distance-time line.
+    sfNoBetter    ## No resolved fit with positive velocity improves on the recorded position, the
+                  ## picks bend away from one distance-time line, or the recorded position is not
+                  ## finite (nothing used).
     sfBeyondReach ## The fit requires a move beyond the guided picks' reach.
 
   StationFitParams* = object
@@ -32,16 +34,16 @@ type
     ## Fit and evidence. On refusal, only the reason, counts, available span and reach hold.
     why*: StationFitWhy = sfTooFew               ## Fit verdict.
     x*, y*: float64 = NaN                        ## Estimated easting and northing in metres.
-    moveBy*: float64 = NaN                       ## Displacement from the recorded position in metres.
+    moveBy*: float64 = NaN                       ## Metres from the recorded position.
     bearing*: float64 = NaN ## Movement clockwise from north in degrees, NaN for zero movement.
     semiMajorM*, semiMinorM*: float64 = NaN      ## Semi-axes of the joint 95% ellipse in metres.
-    ellipseBearing*: float64 = NaN               ## Major-axis bearing clockwise from north, in [0, 180).
-    used*, leftOut*: int                         ## Retained picks and remaining input rows, including masked rows.
+    ellipseBearing*: float64 = NaN               ## Major axis clockwise from north, [0, 180).
+    used*, leftOut*: int                         ## Retained picks, and all the other rows.
     sigmaBeforeMs*, sigmaAfterMs*: float64 = NaN ## RMS residuals on the same retained picks.
     velocity*: float64 = NaN                     ## Fitted apparent velocity in metres per second.
     constantMs*: float64 = NaN                   ## Fitted zero-distance intercept in ms.
-    spanDeg*: float64 = NaN                      ## Azimuth span of retained picks in degrees, when evaluated.
-    reachM*: float64 = NaN ## Guided half-window times fitted velocity, when evaluated (metres).
+    spanDeg*: float64 = NaN                      ## Azimuth span of retained picks in degrees.
+    reachM*: float64 = NaN                       ## Guided half-window times velocity, in metres.
 
   Pick = object
     x, y, time: float64
@@ -94,12 +96,11 @@ func seedScore(picks: openArray[Pick]; trial: var ArrivalModel): float64 {.raise
     let a = int((state shr 32) mod uint64(n))
     state = state * 6364136223846793005'u64 + 1
     let b = int((state shr 32) mod uint64(n))
-    let delta = ranges[b] - ranges[a]
-    if abs(delta) > 1e-10:
-      let slope = (picks[b * stride].time - picks[a * stride].time) / delta
-      if slope.finite:
-        scratch[slopes] = slope
-        inc slopes
+    # A pair at one range gives an infinite slope or NaN.
+    let slope = (picks[b * stride].time - picks[a * stride].time) / (ranges[b] - ranges[a])
+    if slope.finite:
+      scratch[slopes] = slope
+      inc slopes
   result = Inf
   if slopes > 0:
     trial.slope = medianIfCloser(scratch.toOpenArray(0, slopes - 1), Inf)

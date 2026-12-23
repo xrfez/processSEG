@@ -554,11 +554,11 @@ length mismatch or invalid option raises `ValueError`.
 | Verdict | Meaning |
 |---|---|
 | `sfSuggested` | The fit improves on the recorded position and resolves a displacement within reach. |
-| `sfInPlace` | The recorded position lies in the 95% ellipse or the fitted displacement is within `minMoveM`. |
+| `sfInPlace` | The recorded position lies in the 95% ellipse or the fitted displacement is within `minMoveM`. A large ellipse means that the move is not resolved, not that the position is confirmed. |
 | `sfTooFew` | The gather has too few usable picks or too few retained picks with azimuths. |
 | `sfOneSided` | Retained shots span less than `minSpanDeg`. |
 | `sfAlongLine` | The retained shots are collinear or their directions fail `minAzimuthEigen`. |
-| `sfNoBetter` | The data cannot resolve a fit with positive velocity that improves on the recorded position, or the times bend with distance by more than `maxBendSigmas`. |
+| `sfNoBetter` | The data cannot resolve a fit with positive velocity that improves on the recorded position, or the times bend with distance by more than `maxBendSigmas`. Also the verdict for a recorded position that is not finite, with `used` 0. |
 | `sfBeyondReach` | The displacement exceeds the guided half-window in seconds times the fitted velocity. |
 
 The bend is a fifth term that flattens with distance, fitted to the residuals of all usable

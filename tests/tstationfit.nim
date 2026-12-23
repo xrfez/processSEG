@@ -2,8 +2,9 @@
 ## Seen fail before the umbrella export. Removing the fit's input, geometry, and acceptance
 ## guards breaks the corresponding verdicts or counts. Freezing velocity breaks the time-scale
 ## check. Shrinking ellipse confidence breaks the uncertainty checks. One start instead of four
-## breaks crossingLines, and accepting any bend or judging it on the kept picks alone breaks
-## bentArrivals.
+## breaks crossingLines, accepting any bend or judging it on the kept picks alone breaks
+## bentArrivals, and scaling by the farthest shot breaks absurdCoordinate. Each block from
+## bendLimit to zeroMove fails without the check that its messages describe.
 
 import std/[assertions, math, random]
 import processSEG
@@ -32,6 +33,13 @@ func addShot(g: var Gather; shotX, shotY, x, y, errorMs: float64) =
   g.times.add 35.0 + hypot(shotX - x, shotY - y) / 2.0 + errorMs
   g.use.add true
 
+proc spread(seed, n: int; half, x, y, noiseMs: float64): Gather =
+  ## Shots anywhere in a square of `2 * half` metres centred on the recorded position.
+  var rng = initRand(seed)
+  for i in 0..<n:
+    let (shotX, shotY) = (rng.rand(2 * half) - half, rng.rand(2 * half) - half)
+    result.addShot(shotX, shotY, x, y, rng.gauss(0.0, noiseMs))
+
 proc crossing(seed: int; half, cx, cy, x, y, noiseMs: float64): Gather =
   ## 200 shots on two lines that cross at right angles at cx, cy, turned by the seed.
   var rng = initRand(seed)
@@ -48,6 +56,13 @@ proc straight(seed: int): Gather =
     let shotX = rng.rand(160.0) - 80.0
     let shotY = if i mod 5 == 0: 20.0 + rng.rand(14.0) - 7.0 else: 20.0
     result.addShot(shotX, shotY, 0.0, 0.0, rng.gauss(0, 1))
+
+proc grid(seed, n: int): Gather =
+  ## Shots on the nodes of a 5 by 5 grid, several on one node, without noise.
+  var rng = initRand(seed)
+  for i in 0..<n:
+    let (column, row) = (rng.rand(4) - 2, rng.rand(4) - 2)
+    result.addShot(100.0 * float64(column), 100.0 * float64(row), 60.0, 0.0, 0.0)
 
 proc mirrored(seed: int): Gather =
   ## 40 shots along a nearly straight line past the recorded position, four of them bad.
@@ -68,6 +83,11 @@ func ellipseRadii(f: StationFit; x, y: float64): float64 =
   hypot(along / f.semiMajorM, across / f.semiMinorM)
 
 func inEllipse(f: StationFit; x, y: float64): bool = f.ellipseRadii(x, y) <= 1.0
+
+func scatter(times: openArray[float64]): float64 =
+  let mean = times.sum / float64(times.len)
+  for t in times: result += (t - mean)^2
+  result = sqrt(result / float64(times.len))
 
 func hasPosition(f: StationFit): bool =
   f.why in {sfSuggested, sfInPlace}
@@ -254,6 +274,15 @@ proc main*() =
       open.maxBendSigmas = Inf
       doAssert f.why == g.fit(params = open).why, "five picks cannot show a bend"
 
+  block absurdCoordinate:
+    for far in [8000.0, 1e6, 2147483647.0, 1e300]:
+      for seed in 1..20:
+        var g = gather(seed, noiseMs = 1.0)
+        g.x[0] = far
+        let f = g.fit()
+        doAssert f.why == sfSuggested and f.leftOut == 1 and f.ellipseRadii(30, -20) < 2.0,
+          "one absurd coordinate should cost one pick"
+
   block mirroredMinimum:
     # A nearly straight spread gives a second minimum on the other side of the shot line.
     let open = StationFitParams(minMoveM: 0.0, guideHalfWindowMs: 35.0, minPicks: 5,
@@ -266,6 +295,68 @@ proc main*() =
     let worse = mirrored(1255).fit(params = open)
     doAssert worse.why == sfNoBetter and worse.x.isNaN and worse.used < 40,
       "a fit should be refused when the recorded position explains its picks better"
+
+  block shotsAtTheRecordedPosition:
+    var g = gather(234, x = 0.0, y = 0.0, noiseMs = 1.0)
+    (g.x[0], g.y[0], g.times[0]) = (0.0, 0.0, 35.0)
+    let one = g.fit()
+    doAssert one.why == sfInPlace and one.used == 200,
+      "a shot exactly at the recorded position should be used"
+    for seed in 1..40:
+      g = spread(seed, 40, 250.0, 0.0, 0.0, 20.0)
+      (g.x[0], g.y[0], g.times[0]) = (0.0, 0.0, 35.0)
+      doAssert g.fit().hasPosition, "a shot at the recorded position should not end the search"
+    g = gather(234, noiseMs = 1.0)
+    for i in 0..<120:
+      (g.x[i], g.y[i], g.times[i]) = (0.0, 0.0, 35.0 + hypot(30.0, 20.0) / 2.0)
+    let most = g.fit()
+    doAssert most.why == sfSuggested and most.inEllipse(30, -20),
+      "the other shots should set the scale when most are at the recorded position"
+
+  block equalOffsets:
+    # Whole-number points on one circle: no range differs at the recorded position.
+    var g = Gather()
+    for i in 0..<24:
+      let (a, b) = [(320.0, 0.0), (192.0, 256.0), (256.0, 192.0)][i mod 3]
+      let (x, y) = [(a, b), (-b, a), (-a, -b), (b, -a)][i mod 4]
+      g.addShot(x, y, 40.0, 0.0, 0.0)
+    let f = g.fit()
+    doAssert f.why == sfSuggested and abs(f.x - 40.0) < 0.1 and abs(f.y) < 0.1,
+      "equal offsets at the recorded position still locate the receiver"
+    doAssert abs(f.sigmaBeforeMs - g.times.scatter) < 1e-6,
+      "equal offsets leave the times' own scatter at the recorded position"
+
+  block fallingWithOffset:
+    let g = spread(88, 25, 250.0, 150.0, 0.0, 4.0)
+    let f = g.fit()
+    doAssert f.why == sfSuggested and f.used == 25
+    doAssert abs(f.sigmaBeforeMs - g.times.scatter) < 1e-6,
+      "times that fall with offset leave no velocity at the recorded position"
+    let farOff = spread(2085, 25, 250.0, 200.0, 0.0, 4.0).fit()
+    doAssert farOff.why == sfSuggested and farOff.inEllipse(200, 0),
+      "the search should not need a velocity at the recorded position"
+
+  block repeatedShots:
+    for seed in 1..60:
+      let f = grid(seed, 30).fit()
+      doAssert f.why == sfSuggested and hypot(f.x - 60.0, f.y) < 1e-3,
+        "pairs of shots at one range have no slope to give"
+
+  block smallSpreads:
+    for seed in 1..60:
+      let g = spread(seed, 100, 250.0, 60.0, 0.0, 4.0)
+      let f = g.fit()
+      doAssert f.why == sfSuggested and f.ellipseRadii(60, 0) < 2.0,
+        "steps that overshoot should be shortened until they improve"
+
+  block timesWithoutTrend:
+    let open = StationFitParams(minPicks: 5, minSpanDeg: 0.0, minAzimuthEigen: 0.0)
+    for seed in 1..100:
+      var rng = initRand(seed)
+      var g = spread(seed, 40, 250.0, 0.0, 0.0, 0.0)
+      for t in g.times.mitems: t = rng.gauss(100.0, 20.0)
+      let f = g.fit(params = open)
+      doAssert f.reachM.isNaN or f.reachM > 0, "a velocity below zero is no fit"
 
   block unrepresentable:
     let reach = moved.fit(params = StationFitParams(guideHalfWindowMs: 1e308))
@@ -286,6 +377,12 @@ proc main*() =
     let f = g.fit()
     doAssert f.why == sfInPlace and f.moveBy == 0 and f.bearing.isNaN,
       "an exact zero move has no bearing"
+    let minimum = StationFitParams(minPicks: 100)
+    doAssert g.fit(params = minimum).why == sfInPlace
+    (g.x[0], g.y[0], g.times[0]) = (0.0, 0.0, 32.0)
+    let onShot = g.fit(params = minimum)
+    doAssert onShot.why == sfTooFew and onShot.used == 100,
+      "a shot at the fitted position has no direction"
 
   block badArguments:
     doAssertRaises ValueError:
