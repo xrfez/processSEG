@@ -530,14 +530,20 @@ use the same distance unit throughout the record.
 ## qc/stationfit
 
 `fitStation(farX, farY, pickMs, use, x, y, params = StationFitParams()): StationFit`
-estimates one receiver's position from its gather. Pass equal-length arrays in gather order
-and projected eastings and northings in metres. The model assumes fixed shots and a single
-apparent velocity. A common shift in the shot positions or timing errors that vary with
-azimuth can look like a receiver displacement. Reweighted least squares fit position,
-velocity and a zero-distance time term jointly. Shots on crossing lines admit mirrored
-receiver positions, so the fit runs from the four best points of a robust grid search and
-the result is the one that keeps the most picks, then the one with the least scatter. A
-length mismatch or invalid option raises `ValueError`.
+estimates one receiver's position from one arrival branch of its gather. Pass equal-length
+arrays in gather order and projected eastings and northings in metres. The model assumes
+fixed shots and a single apparent velocity. A common shift in the shot positions or timing
+errors that vary with azimuth can look like a receiver displacement. Reweighted least
+squares fit position, velocity and a zero-distance time term jointly. Shots on crossing
+lines admit mirrored receiver positions, so the fit runs from the four best points of a
+robust grid search and the result is the one that keeps the most picks, then the one with
+the least scatter. A length mismatch or invalid option raises `ValueError`.
+
+Set `use` for picks from one branch. To select the last branch, keep picks whose recorded
+offsets exceed an upper estimate of the last crossover plus a bound on the receiver's
+position error, all in metres. The remaining shots need enough azimuth coverage. If the
+suggested move exceeds that bound, recompute the offsets and mask from the suggested
+position and run `fitStation` again from there.
 
 | `StationFitParams` field | Default and range |
 |---|---|
@@ -547,7 +553,7 @@ length mismatch or invalid option raises `ValueError`.
 | `minMoveM` | 5 m, finite and nonnegative. |
 | `guideHalfWindowMs` | `GuideMaxMs` (100 ms), finite and positive. Set this to the half-window used to pick the gather. |
 | `outlierFloorMs`, `outlierSigmas` | `LimitFloorMs` (12 ms), finite and nonnegative, and `LimitSigmas` (3), finite and positive. Trim picks whose deviation from the median residual exceeds the larger of the floor and this many MAD-scaled standard deviations. |
-| `maxBendSigmas` | 4.5, positive (`Inf` accepts any bend). The largest bend of the times with distance, in standard errors. |
+| `maxBendSigmas` | 4.5, positive. The limit for a detected bend of the times with distance, in standard errors. `Inf` disables bend refusal. |
 
 `StationFitWhy` records the outcome in `StationFit.why`.
 
@@ -558,9 +564,11 @@ length mismatch or invalid option raises `ValueError`.
 | `sfTooFew` | The gather has too few usable picks or too few retained picks with azimuths. |
 | `sfOneSided` | Retained shots span less than `minSpanDeg`. |
 | `sfAlongLine` | The retained shots are collinear or their directions fail `minAzimuthEigen`. |
-| `sfNoBetter` | The data cannot resolve a fit with positive velocity that improves on the recorded position, or the times bend with distance by more than `maxBendSigmas`. Also the verdict for a recorded position that is not finite, with `used` 0. |
+| `sfNoBetter` | The data cannot resolve a fit with positive velocity that improves on the recorded position, a detected bend exceeds `maxBendSigmas`, or the recorded position is nonfinite (with `used` 0). |
 | `sfBeyondReach` | The displacement exceeds the guided half-window in seconds times the fitted velocity. |
 
+The bend check is a backstop and can miss mixed branches. `StationFit.bent` is true only
+when the fit returns `sfNoBetter` because a detected bend exceeds `maxBendSigmas`.
 The bend is a fifth term that flattens with distance, fitted to the residuals of all usable
 picks beside the other four. Residuals beyond the trim limit count as the limit, so gross
 outliers weigh little, while a second arrival line that was trimmed still shows. Bends are
@@ -579,9 +587,13 @@ the displacement in metres and `bearing` is its direction clockwise from north i
 (NaN for zero displacement). `semiMajorM` and `semiMinorM` give the joint 95% ellipse
 centred on the fitted position, with `ellipseBearing` the major-axis direction clockwise
 from north in the range [0°, 180°). The ellipse treats the intercept and velocity as free
-and assumes independent, approximately normal residual errors. `sigmaBeforeMs` and
-`sigmaAfterMs` give RMS residuals in ms on the same retained picks with velocity and
-intercept free at both positions. `velocity` is in m/s and `constantMs` is in ms.
+and reflects pick scatter under independent, approximately normal errors. Shot delays
+that slope across the spread can mimic a displacement outside the ellipse. In synthetic
+gathers with the receiver in place, delays sloping by 20 ms/km produced apparent moves
+of about 24 to 44 m. After the false move the directional lean fell below the reporting
+threshold. `sigmaBeforeMs` and `sigmaAfterMs` give RMS residuals in ms on the same retained
+picks with velocity and intercept free at both positions. `velocity` is in m/s and
+`constantMs` is in ms.
 
 ## qc/fold: fold maps of a survey
 

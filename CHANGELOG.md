@@ -12,6 +12,12 @@
   first breaks, fitting the apparent velocity and intercept jointly and reporting when the
   evidence cannot resolve a move. Shots on crossing lines are searched for the best of the
   mirrored positions, and times that bend with distance (`maxBendSigmas`) give no position.
+- `fitStation` estimates a receiver position from one arrival branch of gather first breaks.
+  Select the last branch using recorded offsets beyond an upper estimate of the crossover plus a
+  position-error bound, and refit from the suggestion if the move exceeds the bound.
+  The 95% ellipse reflects pick scatter. Sloping shot delays can mimic a move and the
+  directional lean can disappear after it. A bend detected above `maxBendSigmas` returns
+  `sfNoBetter` with `bent` set. Use `Inf` to disable this backstop.
 
 ## 0.18.0
 

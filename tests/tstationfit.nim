@@ -5,6 +5,11 @@
 ## breaks crossingLines, accepting any bend or judging it on the kept picks alone breaks
 ## bentArrivals, and scaling by the farthest shot breaks absurdCoordinate. Each block from
 ## bendLimit to zeroMove fails without the check that its messages describe.
+## The grid admission guard's removal fails mirroredMinimum. Removing the finite-reach
+## check fails unrepresentable with "overflowed reach is unknown".
+## At 3000 trials, dropping the margin fails beyondTheCrossover (nine far misses) and
+## threeBranches (2942 positions). Skipping the second fit fails secondPass (nine far misses).
+## Removing the shot delay slope fails slopingDelays. Omitting the bent assignment fails bendLimit.
 
 import std/[assertions, math, random]
 import processSEG
@@ -91,6 +96,47 @@ func scatter(times: openArray[float64]): float64 =
 
 func hasPosition(f: StationFit): bool =
   f.why in {sfSuggested, sfInPlace}
+
+proc twoBranch(trial: int): tuple[g: Gather; x, y: float64] =
+  let az = float64(trial)
+  let (x, y) = (60.0 * cos(az), 60.0 * sin(az))
+  var g = crossing(870923 + trial, 800.0, 335.0 * sin(2 * az), 335.0 * cos(2 * az),
+    x, y, 4.0)
+  for i, t in g.times.mpairs:
+    let d = hypot(g.x[i] - x, g.y[i] - y)
+    t += min(d / 0.8, 300.0 + d / 2.5) - d / 2.0
+  result = (g, x, y)
+
+proc threeBranch(trial: int): tuple[g: Gather; x, y: float64] =
+  const secondMs = 100.0 * (1 / 0.6 - 1 / 1.8)
+  const thirdMs = secondMs + 270.0 * (1 / 1.8 - 1 / 3.0)
+  var rng = initRand(870923 + trial)
+  let az = PI / 2 + 0.2 * sin(float64(trial))
+  let (x, y) = (60.0 * cos(az), 60.0 * sin(az))
+  let (shiftX, shiftY) = (75.0 + rng.rand(50.0), 55.0 + rng.rand(30.0))
+  var g = Gather()
+  for line in -3..3:
+    for shot in -15..15:
+      let (shotX, shotY) = (float64(shot) * 50.0 + shiftX, float64(line) * 200.0 + shiftY)
+      let d = hypot(shotX - x, shotY - y)
+      let time = min(d / 0.6, min(secondMs + d / 1.8, thirdMs + d / 3.0))
+      g.addShot(shotX, shotY, x, y, time - d / 2.0 + rng.gauss(0.0, 4.0))
+  result = (g, x, y)
+
+proc maskBeyond(g: var Gather; x, y, cutoff: float64) =
+  for i in 0..<g.use.len:
+    g.use[i] = hypot(g.x[i] - x, g.y[i] - y) > cutoff
+
+func residualRule(g: Gather; x, y, velocity, constantMs: float64): BreakRule =
+  var geometry = RuleGeometry(azimuth: newSeq[float64](g.x.len))
+  var model = newSeq[float64](g.x.len)
+  var confidence = newSeq[float64](g.x.len)
+  for i in 0..<g.x.len:
+    let (dx, dy) = (x - g.x[i], y - g.y[i])
+    geometry.azimuth[i] = arctan2(dy, dx)
+    model[i] = constantMs + 1000.0 * hypot(dx, dy) / velocity
+    confidence[i] = 1.0
+  result = applyRule(g.times, confidence, model, geometry)
 
 proc main*() =
   let moved = gather(234)
@@ -204,7 +250,10 @@ proc main*() =
   block noBetter:
     var g = gather(7)
     for t in g.times.mitems: t = 1000 - t
-    doAssert g.fit().why == sfNoBetter, "arrivals that decrease with range need negative slowness"
+    let decreasing = g.fit()
+    doAssert decreasing.why == sfNoBetter,
+      "arrivals that decrease with range need negative slowness"
+    doAssert not decreasing.bent, "a refusal for negative slowness should leave bent false"
     for t in g.times.mitems: t = 0
     doAssert g.fit().why == sfNoBetter, "constant arrivals cannot give a positive slowness"
 
@@ -255,8 +304,11 @@ proc main*() =
     var g = moved
     for i, t in g.times.mpairs:
       t += 30.0 * sin(hypot(g.x[i] - 30.0, g.y[i] + 20.0) / 2000.0 * PI)
-    doAssert g.fit().why == sfNoBetter, "a bend of 30 ms should be refused"
-    doAssert g.fit(params = StationFitParams(maxBendSigmas: Inf)).why == sfSuggested,
+    let limited = g.fit()
+    doAssert limited.why == sfNoBetter, "a bend of 30 ms should be refused"
+    doAssert limited.bent, "a bend refusal should set bent"
+    let unlimited = g.fit(params = StationFitParams(maxBendSigmas: Inf))
+    doAssert unlimited.why == sfSuggested and not unlimited.bent,
       "an infinite limit should accept any bend"
     g = gather(234, noiseMs = 0.0)
     for i, t in g.times.mpairs:
@@ -414,5 +466,92 @@ proc main*() =
       covered += int(f.inEllipse(30, -20))
     echo "Station ellipse coverage: ", covered, "/200"
     doAssert covered in 180..198, "the 95% ellipse should cover 90 to 99 percent of trials"
+
+  block beyondTheCrossover:
+    const trials = 300
+    var fits, oneSided, outside, far = 0
+    for trial in 1..trials:
+      var (g, x, y) = twoBranch(trial)
+      # The crossover is about 353 m. Allow for an upper estimate of 388 m and 60 m error.
+      g.maskBeyond(0, 0, 448)
+      let f = g.fit()
+      if f.hasPosition:
+        inc fits
+        let radii = f.ellipseRadii(x, y)
+        outside += int(radii > 1.0)
+        far += int(radii > 2.0)
+      oneSided += int(f.why == sfOneSided)
+    echo "Beyond the crossover: ", fits, "/", trials, " positions, ", oneSided, " one-sided, ",
+      outside, " outside, ", far, " beyond two radii"
+    doAssert far == 0, "the crossover margin should prevent far misses on crossing lines"
+    doAssert fits > 0 and fits + oneSided == trials,
+      "the far branch should fit whenever shots surround it"
+    doAssert outside * 100 <= fits * 8, "at most 8% should miss the ellipse on the far branch"
+
+  block threeBranches:
+    const trials = 300
+    var fits, outside, far = 0
+    for trial in 1..trials:
+      var (g, x, y) = threeBranch(trial)
+      # The last crossover is at 270 m. Add the 60 m bound to isolate the last branch.
+      g.maskBeyond(0, 0, 330)
+      let f = g.fit()
+      if f.hasPosition:
+        inc fits
+        let radii = f.ellipseRadii(x, y)
+        outside += int(radii > 1.0)
+        far += int(radii > 2.0)
+    echo "Three branches: ", fits, "/", trials, " positions, ", outside, " outside, ",
+      far, " beyond two radii"
+    doAssert fits * 100 >= trials * 99, "the last of three branches should fit in at least 99%"
+    doAssert outside * 100 <= fits * 8, "at most 8% should miss the ellipse on the last branch"
+    doAssert far == 0, "the last branch should give no far miss"
+
+  block secondPass:
+    const trials = 300
+    var firstFits, fits, outside, far = 0
+    for trial in 1..trials:
+      var (g, x, y) = twoBranch(trial)
+      # Start with no allowance for position error. Rebuild the mask at the fitted position.
+      g.maskBeyond(0, 0, 353)
+      let first = g.fit()
+      if first.hasPosition:
+        inc firstFits
+        g.maskBeyond(first.x, first.y, 353)
+        let second = g.fit(first.x, first.y)
+        if second.hasPosition:
+          inc fits
+          let radii = second.ellipseRadii(x, y)
+          outside += int(radii > 1.0)
+          far += int(radii > 2.0)
+    echo "Second pass: ", firstFits, " first positions, ", fits, " second positions of ", trials,
+      ", ", outside, " outside, ", far, " beyond two radii"
+    doAssert far == 0, "remasking from the first fit should prevent far misses"
+    doAssert firstFits >= trials div 2 and fits * 100 >= firstFits * 99,
+      "the second pass should retain positions for nearly all first fits"
+
+  block slopingDelays:
+    var smallest = Inf
+    var largest, largestLean = 0.0
+    for patch in [false, true]:
+      let velocity = if patch: 2000.0 else: 1800.0
+      for seed in 1..50:
+        var g = if patch: spread(seed, 200, 850.0, 0.0, 0.0, 4.0)
+          else: gather(seed, x = 0.0, y = 0.0, velocity = velocity)
+        for i, t in g.times.mpairs:
+          t += 0.02 * g.x[i] # 20 ms per km across easting
+        let f = g.fit()
+        doAssert f.why == sfSuggested and round(f.moveBy) in 24.0..44.0,
+          "a 20 ms/km delay slope should mimic a move of about 24 to 44 m"
+        doAssert f.ellipseRadii(0, 0) > 2.0, "the pick-scatter ellipse misses the true position"
+        let before = g.residualRule(0, 0, velocity, 35)
+        let after = g.residualRule(f.x, f.y, f.velocity, f.constantMs)
+        doAssert lkSide in before.statement and lkSide notin after.statement and
+          after.leanMs < StatementFloorMs, "the false move should remove the reported lean"
+        smallest = min(smallest, f.moveBy)
+        largest = max(largest, f.moveBy)
+        largestLean = max(largestLean, after.leanMs)
+    echo "Sloping delays: 100 false moves, ", smallest, " to ", largest,
+      " m, maximum remaining lean ", largestLean, " ms"
 
 when isMainModule: main()

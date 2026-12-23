@@ -1,5 +1,6 @@
 ## Estimates a receiver position from its gather's first breaks. Assumes fixed shot positions
-## and arrival times of the form constant plus distance divided by one apparent velocity.
+## and one arrival branch with times of the form constant plus distance divided by one
+## apparent velocity.
 
 import std/[algorithm, math]
 from ./breakfit import medianIfCloser, MadToSigma
@@ -14,9 +15,9 @@ type
     sfTooFew      ## Too few usable picks with directions from the receiver.
     sfOneSided    ## The shot azimuths span too little of the circle.
     sfAlongLine   ## The shots are collinear or their directions poorly constrain one axis.
-    sfNoBetter    ## No resolved fit with positive velocity improves on the recorded position, the
-                  ## picks bend away from one distance-time line, or the recorded position is not
-                  ## finite (nothing used).
+    sfNoBetter    ## No resolved fit with positive velocity improves on the recorded position,
+                  ## a detected bend exceeds the limit, or the recorded position is nonfinite
+                  ## (nothing used).
     sfBeyondReach ## The fit requires a move beyond the guided picks' reach.
 
   StationFitParams* = object
@@ -28,10 +29,10 @@ type
     guideHalfWindowMs*: float64 = GuideMaxMs ## Half-window used to pick the gather, in ms.
     outlierFloorMs*: float64 = LimitFloorMs  ## Minimum absolute residual trim limit in ms.
     outlierSigmas*: float64 = LimitSigmas    ## Residual MAD sigmas used for the trim limit.
-    maxBendSigmas*: float64 = 4.5            ## Largest bend with distance, in standard errors.
+    maxBendSigmas*: float64 = 4.5            ## Bend limit in standard errors. Inf disables it.
 
   StationFit* = object
-    ## Fit and evidence. On refusal, only the reason, counts, available span and reach hold.
+    ## Fit and evidence. On refusal, the verdict, bend flag, counts, available span and reach hold.
     why*: StationFitWhy = sfTooFew               ## Fit verdict.
     x*, y*: float64 = NaN                        ## Estimated easting and northing in metres.
     moveBy*: float64 = NaN                       ## Metres from the recorded position.
@@ -44,6 +45,7 @@ type
     constantMs*: float64 = NaN                   ## Fitted zero-distance intercept in ms.
     spanDeg*: float64 = NaN                      ## Azimuth span of retained picks in degrees.
     reachM*: float64 = NaN                       ## Guided half-window times velocity, in metres.
+    bent*: bool                                  ## True only on refusal for a detected bend.
 
   Pick = object
     x, y, time: float64
@@ -359,10 +361,22 @@ func fixedErrors(picks: openArray[Pick]; kept: openArray[bool]; count: int): flo
 
 func fitStation*(farX, farY, pickMs: openArray[float64]; use: openArray[bool];
     x, y: float64; params = StationFitParams()): StationFit =
-  ## Fits receiver x/y (metres), zero-distance time (ms) and apparent velocity (m/s) together.
-  ## The positions use a projected grid with eastings in x and northings in y. The 95% ellipse
-  ## assumes independent, approximately normal errors about a single distance-time line.
-  ## Times that bend with distance by more than `maxBendSigmas` give no position (`sfNoBetter`).
+  ## Fits receiver x/y (metres), zero-distance time (ms) and apparent velocity (m/s) on one
+  ## arrival branch. The positions use a projected grid with eastings in x and northings in y.
+  ##
+  ## To select the last branch, set `use` for picks whose recorded offsets exceed an upper
+  ## estimate of the last crossover plus a bound on the receiver's position error, in metres.
+  ## The remaining shots need enough azimuth coverage. If the suggested move exceeds the
+  ## bound, recompute the offsets and mask from the suggested position and refit from there.
+  ##
+  ## The 95% ellipse reflects pick scatter, assuming independent, approximately normal errors
+  ## about the selected branch. Shot delays that slope across the spread can mimic a move
+  ## outside the ellipse. At 20 ms/km, synthetic gathers with a receiver in place gave apparent
+  ## moves of about 24 to 44 m. After the false move the lean fell below the reporting threshold.
+  ##
+  ## The bend check is a backstop and can miss mixed branches. A bend detected above
+  ## `maxBendSigmas` gives `sfNoBetter` with `bent` true. Inf disables bend refusal.
+  ##
   ## Pass equal-length arrays. Masked rows and nonfinite times or shot coordinates are left
   ## out. Invalid options and mismatched lengths raise ValueError.
   ## On refusal, `used` and `leftOut` describe the last selection and `spanDeg` describes
@@ -469,3 +483,5 @@ func fitStation*(farX, farY, pickMs: openArray[float64]; use: openArray[bool];
                 result.velocity = 1000 * metresPerMs
                 result.constantMs = model.constant
                 result.reachM = reach
+        else:
+          result.bent = true
