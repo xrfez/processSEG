@@ -8,11 +8,9 @@
   statics, the pre-stack flow and NMO with its stretch mute. `finishBruteStack`
   normalizes the combined stack and moves it into a `StackResult`.
 - Float32 `demean` subtracts the rounded mean and its rounding remainder in two float32 steps.
-- `fitStation` estimates a receiver position and its 95% uncertainty ellipse from gather
-  first breaks, fitting the apparent velocity and intercept jointly and reporting when the
-  evidence cannot resolve a move. Shots on crossing lines are searched for the best of the
-  mirrored positions, and times that bend with distance (`maxBendSigmas`) give no position.
 - `fitStation` estimates a receiver position from one arrival branch of gather first breaks.
+  It fits the apparent velocity and intercept jointly and reports when the picks cannot
+  resolve a move. The search considers mirrored positions on crossing lines.
   Select the last branch using recorded offsets beyond an upper estimate of the crossover plus a
   position-error bound, and refit from the suggestion if the move exceeds the bound.
   The 95% ellipse reflects pick scatter. Sloping shot delays can mimic a move and the

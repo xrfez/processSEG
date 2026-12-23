@@ -29,13 +29,11 @@ with no hidden allocation and no hidden threads.
 - **QC:** geometry checks (header offset against coordinates), first-break pickers
   (STA/LTA, modified energy ratio, modified Coppens) with a confidence per pick, a
   robust start and trimmed model of those picks, per-trace first-break verdicts against
-  model times, and a robust per-shot refraction fit that flags swapped receivers;
+  model times, and a robust per-shot refraction fit that flags swapped receivers.
+  `fitStation` estimates receiver positions from one arrival branch of gather first breaks
+  and gives a 95% ellipse for pick scatter. QC also includes
   windowed SNR per trace or sensor unit, and coherence SNR versus time.
   `expectedRange` uses only finite, non-negative offsets from eligible traces.
-  model times, a robust per-shot refraction fit that flags swapped receivers, and
-  receiver position estimates from one arrival branch of gather first breaks, with an
-  ellipse for pick scatter.
-  Includes windowed SNR per trace or sensor unit and coherence SNR versus time.
 - **Vibroseis:** sweep generation (linear, dB/octave, dB/Hz, exponential, table; nine taper
   shapes), generated or recorded pilots (resampling, instrument filters, SEG-Y sweep
   headers), correlation and sweep deconvolution, vertical and diversity stacking of
