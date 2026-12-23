@@ -8,6 +8,8 @@
 ## Broke multi-file stacking by resetting between calls, ignoring polarity
 ## or shifts, dropping batch metadata on merge, and removing each axis,
 ## bin and correction check in turn.
+## Recorded-axis tests fail with corrections after NMO, or after the flow
+## or statics. Conflicting repeats fail the test with the duplicate check removed.
 
 import std/[assertions, math, options, os, random, strutils]
 import processSEG
@@ -135,6 +137,82 @@ proc main*() =
     doAssert not w.close().isFatal
     result = openSeismic(path, keys = true)
 
+  block recorded_axis_corrections:
+    const
+      farOffset = 1200.0
+      t0 = 400.0
+      speed = 2000.0
+      lateBy = 11
+    let farTime = hyperbolicMs(t0, speed, farOffset)
+
+    proc gather(name: string, delay = 0, reversed = false): SeismicFile =
+      let path = dir / (name & ".sgy")
+      var w = openSeismicWriter(path, SegyOutputOptions())
+      for offset in [0.0, 0.0, farOffset]:
+        let eventTime = hyperbolicMs(t0, speed, offset)
+        let center = int(eventTime / dt)
+        var x = newSeq[float32](ns)
+        let shift = if offset == farOffset: delay else: 0
+        let sign = if offset == farOffset and reversed: -1.0 else: 1.0
+        for j in center - 30 .. center + 30:
+          x[j + shift] = float32(sign * ricker(float64(j) * dt - eventTime, 25))
+        var k = stationKeys(100, 100 + offset, 100, 100, dt)
+        k.ensemble = 1
+        w.writeTrace(k, x)
+      doAssert not w.close().isFatal
+      result = openSeismic(path, keys = true)
+
+    var onTime = gather("on-time")
+    var late = gather("late", delay = lateBy)
+    var reversed = gather("reversed", reversed = true)
+    let bins = cdpBinning(1, 1)
+    let velocity = constantVelocity(speed)
+    let mute = muteTopOp(tableMute([0.0, farOffset], [0.0, farTime + 3 * dt]))
+    let nmo = initNmoParams(maxStretch = 1.0)
+    var mismatches: seq[string]
+    for (label, f, flow, edit) in [
+        ("far-offset NMO", addr late, initPipeline(), TraceCorrection(shiftSamples: lateBy)),
+        ("flow mute", addr late, initPipeline([mute]), TraceCorrection(shiftSamples: lateBy)),
+        ("polarity before clip", addr reversed, initPipeline([clipOp(-0.1, 0.6)]),
+          TraceCorrection(polarity: -1))]:
+      var opts = initBruteStackOptions(flow = flow, nmo = nmo)
+      opts.samples = ns + 19
+      opts.chunkTraces = 1
+      for listed in [false, true]:
+        let want = if listed: bruteStack(onTime, float32, [2, 1], bins, velocity, opts)
+          else: bruteStack(onTime, float32, 1..2, bins, velocity, opts)
+        doAssert want.stacked == 2
+        for workers in [1, 8]:
+          opts.workers = workers
+          var acc: StackAccumulator[float32]
+          if listed:
+            acc.bruteStackInto(f[], [2, 1], bins, velocity, opts, [edit, TraceCorrection()])
+          else:
+            acc.bruteStackInto(f[], 1..2, bins, velocity, opts, [TraceCorrection(), edit])
+          let got = acc.finishBruteStack(bins)
+          var same = got.fold == want.fold and got.stacked == want.stacked
+          for j in 0..<opts.samples:
+            same = same and cast[uint32](got.data[0, j]) == cast[uint32](want.data[0, j])
+          if not same:
+            mismatches.add label & " listed=" & $listed & " workers=" & $workers
+    doAssert mismatches.len == 0, mismatches.join(", ")
+    onTime.close()
+    late.close()
+    reversed.close()
+
+  block correction_clips_before_statics:
+    var f = impulses("clip-shift", [2'f32])
+    let bins = cdpBinning(1, 1)
+    var opts = initBruteStackOptions()
+    opts.samples = 36
+    opts.statics = some(datumStatics(-4, 2000)) # 2 samples earlier
+    var acc: StackAccumulator[float32]
+    # Sample 6 moves to 16, outside the recording, even on a wider stack axis.
+    acc.bruteStackInto(f, 0..0, bins, vel, opts, [TraceCorrection(shiftSamples: -10)])
+    let res = acc.finishBruteStack(bins)
+    doAssert res.stacked == 0 and res.skipped == 1, "shift clips at the recorded end before statics"
+    f.close()
+
   block several_files:
     # Rounding each file separately would lose the small term after cancellation.
     var a = impulses("a", [1'f32, 1e8, 0])
@@ -190,16 +268,17 @@ proc main*() =
       let res = acc.finishBruteStack(bins, fnNone)
       doAssert res.fold[0, 6] == 2
       doAssert res.data[0, 6] == float32(2 - 2 * sign), "twin polarity " & $sign
-    # Each occurrence gets its own correction, even across chunk boundaries.
+    # Equal corrections on repeated traces work across chunk boundaries.
     # As in timeShift, +3 moves the impulse from 6 to 3 and -2 from 6 to 8.
     let field = initVelocityField([1.0, 2.0], [vel, vel], dtMs = dt, tMaxMs = 40)
     var acc = initStackAccumulator[float64](1, 16, dt)
-    acc.bruteStackInto(f, [1, 1, 0], bins, field, opts,
-      [TraceCorrection(shiftSamples: 3), TraceCorrection(polarity: -1, shiftSamples: -2),
-      TraceCorrection(shiftSamples: 16)])
+    let earlier = TraceCorrection(shiftSamples: 3)
+    acc.bruteStackInto(f, [1, 1, 0, 0], bins, field, opts,
+      [earlier, earlier, TraceCorrection(shiftSamples: -2), TraceCorrection(shiftSamples: -2)])
     let res = acc.finishBruteStack(bins)
     doAssert res.data[0, 3] == -2 and res.data[0, 8] == 2, "shift by list position"
-    doAssert res.fold[0, 6] == 0 and res.stacked == 2 and res.skipped == 1
+    doAssert res.fold[0, 3] == 2 and res.fold[0, 8] == 2 and res.fold[0, 6] == 0
+    doAssert res.stacked == 4 and res.skipped == 0
     f.close()
 
   block refuses_before_adding:
@@ -221,6 +300,9 @@ proc main*() =
     doAssertRaises ValueError:
       acc.bruteStackInto(f, [0, 1], bins, vel, corrections = [TraceCorrection(),
         TraceCorrection(polarity: 0)])
+    doAssertRaises ValueError:
+      acc.bruteStackInto(f, [1, 0, 0], bins, vel,
+        corrections = [TraceCorrection(), TraceCorrection(), TraceCorrection(shiftSamples: 1)])
     doAssertRaises ValueError: discard acc.finishBruteStack(two)
     let res = acc.finishBruteStack(bins)
     let want = bruteStack(f, float32, [0], bins, vel)

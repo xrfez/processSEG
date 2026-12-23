@@ -3,17 +3,17 @@
 ## `stackOverrides` to write it through parseSEG's writer.
 ##
 ## A brute stack reads the traces through parseSEG's prefetcher and, on its
-## decode workers (decision D13: the prefetcher's `transform` hook, with
-## `uniform = true`), runs on each chunk while it is in cache:
+## decode workers (the prefetcher's `transform` hook, with `uniform = true`),
+## runs on each chunk while it is in cache.
 ##
-## 1. datum statics (optional, `DatumStatics`);
-## 2. the pre-stack flow, a `Pipeline` (mutes, filters, gain);
-## 3. NMO with a stretch mute, onto the stack's time axis.
+## 1. Optional polarity and whole-sample shifts on the decoded traces.
+## 2. Optional datum statics (`DatumStatics`).
+## 3. The pre-stack flow, a `Pipeline` (mutes, filters, gain).
+## 4. NMO with a stretch mute, onto the stack's time axis.
 ##
-## The calling thread takes chunks in selection order, applies any
-## per-trace polarity and whole-sample shifts and stacks each trace
-## into its bin. The fold covers the span between the trace's first
-## and last non-zero samples, as in `addLive`.
+## The calling thread takes chunks in selection order and stacks each trace
+## into its bin. The fold covers the span between the trace's first and last
+## non-zero samples, as in `addLive`.
 ##
 ## ```nim
 ## var f = openSeismic("line.sgy", keys = true)
@@ -88,7 +88,7 @@
 ## trace and the stack) and each worker's flow scratch (`bruteStackMemory`
 ## estimates the total).
 
-import std/[atomics, math, options]
+import std/[atomics, math, options, tables]
 import parseSEG
 import core/[basic, rows, timeshift, types, workspace]
 import pipeline
@@ -107,7 +107,7 @@ type
                       ## `perPanel` normalization works per prefetch chunk
                       ## (`chunkTraces`, cut where the interval changes), so its
                       ## factors depend on the chunking: prefer `perTrace` here.
-    statics*: Option[DatumStatics] ## Datum statics, applied first:
+    statics*: Option[DatumStatics] ## Datum statics, applied before the flow:
                                      ## `some(datumStatics(...))`; `none`: no statics.
     staticsInterp*: ShiftInterp ## Interpolation of the statics shifts.
     nmo*: NmoParams ## NMO interpolation and stretch mute.
@@ -122,9 +122,11 @@ type
                                ## 0: one column).
 
   TraceCorrection* = object
-    ## One entry per selected trace, applied after NMO on the stack's time axis.
+    ## One entry per selected trace. Applied on the recorded time axis before
+    ## datum statics, the pre-stack flow and NMO with its stretch mute.
     polarity*: int = 1 ## +1 keeps the sign, -1 reverses it.
-    shiftSamples*: int ## As `timeShift`, positive moves earlier and gaps fill with zeros.
+    shiftSamples*: int ## Positive moves earlier. Samples shifted off the trace
+                         ## are lost and gaps fill with zeros, as in `timeShift`.
 
   StackResult*[T: SampleType] = object
     ## A brute stack: `data[bin, j]` at time `startMs + j·dtMs`.
@@ -227,11 +229,16 @@ type
     nmo: NmoParams
     dtMs, startMs: float64
     intervalUs: float64
-    inSamples: int          # the flow's row width: the longest live input trace
-    samples: int            # the stack's
-    slots: int              # velocity columns each worker caches
+    inSamples: int                           # the flow's row width: the longest live input trace
+    samples: int                             # the stack's
+    slots: int                               # velocity columns each worker caches
     states: ptr UncheckedArray[WorkerState[T]]
-    anyFailed: Atomic[bool] # a worker failed: the consumer stops
+    anyFailed: Atomic[bool]                  # a worker failed: the consumer stops
+
+    # Borrowed until the prefetcher closes.
+    corrections: ptr UncheckedArray[TraceCorrection]
+    correctionPositions: ptr Table[int, int] # List only, immutable while workers run.
+    firstTrace: int                          # Range only, for indexing corrections.
 
 proc note[T](job: ptr Job[T], s: var WorkerState[T], msg: string) {.raises: [].} =
   job.anyFailed.store(true)
@@ -274,8 +281,8 @@ func stackable[T](job: ptr Job[T], k: TraceKeys, bin: int): bool {.inline.} =
 proc correctChunk[T](worker: int, samples: ptr UncheckedArray[T], rows, cols: int,
     traces: TraceRows, failed: openArray[int], user: pointer) {.nimcall,
     gcsafe, raises: [].} =
-  # The prefetcher's transform, on a decode worker: statics and the flow on
-  # the chunk, then every stackable row NMO-corrected onto the stack's axis,
+  # The prefetcher's transform, on a decode worker: trace corrections, statics
+  # and the flow, then every stackable row NMO-corrected onto the stack's axis,
   # in place (the first `job.samples` columns of its row). Every other row
   # is zeroed there, so the consumer finds no live span in it. Nothing here
   # touches the stack: the consumer adds the rows, in chunk order.
@@ -293,6 +300,15 @@ proc correctChunk[T](worker: int, samples: ptr UncheckedArray[T], rows, cols: in
       for r in 1 ..< rows:
         moveMem(addr samples[r * n], addr samples[r * cols], n * sizeof(T))
     let b = rowBlock(samples.toOpenArray(0, rows * n - 1), rows, n)
+    if job.corrections != nil:
+      for r in 0..<rows:
+        let trace = traces.traceOf(r)
+        let pos = if job.correctionPositions != nil: job.correctionPositions[][trace]
+          else: trace - job.firstTrace
+        let edit = job.corrections[pos]
+        let width = meta.liveSamples(r, n)
+        if edit.polarity == -1: reversePolarity(b.row(r, width))
+        timeShift(b.row(r, width), edit.shiftSamples)
     if job.useStatics:
       applyStatics(b, meta, job.statics, job.staticsInterp) # NaN: untouched
     {.cast(gcsafe).}:
@@ -315,8 +331,7 @@ proc correctChunk[T](worker: int, samples: ptr UncheckedArray[T], rows, cols: in
     job.note(s, e.msg)
 
 proc stackChunk[T](acc: var StackAccumulator[T], c: PrefetchChunk[T],
-    binning: Binning, dtMs: float64, corrections: openArray[TraceCorrection],
-    first: int) =
+    binning: Binning, dtMs: float64) =
   # On the calling thread: adds the corrected rows of a chunk to their bins,
   # in row order. Which rows are live and where they go is decided from the
   # keys again (the transform has no channel to say so but the samples).
@@ -330,11 +345,6 @@ proc stackChunk[T](acc: var StackAccumulator[T], c: PrefetchChunk[T],
       # No key reaches `add` with a bin outside the stack: its Defect would
       # end the process.
       if bin >= 0 and bin < acc.bins:
-        # The consumer knows the list position even for repeated trace indices.
-        if corrections.len > 0:
-          let edit = corrections[first + r]
-          if edit.polarity == -1: reversePolarity(b.row(r, acc.samples))
-          timeShift(b.row(r, acc.samples), edit.shiftSamples)
         let span = liveSpan(b.row(r, acc.samples))
         added = span.len > 0 and acc.add(bin, b.row(r, acc.samples), span.a,
           span.b + 1)
@@ -426,6 +436,18 @@ proc runStack[T](acc: var StackAccumulator[T], f: SeismicFile, sel: TraceSel,
   for edit in corrections:
     if edit.polarity != 1 and edit.polarity != -1:
       raise newException(ValueError, "trace polarity must be +1 or -1")
+  var positions = default(Table[int, int])
+  if corrections.len > 0:
+    job.corrections = cast[ptr UncheckedArray[TraceCorrection]](addr corrections[0])
+    if sel.listed:
+      # The transform sees trace indices. Keep the first position for each trace.
+      positions = initTable[int, int](sel.list.len)
+      for i, trace in sel.list:
+        let first = positions.mgetOrPut(trace, i)
+        if corrections[first] != corrections[i]:
+          raise newException(ValueError, "conflicting corrections for trace " & $trace)
+      job.correctionPositions = addr positions
+    job.firstTrace = sel.span.a
   if job.velKind == velField:
     checkCovers(job.field[], opts.startMs, dtMs, samples)
   let plan = opts.flow.compile(T, dtMs, max(inSamples, 1))
@@ -484,7 +506,7 @@ proc runStack[T](acc: var StackAccumulator[T], f: SeismicFile, sel: TraceSel,
     var c: PrefetchChunk[T]
     while p.nextInto(c) and not job.anyFailed.load:
       acc.failed += c.failed
-      stackChunk(acc, c, binning, dtMs, corrections, int(done))
+      stackChunk(acc, c, binning, dtMs)
       done += int64(c.count)
       if progress != nil and done < total and not progress(done, total):
         raiseCancelled("bruteStack cancelled")
@@ -501,13 +523,14 @@ proc bruteStackInto*[T](acc: var StackAccumulator[T], f: SeismicFile,
     progress: Progress = nil) =
   ## Adds the selected traces in list order. A default accumulator takes its
   ## shape from the first call. Keep the same binning for all calls.
-  ## An empty `corrections` leaves traces alone. Otherwise each list position
-  ## has its own polarity and whole-sample shift, applied after NMO. Keep
-  ## the corrections unchanged until the call returns.
-  ## Raises `ValueError` as `bruteStack`, also before adding for bad corrections
-  ## or a different bin count, sample count, interval or start. Cancellation
-  ## leaves completed chunks in the accumulator. Choose the normalization
-  ## once at `finishBruteStack` (`opts.norm` is unused here).
+  ## An empty `corrections` leaves traces unchanged. Otherwise pass one
+  ## `TraceCorrection` per list position and keep the array unchanged until
+  ## the call returns. Repeats with equal corrections count once per occurrence.
+  ## Raises `ValueError` as `bruteStack`, also before adding for conflicting
+  ## corrections to a repeated trace, bad polarity or correction count, or a
+  ## different bin count, sample count, interval or start. Cancellation leaves
+  ## completed chunks in the accumulator. Choose the normalization once at
+  ## `finishBruteStack` (`opts.norm` is unused here).
   runStack(acc, f, TraceSel(listed: true, list: @traces), binning, velocity,
     opts, corrections, progress)
 

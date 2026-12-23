@@ -834,10 +834,10 @@ echo res.rule, " ", res.reasons, " ", res.excluded, " not judged"
 `bruteStack(f, T, [traces,] binning, velocity, opts, progress)` (`processSEG/batch`) reads
 the file through parseSEG's prefetcher (`uniform = true`); `traces` is a range or a list
 of trace indices (a map selection, one component, one channel set), the whole file when
-left out. On each chunk, in the
-prefetcher's `transform` hook on its decode worker, it runs datum statics (optional:
-`opts.statics = some(datumStatics(datumZ, vReplacement))`, an `Option`), the pre-stack
-flow (`opts.flow`, a `Pipeline`: mutes, filters, gain), NMO with a stretch mute
+left out. On each chunk, the prefetcher's `transform` hook runs optional `bruteStackInto`
+corrections on the decoded samples, then optional datum statics
+(`opts.statics = some(datumStatics(datumZ, vReplacement))`), the pre-stack flow
+(`opts.flow`, a `Pipeline` of mutes, filters and gain), and NMO with a stretch mute
 (`opts.nmo = initNmoParams(interp, maxStretch, taperMs)`) onto the stack's time axis. The
 calling thread takes the corrected chunks in file order and adds each live trace to its
 bin. Stacking is linear and needs no sort; the fold is counted per sample, between each
@@ -895,18 +895,21 @@ on the same thread, then `finishBruteStack(acc, binning, opts.norm)` once. This 
 `StackResult` with the combined fold, midpoints and counts. It normalizes the sums in place
 and moves the tensors out of `acc`. The stack is held once across files. Each call needs
 the ring, consumer chunk and worker storage estimated by `bruteStackMemory` less
-`stackMemory`, plus selection storage for a list. The caller owns the corrections.
+`stackMemory`, plus selection storage and, for a list with corrections, a trace index
+lookup. The caller owns the corrections.
 
 - Keep the same bins in the same order. A default accumulator takes the first file's axis.
   A different bin count, output length (`opts.samples`, or the longest selected live trace
   with an interval when zero), interval or start time raises `ValueError` before any addition.
   Intervals agree by `sameInterval` and start times within 1e-9 of a sample.
-- Omit `corrections` or pass one `TraceCorrection` per range or list position, including
-  repeats. Keep the array unchanged throughout the call. On the calling thread, after NMO
-  and before measuring the live span, `polarity` keeps (+1, default) or reverses (−1) the
-  sign and `shiftSamples` moves sample j to j − shiftSamples, as in `timeShift`. Positive moves earlier.
-  Samples outside the stack drop out, exposed samples are zero and a fully shifted-out
-  trace counts as skipped. Invalid polarities and lengths raise `ValueError` before stacking.
+- Omit `corrections` or pass one `TraceCorrection` per range or list position. Keep the
+  array unchanged throughout the call. On the decode worker, before datum statics, the
+  flow and the NMO stretch mute, `polarity` keeps (+1, default) or reverses (−1) the sign.
+  `shiftSamples` moves sample j to j − shiftSamples on the recorded time axis, so a
+  positive shift moves events earlier. Samples shifted past either end of the recording
+  are lost and exposed samples are zero. Repeated traces with equal corrections stack
+  once per occurrence. Conflicting corrections for a repeated trace, invalid polarities
+  and incorrect array lengths raise `ValueError` before any traces are added.
 - Calls add in file order and selection order, bit for bit across worker counts.
   A per-panel flow still depends on chunk boundaries, including file boundaries.
   Progress restarts for each file. Cancellation leaves completed chunks in the accumulator.
