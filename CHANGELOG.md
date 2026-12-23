@@ -10,7 +10,8 @@
 - Float32 `demean` subtracts the rounded mean and its rounding remainder in two float32 steps.
 - `fitStation` estimates a receiver position and its 95% uncertainty ellipse from gather
   first breaks, fitting the apparent velocity and intercept jointly and reporting when the
-  evidence cannot resolve a move.
+  evidence cannot resolve a move. Shots on crossing lines are searched for the best of the
+  mirrored positions, and times that bend with distance (`maxBendSigmas`) give no position.
 
 ## 0.18.0
 

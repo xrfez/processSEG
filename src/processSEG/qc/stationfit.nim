@@ -13,7 +13,8 @@ type
     sfTooFew      ## Too few usable picks with directions from the receiver.
     sfOneSided    ## The shot azimuths span too little of the circle.
     sfAlongLine   ## The shots are collinear or their directions poorly constrain one axis.
-    sfNoBetter    ## No resolved fit with positive velocity improves on the recorded position.
+    sfNoBetter    ## No resolved fit with positive velocity improves on the recorded position, or
+                  ## the picks bend away from one distance-time line.
     sfBeyondReach ## The fit requires a move beyond the guided picks' reach.
 
   StationFitParams* = object
@@ -25,6 +26,7 @@ type
     guideHalfWindowMs*: float64 = GuideMaxMs ## Half-window used to pick the gather, in ms.
     outlierFloorMs*: float64 = LimitFloorMs  ## Minimum absolute residual trim limit in ms.
     outlierSigmas*: float64 = LimitSigmas    ## Residual MAD sigmas used for the trim limit.
+    maxBendSigmas*: float64 = 4.5            ## Largest bend with distance, in standard errors.
 
   StationFit* = object
     ## Fit and evidence. On refusal, only the reason, counts, available span and reach hold.
@@ -51,6 +53,7 @@ type
     matrix: array[4, array[7, float64]]
     count: int
     rss: float64
+    center, limit: float64 # picks within `limit` of the median residual `center` are kept
 
   Solution = object
     step: array[4, float64]
@@ -62,7 +65,10 @@ type
     spanDeg, eigen: float64
     collinear: bool
 
-const SeedPicks = 384
+const
+  SeedPicks = 384
+  RefinedStarts = 4 # crossing shot lines have up to four minima, mirrored in the lines
+  BendFloorMs = 0.1 # scatter assumed at least, so that rounding in exact times is no bend
 
 func finite(value: float64): bool {.inline, raises: [].} =
   value.classify notin {fcNan, fcInf, fcNegInf}
@@ -105,11 +111,26 @@ func seedScore(picks: openArray[Pick]; trial: var ArrivalModel): float64 {.raise
         scratch[i] = abs(picks[i * stride].time - trial.constant - trial.slope * ranges[i])
       result = medianIfCloser(scratch.toOpenArray(0, n - 1), Inf)
 
-func robustStart(picks: openArray[Pick]; halfWindowMs: float64): ArrivalModel {.raises: [].} =
+func robustStarts(picks: openArray[Pick]; halfWindowMs: float64):
+    array[RefinedStarts, ArrivalModel] {.raises: [].} =
+  # The grid points with the least scores, best first. Unused places have a NaN slope.
+  var scores: array[RefinedStarts, float64]
+  for k in 0..<RefinedStarts:
+    scores[k] = Inf
+    result[k].slope = NaN
+  template offer(trial: ArrivalModel; score: float64) =
+    if score < scores[^1]:
+      var k = scores.high
+      while k > 0 and score < scores[k - 1]:
+        scores[k] = scores[k - 1]
+        result[k] = result[k - 1]
+        dec k
+      scores[k] = score
+      result[k] = trial
   var origin = ArrivalModel()
-  var best = seedScore(picks, origin)
-  result = origin
-  let reach = if best.finite: min(1.0, halfWindowMs / origin.slope) else: 1.0
+  let atOrigin = seedScore(picks, origin)
+  offer(origin, atOrigin)
+  let reach = if atOrigin.finite: min(1.0, halfWindowMs / origin.slope) else: 1.0
   for step in [reach, reach * 0.5]:
     for ix in -1..1:
       for iy in -1..1:
@@ -117,11 +138,7 @@ func robustStart(picks: openArray[Pick]; halfWindowMs: float64): ArrivalModel {.
           let az = hypot(float64(ix), float64(iy))
           var trial = ArrivalModel(x: step * float64(ix) / az, y: step * float64(iy) / az)
           let score = seedScore(picks, trial)
-          if score < best:
-            best = score
-            result = trial
-  if not best.finite:
-    result.slope = NaN
+          offer(trial, score)
 
 func residuals(picks: openArray[Pick]; model: ArrivalModel;
     errors, scratch: var openArray[float64]) {.raises: [].} =
@@ -131,6 +148,26 @@ func residuals(picks: openArray[Pick]; model: ArrivalModel;
     errors[i] = e
     scratch[i] = e
   {.pop.}
+
+func derivatives(p: Pick; model: ArrivalModel; r: float64): array[4, float64] {.inline,
+    raises: [].} =
+  # The position columns are scaled by the slowness to put the normal
+  # equations on comparable scales. Undo this scaling on the step and ellipse.
+  let inverseR = if r > 0.0: 1.0 / r else: 0.0
+  [(model.x - p.x) * inverseR, (model.y - p.y) * inverseR, 1.0, r]
+
+func addRow(equations: var Equations; j: array[4, float64]; value: float64) {.inline, raises: [].} =
+  # Only the lower triangle: `mirror` completes the matrix.
+  for a in 0..3:
+    for b in 0..a:
+      equations.matrix[a][b] += j[a] * j[b]
+    equations.matrix[a][4] += j[a] * value
+  inc equations.count
+
+func mirror(equations: var Equations) {.inline, raises: [].} =
+  for a in 0..3:
+    for b in 0..<a:
+      equations.matrix[b][a] = equations.matrix[a][b]
 
 func linearize(picks: openArray[Pick]; model: ArrivalModel; params: StationFitParams;
     errors, scratch: var openArray[float64]; kept: var openArray[bool]): Equations {.raises: [].} =
@@ -142,26 +179,16 @@ func linearize(picks: openArray[Pick]; model: ArrivalModel; params: StationFitPa
   {.pop.}
   let sigma = MadToSigma * medianIfCloser(scratch, Inf)
   let limit = max(params.outlierFloorMs, params.outlierSigmas * sigma)
+  result = Equations(center: center, limit: limit)
   {.push boundChecks: off.}
   for i, p in picks:
     let e = errors[i]
     kept[i] = abs(e - center) <= limit
     if kept[i]:
-      let r = p.distance(model.x, model.y)
-      let inverseR = if r > 0.0: 1.0 / r else: 0.0
-      # The position columns are scaled by the slowness to put the normal
-      # equations on comparable scales. Undo this scaling on the step and ellipse.
-      let j = [(model.x - p.x) * inverseR, (model.y - p.y) * inverseR, 1.0, r]
-      for a in 0..3:
-        for b in 0..a:
-          result.matrix[a][b] += j[a] * j[b]
-        result.matrix[a][4] += j[a] * e
+      result.addRow(p.derivatives(model, p.distance(model.x, model.y)), e)
       result.rss += e * e
-      inc result.count
   {.pop.}
-  for a in 0..3:
-    for b in 0..<a:
-      result.matrix[b][a] = result.matrix[a][b]
+  result.mirror()
   result.matrix[0][5] = 1
   result.matrix[1][6] = 1
 
@@ -225,6 +252,49 @@ func refine(picks: openArray[Pick]; params: StationFitParams; model: var Arrival
         fraction * max(abs(s.step[2]), abs(s.step[3])) < 1e-7:
       break
 
+func bendSigmas(picks: openArray[Pick]; kept: openArray[bool]; model: ArrivalModel;
+    trim: Equations): float64 {.raises: [].} =
+  # How many standard errors the times bend with distance: the size of a term that flattens
+  # with range, r / (1 + r), fitted beside the other four. A second arrival line can be trimmed
+  # until the picks kept are straight, so all picks take part, their residuals clipped at the
+  # trim limit. NaN for five picks, which five terms always fit.
+  var farthest = 0.0
+  {.push boundChecks: off.}
+  for i, p in picks:
+    if kept[i]:
+      farthest = max(farthest, p.distance(model.x, model.y))
+  {.pop.}
+  var line = Equations()
+  var bend: array[4, float64]
+  var ee, eq, qq = 0.0
+  for p in picks:
+    let r = p.distance(model.x, model.y)
+    let e = clamp(p.time - model.constant - model.slope * r - trim.center, -trim.limit, trim.limit)
+    # A pick left out for an absurd distance would outweigh all others.
+    let near = min(r, farthest)
+    let q = near / (1.0 + near)
+    var j = p.derivatives(model, r)
+    j[3] = near
+    line.addRow(j, e)
+    for a in 0..3:
+      bend[a] += j[a] * q
+    ee += e * e
+    eq += e * q
+    qq += q * q
+  line.mirror()
+  var curve = line
+  for a in 0..3:
+    curve.matrix[a][4] = bend[a]
+  # What the line's four terms explain is taken out of the three sums.
+  let onLine = solve(line).step
+  let onCurve = solve(curve).step
+  for a in 0..3:
+    ee -= onLine[a] * line.matrix[a][4]
+    eq -= onCurve[a] * line.matrix[a][4]
+    qq -= onCurve[a] * bend[a]
+  let variance = max((ee - eq * eq / qq) / float64(picks.len - 5), BendFloorMs^2)
+  result = if picks.len > 5: abs(eq) / sqrt(qq * variance) else: NaN
+
 func coverage(picks: openArray[Pick]; kept: openArray[bool]; model: ArrivalModel;
     angles: var openArray[float64]): Coverage {.raises: [].} =
   result.spanDeg = NaN
@@ -266,7 +336,8 @@ func coverage(picks: openArray[Pick]; kept: openArray[bool]; model: ArrivalModel
     result.spanDeg = 360.0 - radToDeg(gap)
     result.eigen = (cc + ss - hypot(cc - ss, 2 * cs)) / (2 * float64(result.count))
 
-func fixedErrors(picks: openArray[Pick]; kept: openArray[bool]; count: int): float64 {.raises: [].} =
+func fixedErrors(picks: openArray[Pick]; kept: openArray[bool]; count: int): float64 {.
+    raises: [].} =
   # Refit the two travel-time terms at the recorded position on the same picks.
   var d, t, dd, dt = 0.0
   {.push boundChecks: off.}
@@ -290,6 +361,7 @@ func fitStation*(farX, farY, pickMs: openArray[float64]; use: openArray[bool];
   ## Fits receiver x/y (metres), zero-distance time (ms) and apparent velocity (m/s) together.
   ## The positions use a projected grid with eastings in x and northings in y. The 95% ellipse
   ## assumes independent, approximately normal errors about a single distance-time line.
+  ## Times that bend with distance by more than `maxBendSigmas` give no position (`sfNoBetter`).
   ## Pass equal-length arrays. Masked rows and nonfinite times or shot coordinates are left
   ## out. Invalid options and mismatched lengths raise ValueError.
   ## On refusal, `used` and `leftOut` describe the last selection and `spanDeg` describes
@@ -303,21 +375,25 @@ func fitStation*(farX, farY, pickMs: openArray[float64]; use: openArray[bool];
       not (params.minMoveM.finite and params.minMoveM >= 0) or
       not (params.guideHalfWindowMs.finite and params.guideHalfWindowMs > 0) or
       not (params.outlierFloorMs.finite and params.outlierFloorMs >= 0) or
-      not (params.outlierSigmas.finite and params.outlierSigmas > 0):
+      not (params.outlierSigmas.finite and params.outlierSigmas > 0) or
+      not (params.maxBendSigmas > 0):
     badParams("limits outside their documented ranges")
 
   result = StationFit(why: sfNoBetter, leftOut: pickMs.len)
   if x.finite and y.finite:
     var picks = newSeqOfCap[Pick](pickMs.len)
-    var scale = 0.0
+    var scratch = newSeqOfCap[float64](pickMs.len)
     {.push boundChecks: off.}
     for i, t in pickMs:
       let dx = farX[i] - x
       let dy = farY[i] - y
       if use[i] and t.finite and dx.finite and dy.finite:
         picks.add Pick(x: dx, y: dy, time: t)
-        scale = max(scale, max(abs(dx), abs(dy)))
+        let offset = max(abs(dx), abs(dy))
+        if offset > 0.0: scratch.add offset
     {.pop.}
+    # The median offset: one absurd coordinate must not set the scale of the others.
+    let scale = if scratch.len > 0: medianIfCloser(scratch, Inf) else: 0.0
     result.used = picks.len
     result.leftOut = pickMs.len - result.used
     if picks.len < params.minPicks or scale == 0.0:
@@ -326,12 +402,21 @@ func fitStation*(farX, farY, pickMs: openArray[float64]; use: openArray[bool];
       for p in picks.mitems:
         p.x /= scale
         p.y /= scale
-      var model = robustStart(picks, params.guideHalfWindowMs)
+      scratch.setLen(picks.len)
+      var errors = newSeq[float64](picks.len)
+      var kept = newSeq[bool](picks.len)
+      var model = ArrivalModel(slope: NaN)
+      var best = Equations()
+      for start in robustStarts(picks, params.guideHalfWindowMs):
+        # A start without a slope keeps no pick.
+        var trial = start
+        let fit = refine(picks, params, trial, errors, scratch, kept)
+        if fit.count > best.count or (fit.count == best.count and fit.rss < best.rss):
+          best = fit
+          model = trial
       if model.slope.finite:
-        var errors = newSeq[float64](picks.len)
-        var scratch = newSeq[float64](picks.len)
-        var kept = newSeq[bool](picks.len)
-        let equations = refine(picks, params, model, errors, scratch, kept)
+        # Once more at the best model, for its selection of picks.
+        let equations = linearize(picks, model, params, errors, scratch, kept)
         result.used = equations.count
         result.leftOut = pickMs.len - result.used
         let az = coverage(picks, kept, model, scratch)
@@ -344,7 +429,7 @@ func fitStation*(farX, farY, pickMs: openArray[float64]; use: openArray[bool];
           result.why = sfOneSided
         elif az.eigen < params.minAzimuthEigen:
           result.why = sfAlongLine
-        else:
+        elif not (bendSigmas(picks, kept, model, equations) > params.maxBendSigmas):
           let s = solve(equations)
           let metresPerMs = scale / model.slope
           let move = hypot(model.x, model.y) * scale

@@ -1,7 +1,9 @@
 ## Receiver positions and their uncertainty from synthetic first breaks.
 ## Seen fail before the umbrella export. Removing the fit's input, geometry, and acceptance
 ## guards breaks the corresponding verdicts or counts. Freezing velocity breaks the time-scale
-## check. Shrinking ellipse confidence breaks the uncertainty checks.
+## check. Shrinking ellipse confidence breaks the uncertainty checks. One start instead of four
+## breaks crossingLines, and accepting any bend or judging it on the kept picks alone breaks
+## bentArrivals.
 
 import std/[assertions, math, random]
 import processSEG
@@ -24,14 +26,48 @@ proc gather(seed: int; n = 200; x = 30.0; y = -20.0; arcDeg = 360.0;
     result.times[i] = 35.0 + 1000.0 * distance / velocity + rng.gauss(0.0, noiseMs)
     result.use[i] = true
 
+func addShot(g: var Gather; shotX, shotY, x, y, errorMs: float64) =
+  g.x.add shotX
+  g.y.add shotY
+  g.times.add 35.0 + hypot(shotX - x, shotY - y) / 2.0 + errorMs
+  g.use.add true
+
+proc crossing(seed: int; half, cx, cy, x, y, noiseMs: float64): Gather =
+  ## 200 shots on two lines that cross at right angles at cx, cy, turned by the seed.
+  var rng = initRand(seed)
+  let turn = rng.rand(PI)
+  for i in 0..<200:
+    let az = turn + float64(i mod 2) * PI / 2
+    let d = rng.rand(2 * half) - half
+    result.addShot(cx + d * cos(az), cy + d * sin(az), x, y, rng.gauss(0.0, noiseMs))
+
+proc straight(seed: int): Gather =
+  ## 25 shots along a nearly straight line past a receiver at the recorded position.
+  var rng = initRand(seed)
+  for i in 0..<25:
+    let shotX = rng.rand(160.0) - 80.0
+    let shotY = if i mod 5 == 0: 20.0 + rng.rand(14.0) - 7.0 else: 20.0
+    result.addShot(shotX, shotY, 0.0, 0.0, rng.gauss(0, 1))
+
+proc mirrored(seed: int): Gather =
+  ## 40 shots along a nearly straight line past the recorded position, four of them bad.
+  var rng = initRand(seed)
+  for i in 0..<40:
+    let shotY = if i mod 5 == 0: 29.0 + rng.rand(5.0) else: 31.5
+    let bad = if i < 4: rng.rand(60.0) - 30.0 else: 0.0
+    result.addShot(rng.rand(160.0) - 80.0, shotY, 0.0, 0.0, rng.gauss(0.0, 1.0) + bad)
+
 func fit(g: Gather; x = 0.0; y = 0.0; params = StationFitParams()): StationFit =
   fitStation(g.x, g.y, g.times, g.use, x, y, params)
 
-func inEllipse(f: StationFit; x, y: float64): bool =
+func ellipseRadii(f: StationFit; x, y: float64): float64 =
+  ## The distance of x, y from the fitted position in radii of the ellipse that way.
   let a = degToRad(f.ellipseBearing)
   let along = (x - f.x) * sin(a) + (y - f.y) * cos(a)
   let across = (x - f.x) * cos(a) - (y - f.y) * sin(a)
-  (along / f.semiMajorM)^2 + (across / f.semiMinorM)^2 <= 1.0
+  hypot(along / f.semiMajorM, across / f.semiMinorM)
+
+func inEllipse(f: StationFit; x, y: float64): bool = f.ellipseRadii(x, y) <= 1.0
 
 func hasPosition(f: StationFit): bool =
   f.why in {sfSuggested, sfInPlace}
@@ -130,7 +166,8 @@ proc main*() =
     masked.times[0] = 240
     masked.x[0] = NaN
     let noEasting = masked.fit()
-    doAssert noEasting.why == sfTooFew and noEasting.spanDeg.isNaN, "nonfinite eastings should be skipped"
+    doAssert noEasting.why == sfTooFew and noEasting.spanDeg.isNaN,
+      "nonfinite eastings should be skipped"
     masked.x[0] = 500
     masked.y[0] = Inf
     doAssert masked.fit().why == sfTooFew, "nonfinite northings should be skipped"
@@ -159,21 +196,76 @@ proc main*() =
       ring.times[i] = 32.0 + r / 2.0
     doAssert ring.fit().why == sfNoBetter, "nearly equal offsets cannot resolve the velocity"
 
-  block worseLocalMinimum:
-    var rng = initRand(1)
-    var g = Gather()
-    # A mostly straight spread gives a second minimum on the other side of the shot line.
-    for i in 0..<25:
-      let x = rng.rand(160.0) - 80.0
-      let y = if i mod 5 == 0: 20.0 + rng.rand(14.0) - 7.0 else: 20.0
-      g.x.add x
-      g.y.add y
-      g.times.add 10 + hypot(x, y) / 2 + rng.gauss(0, 1)
-      g.use.add true
-    let f = g.fit(params = StationFitParams(minMoveM: 0.0, guideHalfWindowMs: 35.0,
-      minPicks: 5, minSpanDeg: 0.0, minAzimuthEigen: 0.0, outlierFloorMs: 10.0))
-    doAssert f.why == sfNoBetter and f.spanDeg in 170.0..180.0,
-      "the reflected local minimum should be refused when the recorded position fits better"
+  block crossingLines:
+    # Each line alone fits a receiver mirrored in the other: one start in one minimum refused
+    # 9 percent of these and gave a position 40 to 130 m off with a 3 m ellipse in others.
+    var outside, fits = 0
+    for off in [30.0, 60.0, 120.0]:
+      for seed in 1..100:
+        let az = float64(seed)
+        let (x, y) = (off * cos(az), off * sin(az))
+        let f = crossing(seed, 2000.0, 0.0, 0.0, x, y, 1.0).fit()
+        doAssert f.hasPosition, "crossing lines surround the receiver"
+        doAssert f.leftOut < 10, "both lines should be kept"
+        doAssert f.ellipseRadii(x, y) < 2.0, "crossing lines should give no far miss"
+        inc fits
+        outside += int(not f.inEllipse(x, y))
+    doAssert outside * 100 <= 8 * fits, "the ellipse should hold on crossing lines"
+
+  block bentArrivals:
+    # A direct wave at 800 m/s, overtaken at 353 m by one at 2500 m/s.
+    var refused = 0
+    for seed in 1..150:
+      let az = float64(seed)
+      let (x, y) = (60.0 * cos(az), 60.0 * sin(az))
+      var g = crossing(seed, 800.0, 335.0 * sin(2 * az), 335.0 * cos(2 * az), x, y, 4.0)
+      for i, t in g.times.mpairs:
+        let d = hypot(g.x[i] - x, g.y[i] - y)
+        t += min(d / 0.8, 300.0 + d / 2.5) - d / 2.0
+        if i < 10: t += (if i mod 2 == 0: 5000.0 else: -5000.0)
+      g.x[10] = 1e300
+      let f = g.fit()
+      doAssert f.used + f.leftOut == 200 and f.used > 100, "a refusal should keep its counts"
+      doAssert not f.hasPosition or f.ellipseRadii(x, y) < 2.0,
+        "arrivals on two lines should give no far miss"
+      refused += int(f.why == sfNoBetter and f.x.isNaN and f.sigmaAfterMs.isNaN)
+    doAssert refused >= 147, "one line does not fit arrivals of two velocities"
+
+  block bendLimit:
+    var g = moved
+    for i, t in g.times.mpairs:
+      t += 30.0 * sin(hypot(g.x[i] - 30.0, g.y[i] + 20.0) / 2000.0 * PI)
+    doAssert g.fit().why == sfNoBetter, "a bend of 30 ms should be refused"
+    doAssert g.fit(params = StationFitParams(maxBendSigmas: Inf)).why == sfSuggested,
+      "an infinite limit should accept any bend"
+    g = gather(234, noiseMs = 0.0)
+    for i, t in g.times.mpairs:
+      t += 0.01 * sin(hypot(g.x[i] - 30.0, g.y[i] + 20.0) / 2000.0 * PI)
+    let f = g.fit()
+    doAssert f.why == sfSuggested and hypot(f.x - 30.0, f.y + 20.0) < 0.1,
+      "a bend of a hundredth of a millisecond is no bend"
+
+  block fivePicks:
+    var open = StationFitParams(minPicks: 5, minSpanDeg: 0.0, minAzimuthEigen: 0.0)
+    for seed in 1..40:
+      let g = gather(seed, n = 5)
+      open.maxBendSigmas = 4.5
+      let f = g.fit(params = open)
+      open.maxBendSigmas = Inf
+      doAssert f.why == g.fit(params = open).why, "five picks cannot show a bend"
+
+  block mirroredMinimum:
+    # A nearly straight spread gives a second minimum on the other side of the shot line.
+    let open = StationFitParams(minMoveM: 0.0, guideHalfWindowMs: 35.0, minPicks: 5,
+      minSpanDeg: 0.0, minAzimuthEigen: 0.0)
+    for seed in [1, 3, 17, 23]:
+      let f = straight(seed).fit(params = open)
+      doAssert f.why == sfInPlace and f.used == 25 and f.inEllipse(0, 0),
+        "of two minima that keep every pick the one with less scatter should win"
+
+    let worse = mirrored(1255).fit(params = open)
+    doAssert worse.why == sfNoBetter and worse.x.isNaN and worse.used < 40,
+      "a fit should be refused when the recorded position explains its picks better"
 
   block unrepresentable:
     let reach = moved.fit(params = StationFitParams(guideHalfWindowMs: 1e308))
@@ -212,6 +304,10 @@ proc main*() =
       discard moved.fit(params = StationFitParams(outlierFloorMs: -1.0))
     doAssertRaises ValueError:
       discard moved.fit(params = StationFitParams(outlierSigmas: 0.0))
+    doAssertRaises ValueError:
+      discard moved.fit(params = StationFitParams(maxBendSigmas: 0.0))
+    doAssertRaises ValueError:
+      discard moved.fit(params = StationFitParams(maxBendSigmas: NaN))
 
   block ellipseCoverage:
     var covered = 0

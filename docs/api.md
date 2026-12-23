@@ -533,9 +533,11 @@ use the same distance unit throughout the record.
 estimates one receiver's position from its gather. Pass equal-length arrays in gather order
 and projected eastings and northings in metres. The model assumes fixed shots and a single
 apparent velocity. A common shift in the shot positions or timing errors that vary with
-azimuth can look like a receiver displacement. A robust grid start and reweighted least
-squares fit position, velocity and a zero-distance time term jointly. A length mismatch
-or invalid option raises `ValueError`.
+azimuth can look like a receiver displacement. Reweighted least squares fit position,
+velocity and a zero-distance time term jointly. Shots on crossing lines admit mirrored
+receiver positions, so the fit runs from the four best points of a robust grid search and
+the result is the one that keeps the most picks, then the one with the least scatter. A
+length mismatch or invalid option raises `ValueError`.
 
 | `StationFitParams` field | Default and range |
 |---|---|
@@ -545,6 +547,7 @@ or invalid option raises `ValueError`.
 | `minMoveM` | 5 m, finite and nonnegative. |
 | `guideHalfWindowMs` | `GuideMaxMs` (100 ms), finite and positive. Set this to the half-window used to pick the gather. |
 | `outlierFloorMs`, `outlierSigmas` | `LimitFloorMs` (12 ms), finite and nonnegative, and `LimitSigmas` (3), finite and positive. Trim picks whose deviation from the median residual exceeds the larger of the floor and this many MAD-scaled standard deviations. |
+| `maxBendSigmas` | 4.5, positive (`Inf` accepts any bend). The largest bend of the times with distance, in standard errors. |
 
 `StationFitWhy` records the outcome in `StationFit.why`.
 
@@ -555,8 +558,16 @@ or invalid option raises `ValueError`.
 | `sfTooFew` | The gather has too few usable picks or too few retained picks with azimuths. |
 | `sfOneSided` | Retained shots span less than `minSpanDeg`. |
 | `sfAlongLine` | The retained shots are collinear or their directions fail `minAzimuthEigen`. |
-| `sfNoBetter` | The data cannot resolve a fit with positive velocity that improves on the recorded position. |
+| `sfNoBetter` | The data cannot resolve a fit with positive velocity that improves on the recorded position, or the times bend with distance by more than `maxBendSigmas`. |
 | `sfBeyondReach` | The displacement exceeds the guided half-window in seconds times the fitted velocity. |
+
+The bend is a fifth term that flattens with distance, fitted to the residuals of all usable
+picks beside the other four. Residuals beyond the trim limit count as the limit, so gross
+outliers weigh little, while a second arrival line that was trimmed still shows. Bends are
+judged against a scatter of at least 0.1 ms. On synthetic gathers of 200 picks with 4 ms
+noise the limit refuses direct arrivals at 800 m/s overtaken by refracted ones at 2500 m/s
+with a 300 ms intercept, and fewer than one in a thousand gathers with one velocity. It is
+less sensitive with fewer picks: with 30 it misses about a quarter of such two-line gathers.
 
 `used` and `leftOut` count the last selection and the remaining rows, including masked
 rows, nonfinite data and trimmed picks. `spanDeg` gives the measured azimuth span when
