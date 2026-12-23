@@ -543,7 +543,11 @@ Set `use` for picks from one branch. To select the last branch, keep picks whose
 offsets exceed an upper estimate of the last crossover plus a bound on the receiver's
 position error, all in metres. The remaining shots need enough azimuth coverage. If the
 suggested move exceeds that bound, recompute the offsets and mask from the suggested
-position and run `fitStation` again from there.
+position and run `fitStation` again from there. The second verdict, `moveBy`, `bearing`
+and `sigmaBeforeMs` refer to the first suggested position. An `sfInPlace` verdict on
+the second run applies to that suggestion. Measure the total move from the original
+recorded coordinates to the final fitted position. If the second fit refuses, discard
+the suggestion.
 
 | `StationFitParams` field | Default and range |
 |---|---|
@@ -572,10 +576,11 @@ when the fit returns `sfNoBetter` because a detected bend exceeds `maxBendSigmas
 The bend is a fifth term that flattens with distance, fitted to the residuals of all usable
 picks beside the other four. Residuals beyond the trim limit count as the limit, so gross
 outliers weigh little, while a second arrival line that was trimmed still shows. Bends are
-judged against a scatter of at least 0.1 ms. On synthetic gathers of 200 picks with 4 ms
-noise the limit refuses direct arrivals at 800 m/s overtaken by refracted ones at 2500 m/s
-with a 300 ms intercept, and fewer than one in a thousand gathers with one velocity. It is
-less sensitive with fewer picks: with 30 it misses about a quarter of such two-line gathers.
+judged against a scatter of at least 0.1 ms. For synthetic shots on two crossing lines,
+with 200 picks and 4 ms noise, the limit refuses direct arrivals at 800 m/s overtaken by
+refracted ones at 2500 m/s with a 300 ms intercept, and fewer than one in a thousand
+gathers with one velocity. With 30 picks on crossing lines it misses about a quarter of
+mixed-branch gathers. Few picks before the crossover can hide the bend.
 
 `used` and `leftOut` count the last selection and the remaining rows, including masked
 rows, nonfinite data and trimmed picks. `spanDeg` gives the measured azimuth span when
@@ -588,12 +593,14 @@ the displacement in metres and `bearing` is its direction clockwise from north i
 centred on the fitted position, with `ellipseBearing` the major-axis direction clockwise
 from north in the range [0°, 180°). The ellipse treats the intercept and velocity as free
 and reflects pick scatter under independent, approximately normal errors. Shot delays
-that slope across the spread can mimic a displacement outside the ellipse. In synthetic
-gathers with the receiver in place, delays sloping by 20 ms/km produced apparent moves
-of about 24 to 44 m. After the false move the directional lean fell below the reporting
-threshold. `sigmaBeforeMs` and `sigmaAfterMs` give RMS residuals in ms on the same retained
-picks with velocity and intercept free at both positions. `velocity` is in m/s and
-`constantMs` is in ms.
+that slope across the spread can mimic a displacement outside the ellipse. At 20 ms/km,
+synthetic gathers with the receiver in place gave apparent moves of about 24 to 44 m
+across two setups, a ring of shots 200 to 2000 m away at 1800 m/s and a square with an
+850 m half-width at 2000 m/s. For a given layout, the move grows in proportion to the
+fitted velocity. Its size also depends on shot layout. After the false move the directional
+lean fell below the reporting threshold. `sigmaBeforeMs` and `sigmaAfterMs` give RMS
+residuals in ms on the same retained picks with velocity and intercept free at both
+positions. `velocity` is in m/s and `constantMs` is in ms.
 
 ## qc/fold: fold maps of a survey
 

@@ -368,11 +368,18 @@ func fitStation*(farX, farY, pickMs: openArray[float64]; use: openArray[bool];
   ## estimate of the last crossover plus a bound on the receiver's position error, in metres.
   ## The remaining shots need enough azimuth coverage. If the suggested move exceeds the
   ## bound, recompute the offsets and mask from the suggested position and refit from there.
+  ## The second verdict, `moveBy`, `bearing` and `sigmaBeforeMs` refer to the first suggestion.
+  ## An `sfInPlace` verdict applies to that suggestion. Measure the total move from the original
+  ## recorded coordinates to the final fitted position. If the second fit refuses, discard
+  ## the suggestion.
   ##
   ## The 95% ellipse reflects pick scatter, assuming independent, approximately normal errors
   ## about the selected branch. Shot delays that slope across the spread can mimic a move
   ## outside the ellipse. At 20 ms/km, synthetic gathers with a receiver in place gave apparent
-  ## moves of about 24 to 44 m. After the false move the lean fell below the reporting threshold.
+  ## moves of about 24 to 44 m across two setups, a ring of shots 200 to 2000 m away at 1800 m/s
+  ## and a square with an 850 m half-width at 2000 m/s. For a given layout, the move grows in
+  ## proportion to the fitted velocity. Its size also depends on shot layout. After the false move
+  ## the lean fell below the reporting threshold.
   ##
   ## The bend check is a backstop and can miss mixed branches. A bend detected above
   ## `maxBendSigmas` gives `sfNoBetter` with `bent` true. Inf disables bend refusal.

@@ -5,8 +5,9 @@
 ## breaks crossingLines, accepting any bend or judging it on the kept picks alone breaks
 ## bentArrivals, and scaling by the farthest shot breaks absurdCoordinate. Each block from
 ## bendLimit to zeroMove fails without the check that its messages describe.
-## The grid admission guard's removal fails mirroredMinimum. Removing the finite-reach
-## check fails unrepresentable with "overflowed reach is unknown".
+## The grid admission guard's removal fails noBetter with "a refusal for negative slowness
+## should leave bent false". Removing the finite-reach check fails unrepresentable with
+## "overflowed reach is unknown".
 ## At 3000 trials, dropping the margin fails beyondTheCrossover (nine far misses) and
 ## threeBranches (2942 positions). Skipping the second fit fails secondPass (nine far misses).
 ## Removing the shot delay slope fails slopingDelays. Omitting the bent assignment fails bendLimit.
@@ -492,6 +493,8 @@ proc main*() =
     const trials = 300
     var fits, outside, far = 0
     for trial in 1..trials:
+      # Keep the receiver within 0.2 rad of north so an unbuffered mask admits enough
+      # nearer-branch arrivals to fail the 99% fit requirement.
       var (g, x, y) = threeBranch(trial)
       # The last crossover is at 270 m. Add the 60 m bound to isolate the last branch.
       g.maskBeyond(0, 0, 330)
@@ -533,6 +536,8 @@ proc main*() =
   block slopingDelays:
     var smallest = Inf
     var largest, largestLean = 0.0
+    # The 24 to 44 m range is for the 200 to 2000 m ring at 1800 m/s and the square
+    # with an 850 m half-width at 2000 m/s. Both layout and velocity affect the move.
     for patch in [false, true]:
       let velocity = if patch: 2000.0 else: 1800.0
       for seed in 1..50:
