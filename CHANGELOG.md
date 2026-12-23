@@ -7,6 +7,7 @@
   with optional polarity and whole-sample shifts on each recorded trace before datum
   statics, the pre-stack flow and NMO with its stretch mute. `finishBruteStack`
   normalizes the combined stack and moves it into a `StackResult`.
+- Float32 `demean` subtracts the rounded mean and its rounding remainder in two float32 steps.
 
 ## 0.18.0
 

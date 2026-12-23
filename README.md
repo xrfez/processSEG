@@ -89,6 +89,8 @@ echo "decode ", window, ", tag the result with generation ", plan.generation
 
 With a real file, the meta comes from parseSEG's prefetcher (`chunkMeta(chunk)`) or a
 trace read (`chunkMeta(f, traces, failed)`); see the guide.
+For float32 traces, `demeanOp()` subtracts both the rounded mean and its rounding
+remainder.
 
 ## Documentation
 

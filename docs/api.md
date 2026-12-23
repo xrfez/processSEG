@@ -137,7 +137,7 @@ Each op has a row kernel `op(x: var openArray[T], ...)` and block forms
 
 | Proc | What |
 |---|---|
-| `demean(x)` | Subtract the mean. |
+| `demean(x)` | Subtract the mean. For float32, subtract the rounded float64 mean and then its rounding remainder, both in float32. A nonfinite mean has a zero remainder. |
 | `detrend(x)` | Subtract the least-squares line (also removes the mean). |
 | `scale(x, factor)` | Multiply by `factor` (block forms: `ValueError` unless finite). |
 | `clip(x, lo, hi)` | Limit to `lo .. hi`; NaN stays NaN. `ValueError` for `lo > hi` or a NaN limit. |

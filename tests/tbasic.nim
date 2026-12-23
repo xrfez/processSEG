@@ -1,8 +1,12 @@
 ## Basic kernels (core/basic): exact values, live rows and live lengths, NaN
 ## containment, the pad-only taper, and no allocation.
+## Fail-first: subtracting only the rounded float32 mean left DC in the
+## adjacent values, the large-offset examples and the accumulated residuals.
+## Without the finite-mean guard, the infinity row became all NaN.
 
 import std/[assertions, math]
 import processSEG
+from processSEG/core/sums import sum64
 import utils/[allocs, synth]
 
 proc main*() =
@@ -20,6 +24,88 @@ proc main*() =
     doAssert f == @[0'f32, 0, 0]
     var empty: seq[float32]
     demean(empty)
+
+  block demean_adjacent_float32:
+    var x = [1'f32, 1, 1.00000011920928955078125'f32]
+    demean(x)
+    doAssert near(x[0], -3.973643e-8, 1e-14) and x[0] == x[1] and
+      near(x[2], 7.947286e-8, 1e-14), "demean adjacent float32 values: " & $x
+
+  block demean_offset_float32:
+    var x = [10000000'f32, 10000001, 10000000, 10000001]
+    demean(x)
+    doAssert x == [-0.5'f32, 0.5, -0.5, 0.5], "demean half-sample mean: " & $x
+
+  block demean_accumulated_float32:
+    var x: array[1003, float32]
+    for i in 0..<x.len:
+      x[i] = 10000000'f32 + float32(i mod 4)
+    demean(x)
+    var peak = 0'f32
+    for v in x:
+      peak = max(peak, abs(v))
+    let
+      step = float64(cast[float32](cast[uint32](peak) + 1)) - float64(peak)
+      residualMean = sum64(x) / float64(x.len)
+    doAssert abs(residualMean) <= step, "demean residual mean: " & $residualMean
+
+  block demean_nonfinite_rows:
+    var g = gather4(cols = 4)
+    g.data[0, 0] = NaN
+    g.data[1, 0] = Inf
+    g.data[2, 0] = -Inf
+    let meta = initChunkMeta(g.rows, dtMs = 2)
+    g.data.demean(meta)
+    for j in 0..<4:
+      doAssert g.data[0, j].isNaN, "demean NaN row"
+      doAssert g.data[3, j] == 0, "demean finite row beside nonfinite rows"
+    doAssert g.data[1, 0].isNaN and g.data[2, 0].isNaN
+    for j in 1..<4:
+      doAssert g.data[1, j] == -Inf and g.data[2, j] == Inf,
+        "demean infinity row must keep signed infinite residuals"
+
+  block demean_legacy_bits:
+    var x = [-0'f32, 0, -2, 2]
+    let m = float32(sum64(x) / float64(x.len))
+    var expected = x
+    for v in expected.mitems:
+      v -= m
+    demean(x)
+    doAssert cast[array[4, uint32]](x) == cast[array[4, uint32]](expected)
+    var y = [1.0, 1, 1.00000011920928955078125, -1e-15, 3.5]
+    let mean64 = sum64(y) / float64(y.len)
+    var expected64 = y
+    for v in expected64.mitems:
+      v -= mean64
+    demean(y)
+    doAssert cast[array[5, uint64]](y) == cast[array[5, uint64]](expected64)
+
+  block demean_float32_entry_points:
+    let
+      input = [10000000'f32, 10000001, 10000000, 10000001]
+      expected = [-0.5'f32, 0.5, -0.5, 0.5]
+    var g = gather4(cols = 6)
+    for r in 0..<4:
+      for j in 0..<input.len:
+        g.data[r, j] = input[j]
+      g.setLive(r, input.len)
+    let
+      meta = initChunkMeta(g.rows, dtMs = 2)
+      plan = initPipeline([demeanOp()]).compile(float32, 2, 6)
+    var ws = initWorkspace()
+    ws.reserve(plan)
+    let pool = newProcessPool(2)
+    for path in ["RowBlock", "Tensor", "PipelinePlan", "ProcessPool"]:
+      var samples = g.data.clone()
+      case path
+      of "RowBlock": rowBlock(samples).demean(meta)
+      of "Tensor": samples.demean(meta)
+      of "PipelinePlan": plan.apply(samples, meta, ws)
+      else: pool.apply(plan, samples, meta)
+      for r in 0..<4:
+        for j in 0..<expected.len:
+          doAssert samples[r, j] == expected[j], "demean through " & path & ": " & $samples[r, j]
+        doAssert samples[r, 4] == 0 and samples[r, 5] == 0
 
   block demean_large_dc_float32:
     # A sinusoid on a large DC, longer than the 8-lane blocks plus a tail.

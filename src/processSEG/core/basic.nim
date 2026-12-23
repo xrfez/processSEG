@@ -21,8 +21,8 @@
 ## `taperPads` on a ramp that does not fit); the
 ## block forms raise `ValueError` once, before touching any sample, when the
 ## tensor or block does not match the meta. Sums run in float64. A NaN or Inf
-## sample stays in its own row: a mean or trend over it is NaN, so that row
-## becomes NaN, and no other row is affected.
+## sample affects only its own row. Demeaning a row with a nonfinite mean
+## subtracts that mean directly.
 
 import std/math
 import parseSEG
@@ -51,11 +51,20 @@ template eachLiveRow(b: RowBlock, meta: ChunkMeta, x, body: untyped) =
 
 proc demean*[T: SampleType](x: var openArray[T]) {.raises: [].} =
   ## Subtracts the mean of `x` from every sample.
+  ## For float32, subtracts the rounded float64 mean and then its rounding
+  ## remainder, both in float32. A nonfinite mean has a zero remainder.
   if x.len == 0: return
-  let m = T(sum64(x) / float64(x.len))
+  let
+    m = sum64(x) / float64(x.len)
+    hi = T(m)
   {.push boundChecks: off.}
-  for i in 0..<x.len:
-    x[i] = x[i] - m
+  when T is float32:
+    let lo = if abs(hi) < Inf: T(m - float64(hi)) else: T(0)
+    for i in 0..<x.len:
+      x[i] = (x[i] - hi) - lo
+  else:
+    for i in 0..<x.len:
+      x[i] = x[i] - hi
   {.pop.}
 
 proc detrend*[T: SampleType](x: var openArray[T]) {.raises: [].} =
