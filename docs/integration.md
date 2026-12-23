@@ -845,6 +845,10 @@ trace's first and last non-zero samples, so muted zeros do not count.
 
 - **Bins:** `cdpBinning` (header CDP), `lineBinning` (midpoints projected onto a line),
   `gridBinning` (a rotated 3D grid) or `inlineCrosslineBinning` (header numbers).
+  To save a grid from `gridBinning` or `surveyGrid`, take its origin from `b.location(0)`,
+  its counts from `b.inlines` and `b.crosslines`, and its geometry from
+  `b.azimuthDeg`, `b.crosslineSpacing` and `b.inlineSpacing`. Pass those values to
+  `gridBinning` to rebuild it, along with any custom handedness or numbering parameters.
 - **Velocities:** a `VelocityFunction` for every bin, or a `VelocityField` read at each
   bin's location: its CDP number in 2D, its inline and crossline in 3D
   (`binning.location(bin)`). The field must reach the stack's last sample

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Midpoint binnings expose `crosslineSpacing`, `inlineSpacing` and `azimuthDeg`
+  so a grid can be saved and rebuilt even when an axis has only one bin.
+
 ## 0.19.0
 
 - Built and tested against parseSEG 0.27.0 (the lock moved from 0.25.1).

@@ -2,8 +2,11 @@
 ## 3D grid (both handednesses) and header inline/crossline numbers binned
 ## from known synthetic geometry, bin locations round-tripping, edges, NaN,
 ## validation and no allocation.
+## Geometry accessors failed to compile on the base. Returning the other
+## axis or removing a kind check fails the spacing or NaN assertions.
 
 import std/[assertions, math, random]
+import parseSEG
 import processSEG
 import utils/[allocs, synth]
 
@@ -15,6 +18,63 @@ proc main*() =
     result.cmpX = x
     result.cmpY = y
     result.status = tsLive
+
+  proc checkGridRoundTrip(b: Binning; azimuth, along, across: float64; clockwise = true) =
+    doAssert near(b.crosslineSpacing, along), "crossline spacing must be along the azimuth"
+    doAssert near(b.inlineSpacing, across), "inline spacing must be across the azimuth"
+    doAssert near(b.azimuthDeg, azimuth), "azimuth must match the grid bearing"
+    let origin = b.location(0)
+    let rebuilt = gridBinning(origin.x, origin.y, b.azimuthDeg,
+      crosslineSpacing = b.crosslineSpacing, inlineSpacing = b.inlineSpacing,
+      inlines = b.inlines, crosslines = b.crosslines, clockwise = clockwise)
+    for i in 0..<b.len:
+      let original = b.location(i)
+      let copy = rebuilt.location(i)
+      doAssert copy.x == original.x and copy.y == original.y, "rebuilt bin centre differs"
+    let a = degToRad(azimuth)
+    let c = degToRad(azimuth + (if clockwise: 90.0 else: -90.0))
+    var rng = initRand(372)
+    for _ in 0..<400:
+      let u = rng.rand(-1.0 .. float64(b.crosslines)) * along
+      let v = rng.rand(-1.0 .. float64(b.inlines)) * across
+      let k = keysAt(origin.x + u * sin(a) + v * sin(c), origin.y + u * cos(a) + v * cos(c))
+      doAssert b.binOf(k) == rebuilt.binOf(k), "rebuilt grid assigns a different bin"
+
+  block grid_geometry_round_trip:
+    for az in [0.0, 30.0, 90.0, 200.0, 359.5, -0.5, 719.5]:
+      for (inlines, crosslines) in [(1, 5), (4, 1), (1, 1), (4, 5)]:
+        for clockwise in [true, false]:
+          let b = gridBinning(500, 800, az, 12.5, 7.75, inlines, crosslines, clockwise = clockwise)
+          doAssert b.azimuthDeg == az
+          checkGridRoundTrip(b, az, 12.5, 7.75, clockwise)
+
+  block survey_grid_geometry_round_trip:
+    for az in [0.0, 30.0, 90.0, 200.0, 359.5]:
+      var g = initSurveyGeometry()
+      let a = degToRad(az)
+      g.addReceiver(1, 1, 1, 500, 800, 0)
+      g.addReceiver(1, 2, 1, 500 + 50 * sin(a), 800 + 50 * cos(a), 0)
+      g.addSource(2, 1, 1, 500, 800, 0)
+      g.addSource(2, 2, 1, 500 + 60 * cos(a), 800 - 60 * sin(a), 0)
+      let natural = surveyGrid(g, centre = false)
+      doAssert natural.inlines == 2 and natural.crosslines == 2
+      checkGridRoundTrip(natural, az, 25, 30)
+      for (inlines, across) in [(1, 100.0), (4, 10.0)]:
+        for (crosslines, along) in [(1, 100.0), (3, 12.5)]:
+          let b = surveyGrid(g, binInline = along, binCrossline = across,
+            azimuthDeg = az, centre = false)
+          doAssert b.inlines == inlines and b.crosslines == crosslines
+          checkGridRoundTrip(b, az, along, across)
+
+  block line_and_header_geometry:
+    let line = lineBinning(500, 800, 359.5, binSize = 12.5, count = 1)
+    doAssert line.crosslineSpacing == 12.5, "line spacing must match binSize"
+    doAssert line.inlineSpacing.isNaN, "a line has no spacing across it"
+    doAssert line.azimuthDeg == 359.5, "line azimuth must match the line bearing"
+    for header in [cdpBinning(1, 10), inlineCrosslineBinning(1, 2, 1, 3)]:
+      doAssert header.crosslineSpacing.isNaN, "header bins have no crossline spacing"
+      doAssert header.inlineSpacing.isNaN, "header bins have no inline spacing"
+      doAssert header.azimuthDeg.isNaN, "header bins have no azimuth"
 
   block header_cdp:
     let b = cdpBinning(firstCdp = 101, count = 10, step = 2)

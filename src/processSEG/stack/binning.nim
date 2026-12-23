@@ -60,6 +60,7 @@ type
     first0, step0: float64 # cdp, or inline numbering (3D)
     first1, step1: float64 # crossline numbering (3D)
     x0, y0: float64 # line or grid origin
+    azimuth: float64 # original degrees for reconstructing the line or grid
     ux, uy: float64 # unit vector of the line / the crossline axis
     vx, vy: float64 # unit vector of the inline axis (3D)
     size0, size1: float64 # bin sizes: along the line / crossline, inline
@@ -120,7 +121,7 @@ proc lineBinning*(x0, y0, azimuthDeg, binSize: float64, count: int,
     badBinning("maxOffLine must be positive, got " & $maxOffLine)
   let (ux, uy) = unitAt(azimuthDeg)
   Binning(kind: bnLine, inlines: 1, crosslines: count, first0: firstCdp,
-    step0: cdpStep, x0: x0, y0: y0, ux: ux, uy: uy, size0: binSize,
+    step0: cdpStep, x0: x0, y0: y0, azimuth: azimuthDeg, ux: ux, uy: uy, size0: binSize,
     maxOff: maxOffLine)
 
 proc gridBinning*(x0, y0, azimuthDeg, crosslineSpacing, inlineSpacing: float64,
@@ -151,8 +152,8 @@ proc gridBinning*(x0, y0, azimuthDeg, crosslineSpacing, inlineSpacing: float64,
   let (ux, uy) = unitAt(azimuthDeg)
   let (vx, vy) = unitAt(azimuthDeg + (if clockwise: 90.0 else: -90.0))
   Binning(kind: bnGrid, inlines: inlines, crosslines: crosslines,
-    first0: firstInline, step0: inlineStep, first1: firstCrossline,
-    step1: crosslineStep, x0: x0, y0: y0, ux: ux, uy: uy, vx: vx, vy: vy,
+    first0: firstInline, step0: inlineStep, first1: firstCrossline, step1: crosslineStep,
+    x0: x0, y0: y0, azimuth: azimuthDeg, ux: ux, uy: uy, vx: vx, vy: vy,
     size0: crosslineSpacing, size1: inlineSpacing)
 
 proc inlineCrosslineBinning*(firstInline: float64, inlines: int,
@@ -193,6 +194,21 @@ func crosslines*(b: Binning): int {.inline, raises: [].} =
 func is3D*(b: Binning): bool {.inline, raises: [].} =
   ## The binning is a 3D grid.
   b.kind in {bnGrid, bnInlineCrossline}
+
+func crosslineSpacing*(b: Binning): float64 {.inline, raises: [].} =
+  ## Bin size along the azimuth, in coordinate units. This is `binInline`
+  ## for a survey grid, `binSize` for a line, and NaN for header binnings.
+  if b.kind in {bnLine, bnGrid}: b.size0 else: NaN
+
+func inlineSpacing*(b: Binning): float64 {.inline, raises: [].} =
+  ## Bin size across the azimuth, in coordinate units. This is
+  ## `binCrossline` for a survey grid and NaN for any non-grid binning.
+  if b.kind == bnGrid: b.size1 else: NaN
+
+func azimuthDeg*(b: Binning): float64 {.inline, raises: [].} =
+  ## The grid or line azimuth as passed to its constructor, in degrees
+  ## clockwise from north (+y). NaN for header binnings.
+  if b.kind in {bnLine, bnGrid}: b.azimuth else: NaN
 
 func nearest(u: float64, n: int): int {.inline.} =
   # The index of the nearest bin to position `u` (in bins): bin i holds

@@ -26,6 +26,8 @@ with no hidden allocation and no hidden threads.
   `stackKeys` with parseSEG's writer. `finishBruteStack` resets the accumulator for reuse. If
   cancellation or an error leaves a partial stack, discard the accumulator or start from a
   copy made before the call.
+  A midpoint grid exposes `crosslineSpacing`, `inlineSpacing` and `azimuthDeg` for
+  saving and rebuilding it, including grids with a single row or column.
 - **QC:** geometry checks (header offset against coordinates), first-break pickers
   (STA/LTA, modified energy ratio, modified Coppens) with a confidence per pick, a
   robust start and trimmed model of those picks, per-trace first-break verdicts against
