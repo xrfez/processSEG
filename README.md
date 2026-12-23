@@ -30,6 +30,9 @@ with no hidden allocation and no hidden threads.
   model times, and a robust per-shot refraction fit that flags swapped receivers;
   windowed SNR per trace or sensor unit, and coherence SNR versus time.
   `expectedRange` uses only finite, non-negative offsets from eligible traces.
+  model times, a robust per-shot refraction fit that flags swapped receivers, and
+  receiver position estimates with uncertainty from gather first breaks.
+  Includes windowed SNR per trace or sensor unit and coherence SNR versus time.
 - **Vibroseis:** sweep generation (linear, dB/octave, dB/Hz, exponential, table; nine taper
   shapes), generated or recorded pilots (resampling, instrument filters, SEG-Y sweep
   headers), correlation and sweep deconvolution, vertical and diversity stacking of

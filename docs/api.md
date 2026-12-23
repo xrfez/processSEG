@@ -527,6 +527,51 @@ use the same distance unit throughout the record.
 | `LimitFloorMs`, `LimitSigmas`, `StationSigmas`, `NeighbourCount`, `NeighbourReach`, `MinNeighbours`, `DriftMinTraces`, `FarOffMaxMs` | Thresholds for model residuals, station comparisons, drift shoulders and far-off picks. |
 | `MismatchSigmas`, `StatementFloorMs`, `StatementSigmas`, `LeanMinTraces`, `LeanMinSpanDeg`, `MinLeanEigen` | Thresholds for comparing a supplied fit, measuring a constant shift or lean, and deciding whether azimuth coverage supports a lean. |
 
+## qc/stationfit
+
+`fitStation(farX, farY, pickMs, use, x, y, params = StationFitParams()): StationFit`
+estimates one receiver's position from its gather. Pass equal-length arrays in gather order
+and projected eastings and northings in metres. The model assumes fixed shots and a single
+apparent velocity. A common shift in the shot positions or timing errors that vary with
+azimuth can look like a receiver displacement. A robust grid start and reweighted least
+squares fit position, velocity and a zero-distance time term jointly. A length mismatch
+or invalid option raises `ValueError`.
+
+| `StationFitParams` field | Default and range |
+|---|---|
+| `minPicks` | `LeanMinTraces` (20), at least 5 picks with receiver azimuths. |
+| `minSpanDeg` | `LeanMinSpanDeg` (180°), from 0° to 360°. Span is 360° less the widest gap. |
+| `minAzimuthEigen` | `MinLeanEigen` (0.15), from 0 to 0.5. The smaller eigenvalue of the mean azimuth direction scatter matrix. |
+| `minMoveM` | 5 m, finite and nonnegative. |
+| `guideHalfWindowMs` | `GuideMaxMs` (100 ms), finite and positive. Set this to the half-window used to pick the gather. |
+| `outlierFloorMs`, `outlierSigmas` | `LimitFloorMs` (12 ms), finite and nonnegative, and `LimitSigmas` (3), finite and positive. Trim picks whose deviation from the median residual exceeds the larger of the floor and this many MAD-scaled standard deviations. |
+
+`StationFitWhy` records the outcome in `StationFit.why`.
+
+| Verdict | Meaning |
+|---|---|
+| `sfSuggested` | The fit improves on the recorded position and resolves a displacement within reach. |
+| `sfInPlace` | The recorded position lies in the 95% ellipse or the fitted displacement is within `minMoveM`. |
+| `sfTooFew` | The gather has too few usable picks or too few retained picks with azimuths. |
+| `sfOneSided` | Retained shots span less than `minSpanDeg`. |
+| `sfAlongLine` | The retained shots are collinear or their directions fail `minAzimuthEigen`. |
+| `sfNoBetter` | The data cannot resolve a fit with positive velocity that improves on the recorded position. |
+| `sfBeyondReach` | The displacement exceeds the guided half-window in seconds times the fitted velocity. |
+
+`used` and `leftOut` count the last selection and the remaining rows, including masked
+rows, nonfinite data and trimmed picks. `spanDeg` gives the measured azimuth span when
+available. `reachM` also holds for `sfBeyondReach`. The remaining measurements are NaN
+on refusal.
+
+For `sfSuggested` and `sfInPlace`, `x` and `y` give the fitted position. `moveBy` is
+the displacement in metres and `bearing` is its direction clockwise from north in degrees
+(NaN for zero displacement). `semiMajorM` and `semiMinorM` give the joint 95% ellipse
+centred on the fitted position, with `ellipseBearing` the major-axis direction clockwise
+from north in the range [0°, 180°). The ellipse treats the intercept and velocity as free
+and assumes independent, approximately normal residual errors. `sigmaBeforeMs` and
+`sigmaAfterMs` give RMS residuals in ms on the same retained picks with velocity and
+intercept free at both positions. `velocity` is in m/s and `constantMs` is in ms.
+
 ## qc/fold: fold maps of a survey
 
 Data in: a parseSEG `SurveyGeometry` (R and S records for the grid; X or O relations for the pre-plot fold); traces as `ChunkMeta` or `TraceRows` for the actual fold.

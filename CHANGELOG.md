@@ -8,6 +8,9 @@
   statics, the pre-stack flow and NMO with its stretch mute. `finishBruteStack`
   normalizes the combined stack and moves it into a `StackResult`.
 - Float32 `demean` subtracts the rounded mean and its rounding remainder in two float32 steps.
+- `fitStation` estimates a receiver position and its 95% uncertainty ellipse from gather
+  first breaks, fitting the apparent velocity and intercept jointly and reporting when the
+  evidence cannot resolve a move.
 
 ## 0.18.0
 
