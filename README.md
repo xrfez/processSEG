@@ -23,7 +23,9 @@ with no hidden allocation and no hidden threads.
   fields (VELF, HANDVEL, CSV), CMP binning (2D, 3D), stacking in any order with per-sample
   fold, and a brute stack of one or more files with optional per-trace polarity and
   whole-sample shifts before datum statics, the flow and NMO. Write the stack as SEG-Y or use
-  `stackKeys` with parseSEG's writer.
+  `stackKeys` with parseSEG's writer. `finishBruteStack` resets the accumulator for reuse. If
+  cancellation or an error leaves a partial stack, discard the accumulator or start from a
+  copy made before the call.
 - **QC:** geometry checks (header offset against coordinates), first-break pickers
   (STA/LTA, modified energy ratio, modified Coppens) with a confidence per pick, a
   robust start and trimmed model of those picks, per-trace first-break verdicts against

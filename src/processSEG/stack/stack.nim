@@ -65,11 +65,12 @@ type
   StackAccumulator*[T: SampleType] = object
     ## Sums and per-sample folds of `bins` stacked traces of `samples`
     ## samples each, on the time axis `startMs + j·dtMs`; see the module
-    ## documentation. Build it with `initStackAccumulator`.
+    ## documentation. Choose the shape with `initStackAccumulator` or pass a
+    ## default accumulator to `bruteStackInto` to take the shape from the input.
     bins, samples: int
     dtMs, startMs: float64
-    intervalUs*: float64 ## Exact header interval of the last batch, 0 before any batch.
-    skipped*, failed*: int ## Live traces skipped and decode failures across batches.
+    intervalUs: float64
+    skipped, failed: int
     # Tensors, `[bins, samples]`, so that `finishInto` can hand them over.
     sum: Tensor[T]
     fold: Tensor[int32]
@@ -169,6 +170,18 @@ func dtMs*[T](acc: StackAccumulator[T]): float64 {.inline, raises: [].} =
 func startMs*[T](acc: StackAccumulator[T]): float64 {.inline, raises: [].} =
   ## The time of sample 0, in ms.
   acc.startMs
+
+func intervalUs*[T](acc: StackAccumulator[T]): float64 {.inline, raises: [].} =
+  ## Exact header interval of the last batch in µs, or zero before any batch.
+  acc.intervalUs
+
+func skipped*[T](acc: StackAccumulator[T]): int {.inline, raises: [].} =
+  ## Live traces skipped across batches.
+  acc.skipped
+
+func failed*[T](acc: StackAccumulator[T]): int {.inline, raises: [].} =
+  ## Trace decode failures across batches.
+  acc.failed
 
 proc sampleOutside(bin, sample, bins, samples: int) {.noinline, noreturn.} =
   raise newException(IndexDefect, "bin " & $bin & ", sample " & $sample &

@@ -893,7 +893,8 @@ For **several files**, start with `var acc: StackAccumulator[float32]` or use
 `bruteStackInto(acc, f, traces, binning, velocity, opts, corrections, progress)` once per file
 on the same thread, then `finishBruteStack(acc, binning, opts.norm)` once. This returns a
 `StackResult` with the combined fold, midpoints and counts. It normalizes the sums in place
-and moves the tensors out of `acc`. The stack is held once across files. Each call needs
+and moves the tensors out of `acc`, resetting it for a new stack. The stack is held once
+across files. Each call needs
 the ring, consumer chunk and worker storage estimated by `bruteStackMemory` less
 `stackMemory`, plus selection storage and, for a list with corrections, a trace index
 lookup. The caller owns the corrections.
@@ -912,7 +913,10 @@ lookup. The caller owns the corrections.
   and incorrect array lengths raise `ValueError` before any traces are added.
 - Calls add in file order and selection order, bit for bit across worker counts.
   A per-panel flow still depends on chunk boundaries, including file boundaries.
-  Progress restarts for each file. Cancellation leaves completed chunks in the accumulator.
+  Progress restarts for each file. If a first call is cancelled or raises before stacking
+  a trace, a default accumulator stays unshaped. Otherwise cancellation or an error after
+  reading starts keeps completed chunks. Discard the accumulator or start from a copy made
+  before the call.
 
 The viewer shows the result as an in-memory dataset; processSEG describes results and
 parseSEG writes them (D14): `stackKeys(res, bin)` and `stackOverrides(res, bin)` give each

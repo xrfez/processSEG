@@ -41,7 +41,7 @@
 ## - `processSEG/stack/nmo`: NMO correction with a stretch mute (`applyNmo`, `nmoInto`);
 ## - `processSEG/stack/binning`: CMP bins, 2D and 3D (`Binning`, `binsInto`);
 ## - `processSEG/stack/stack`: `StackAccumulator`, any order, per-sample fold;
-## - `processSEG/batch`: `bruteStack` of a file (prefetch transform, per-worker stacks), `writeStack`;
+## - `processSEG/batch`: `bruteStack` of a file, `bruteStackInto` for several, `writeStack`;
 ## - `processSEG/qc/geometry`: geometry QC flags per trace (`checkGeometryInto`);
 ## - `processSEG/qc/firstbreak`: first-break pickers with a confidence (`FirstBreakPlan`, `pickInto`);
 ## - `processSEG/qc/snr`: windowed SNR per trace, per-unit SNR (`windowSnrInto`,

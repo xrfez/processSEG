@@ -10,6 +10,9 @@
 ## bin and correction check in turn.
 ## Recorded-axis tests fail with corrections after NMO, or after the flow
 ## or statics. Conflicting repeats fail the test with the duplicate check removed.
+## Lifecycle tests failed without rolling back a first cancelled or refused batch
+## and without resetting after finish. The write checks failed with public fields.
+## Removing batch metadata from `=dup` or bypassing shifts fails their tests.
 
 import std/[assertions, math, options, os, random, strutils]
 import processSEG
@@ -240,11 +243,21 @@ proc main*() =
     both.close()
 
   block batch_metadata:
+    static:
+      var acc: StackAccumulator[float32]
+      doAssert not compiles(block: acc.intervalUs = 1.0), "the header interval must be read-only"
+      doAssert not compiles(block: acc.skipped = 1), "the skip count must be read-only"
+      doAssert not compiles(block: acc.failed = 1), "the decode failure count must be read-only"
     var f = impulses("metadata", [1'f32, 0, 2], us = 1001)
     f.mindex.entries[2].offset = int64(getFileSize(dir / "metadata.sgy"))
     let bins = cdpBinning(1, 1)
     var acc: StackAccumulator[float32]
     acc.bruteStackInto(f, 0..<f.len, bins, vel)
+    proc consume(stack: sink StackAccumulator[float32]) =
+      doAssert stack.intervalUs == 1001, "dup lost the header interval"
+      doAssert stack.skipped == 1, "dup lost the skip count"
+      doAssert stack.failed == 1, "dup lost the decode failure count"
+    consume(acc)
     var copy = acc
     copy.merge(acc)
     acc.clear()
@@ -254,6 +267,7 @@ proc main*() =
     let res = acc.finishBruteStack(bins)
     doAssert res.intervalUs == 1001, "lost header interval"
     doAssert res.stacked == 2 and res.skipped == 2 and res.failed == 2, "lost batch counts"
+    doAssert acc.failed == 0, "finish retained the decode failure count"
     f.close()
 
   block corrections:
@@ -280,6 +294,68 @@ proc main*() =
     doAssert res.fold[0, 3] == 2 and res.fold[0, 8] == 2 and res.fold[0, 6] == 0
     doAssert res.stacked == 4 and res.skipped == 0
     f.close()
+
+  block shifts_outside_the_recording:
+    var f = impulses("shift-limits", [2'f32])
+    let bins = cdpBinning(1, 1)
+    for shift in [-17, -16, 16, 17, low(int), high(int)]:
+      let edits = [TraceCorrection(shiftSamples: shift)]
+      for listed in [false, true]:
+        var acc: StackAccumulator[float32]
+        if listed:
+          acc.bruteStackInto(f, [0], bins, vel, corrections = edits)
+        else:
+          acc.bruteStackInto(f, 0..0, bins, vel, corrections = edits)
+        let res = acc.finishBruteStack(bins)
+        doAssert res.stacked == 0 and res.skipped == 1 and res.failed == 0, $shift
+        for j in 0..<16:
+          doAssert res.data[0, j] == 0 and res.fold[0, j] == 0, $shift
+    f.close()
+
+  proc accumulatorLifecycle() =
+    var f = impulses("lifecycle", [0'f32, 2, 3])
+    var longer = impulses("lifecycle-longer", [4'f32], width = 20, us = 1000)
+    var closed = impulses("lifecycle-closed", [1'f32])
+    closed.close()
+    let bins = cdpBinning(1, 1)
+    let stop: Progress = proc (done, total: int64): bool {.gcsafe.} = false
+    var opts = initBruteStackOptions()
+    opts.chunkTraces = 1
+    for workers in [1, 8]:
+      opts.workers = workers
+      var acc: StackAccumulator[float32]
+      doAssertRaises SegCancelledError:
+        acc.bruteStackInto(f, 0..1, bins, vel, opts, progress = stop)
+      doAssert acc.dtMs == 0 and acc.samples == 0 and acc.bins == 0 and acc.intervalUs == 0 and
+        acc.skipped == 0 and acc.failed == 0, "first cancel left the accumulator shaped or counted"
+      doAssertRaises ValueError:
+        acc.bruteStackInto(closed, [0], bins, vel, opts)
+      doAssert acc.dtMs == 0 and acc.samples == 0 and acc.bins == 0 and acc.intervalUs == 0,
+        "closed first file left the accumulator shaped"
+      acc.bruteStackInto(longer, 0..0, bins, vel, opts)
+      let first = acc.finishBruteStack(bins)
+      doAssert first.data.shape == [1, 20] and first.data[0, 6] == 4
+      doAssert first.intervalUs == 1000 and first.stacked == 1 and first.skipped == 0
+      acc.bruteStackInto(f, [0], bins, vel, opts)
+      let res = acc.finishBruteStack(bins)
+      doAssert res.stacked == 0 and res.skipped == 1, "successful empty stack lost its counts"
+      doAssert acc.dtMs == 0 and acc.samples == 0 and acc.bins == 0 and acc.intervalUs == 0 and
+        acc.skipped == 0 and acc.failed == 0, "finish left the accumulator shaped or counted"
+
+      acc = initStackAccumulator[float32](1, 16, dt)
+      doAssertRaises SegCancelledError:
+        acc.bruteStackInto(f, [0, 1], bins, vel, opts, progress = stop)
+      doAssert acc.dtMs == dt and acc.skipped == 1, "cancel discarded an initialized stack"
+      acc = default(StackAccumulator[float32])
+      doAssertRaises SegCancelledError:
+        acc.bruteStackInto(f, [1, 2], bins, vel, opts,
+          [TraceCorrection(shiftSamples: 1), TraceCorrection()], stop)
+      doAssert acc.bins == 1 and acc.tracesAt(0) == 1, "cancel discarded a completed chunk"
+      doAssert acc.sumAt(0, 5) == 2 and acc.sumAt(0, 6) == 0
+    f.close()
+    longer.close()
+
+  accumulatorLifecycle()
 
   block refuses_before_adding:
     var f = impulses("seed", [2'f32, 1])

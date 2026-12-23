@@ -88,7 +88,7 @@
 ## trace and the stack) and each worker's flow scratch (`bruteStackMemory`
 ## estimates the total).
 
-import std/[atomics, math, options, tables]
+import std/[atomics, importutils, math, options, tables]
 import parseSEG
 import core/[basic, rows, timeshift, types, workspace]
 import pipeline
@@ -331,10 +331,11 @@ proc correctChunk[T](worker: int, samples: ptr UncheckedArray[T], rows, cols: in
     job.note(s, e.msg)
 
 proc stackChunk[T](acc: var StackAccumulator[T], c: PrefetchChunk[T],
-    binning: Binning, dtMs: float64) =
+    binning: Binning, dtMs: float64): bool =
   # On the calling thread: adds the corrected rows of a chunk to their bins,
   # in row order. Which rows are live and where they go is decided from the
   # keys again (the transform has no channel to say so but the samples).
+  privateAccess(StackAccumulator[T])
   if c.count == 0: return
   let meta = initChunkMeta(c.rows, dtMs, 0, c.failedRows)
   let b = rowBlock(c.samples)
@@ -350,6 +351,7 @@ proc stackChunk[T](acc: var StackAccumulator[T], c: PrefetchChunk[T],
           span.b + 1)
       if added:
         acc.addMidpoint(bin, meta.keys(r).cmpX, meta.keys(r).cmpY)
+        result = true
       else:
         inc acc.skipped
 
@@ -451,12 +453,16 @@ proc runStack[T](acc: var StackAccumulator[T], f: SeismicFile, sel: TraceSel,
   if job.velKind == velField:
     checkCovers(job.field[], opts.startMs, dtMs, samples)
   let plan = opts.flow.compile(T, dtMs, max(inSamples, 1))
-  if acc.dtMs == 0:
+  var resetOnFailure = acc.dtMs == 0
+  if resetOnFailure:
     acc = initStackAccumulator[T](binning.len, samples, dtMs, opts.startMs)
   elif acc.bins != binning.len or acc.samples != samples or
       not sameInterval(dtMs, acc.dtMs) or
       not (abs(opts.startMs - acc.startMs) <= 1e-9 * acc.dtMs):
     raise newException(ValueError, "bruteStackInto: bins, samples or time axis differ")
+  defer:
+    if resetOnFailure:
+      acc = default(StackAccumulator[T])
   # Everything the workers use is allocated here, on the calling thread.
   job.slots =
     if job.velKind == velFunction: 1
@@ -486,6 +492,7 @@ proc runStack[T](acc: var StackAccumulator[T], f: SeismicFile, sel: TraceSel,
   # of workers. (An accumulator per worker, merged at the end, held
   # `workers + 1` stacks and was slower with 8 workers than with 1 on a
   # stack of 40 000 bins: 846 against 583 ms, 5.7 against 1.3 GB.)
+  privateAccess(StackAccumulator[T])
   acc.intervalUs = intervalUs
   let total = int64(sel.len)
   var done = 0'i64
@@ -506,7 +513,7 @@ proc runStack[T](acc: var StackAccumulator[T], f: SeismicFile, sel: TraceSel,
     var c: PrefetchChunk[T]
     while p.nextInto(c) and not job.anyFailed.load:
       acc.failed += c.failed
-      stackChunk(acc, c, binning, dtMs)
+      resetOnFailure = not stackChunk(acc, c, binning, dtMs) and resetOnFailure
       done += int64(c.count)
       if progress != nil and done < total and not progress(done, total):
         raiseCancelled("bruteStack cancelled")
@@ -516,6 +523,7 @@ proc runStack[T](acc: var StackAccumulator[T], f: SeismicFile, sel: TraceSel,
       for i in 0 ..< s.msgLen: msg[i] = s.msg[i]
       raise newException(ValueError, "bruteStack: " & msg)
   if progress != nil: discard progress(total, total)
+  resetOnFailure = false
 
 proc bruteStackInto*[T](acc: var StackAccumulator[T], f: SeismicFile,
     traces: openArray[int], binning: Binning, velocity: VelocityField | VelocityFunction,
@@ -528,8 +536,11 @@ proc bruteStackInto*[T](acc: var StackAccumulator[T], f: SeismicFile,
   ## the call returns. Repeats with equal corrections count once per occurrence.
   ## Raises `ValueError` as `bruteStack`, also before adding for conflicting
   ## corrections to a repeated trace, bad polarity or correction count, or a
-  ## different bin count, sample count, interval or start. Cancellation leaves
-  ## completed chunks in the accumulator. Choose the normalization once at
+  ## different bin count, sample count, interval or start. If a first call
+  ## is cancelled or raises before stacking a trace, a default accumulator
+  ## stays unshaped. Otherwise cancellation or an error after reading starts
+  ## keeps completed chunks. Discard the accumulator or start from a copy
+  ## made before the call. Choose the normalization once at
   ## `finishBruteStack` (`opts.norm` is unused here).
   runStack(acc, f, TraceSel(listed: true, list: @traces), binning, velocity,
     opts, corrections, progress)
@@ -544,7 +555,7 @@ proc bruteStackInto*[T](acc: var StackAccumulator[T], f: SeismicFile,
 proc finishBruteStack*[T](acc: var StackAccumulator[T], binning: Binning,
     norm = fnFold): StackResult[T] =
   ## Normalizes the sums once and moves the tensors into the result, leaving
-  ## `acc` with no bins. Pass the binning used for every file. Raises
+  ## `acc` ready for a new stack. Pass the binning used for every file. Raises
   ## `ValueError` for a different bin count.
   if acc.bins != binning.len:
     raise newException(ValueError, "finishBruteStack: bin count differs")
@@ -559,6 +570,7 @@ proc finishBruteStack*[T](acc: var StackAccumulator[T], binning: Binning,
     result.cmpX[bin] = acc.cmpXAt(bin)
     result.cmpY[bin] = acc.cmpYAt(bin)
   acc.finishInto(result.data, result.fold, norm)
+  acc = default(StackAccumulator[T])
 
 proc bruteStack*(f: SeismicFile, T: typedesc[SampleType], traces: Slice[int],
     binning: Binning, velocity: VelocityField, opts = initBruteStackOptions(),
