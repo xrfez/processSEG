@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.19.0
 
+- Built and tested against parseSEG 0.27.0 (the lock moved from 0.25.1).
 - `expectedRange` skips negative and non-finite offsets before counting picks or indexing bins.
 - `bruteStackInto` adds selected traces from successive files to one accumulator,
   with optional polarity and whole-sample shifts on each recorded trace before datum
