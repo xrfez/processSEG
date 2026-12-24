@@ -75,13 +75,13 @@ type
 
   SweepPoint* = object
     ## A point of a table sweep: the frequency `fHz` at `tMs`.
-    tMs*: float64
-    fHz*: float64
+    tMs*: float64 ## Time in milliseconds from the start of the sweep.
+    fHz*: float64 ## Instantaneous frequency at this table point, in Hz.
 
   SweepSpec* = object
     ## A sweep; make one with `linearSweep`, `dbPerOctaveSweep`,
     ## `dbPerHzSweep`, `exponentialSweep` or `tableSweep`, which validate it.
-    law*: SweepLaw
+    law*: SweepLaw ## Frequency law that determines the sweep's instantaneous frequency.
     f1Hz*: float64 ## Frequency at the start (a table's first point).
     f2Hz*: float64 ## Frequency at the end (a table's last point).
     lengthMs*: float64 ## Sweep length `T`.
@@ -110,10 +110,12 @@ proc badSweep(msg: string) {.noinline, noreturn.} =
   raise newException(ValueError, msg)
 
 func sweepLen*(spec: SweepSpec): int {.raises: [].} =
-  ## The number of samples, `lengthMs / dtMs` (a valid spec's length is
-  ## a whole number of samples); 0 for a spec `validate` rejects for its
-  ## length or interval (an interval that is not finite and positive, a
-  ## length under one interval, not finite, or of more than 2³¹ samples).
+  ## Returns sample count from `lengthMs / dtMs`, with the last sample one
+  ## interval before the nominal end for valid specs. Fractional counts are
+  ## rounded down, with a 1e-6 sample tolerance near whole numbers.
+  ## Returns zero for an invalid interval or a count outside the supported
+  ## range of one through the largest int32 value. Use `validate` to
+  ## require a whole-sample duration.
   if not (spec.dtMs > 0 and spec.dtMs < Inf): return 0
   let steps = spec.lengthMs / spec.dtMs
   if steps >= 1 and steps <= float64(high(int32)): spec.lengthMs.samplesInLength(spec.dtMs) else: 0
@@ -130,7 +132,15 @@ proc checkFreq(f, limit, nyq: float64, what: string) =
       " Hz (maxNyquistFraction · Nyquist); raise maxNyquistFraction to allow it")
 
 proc validate*(spec: SweepSpec) =
-  ## Checks a sweep (module documentation). Raises `ValueError`.
+  ## Raises `ValueError` unless the interval is finite and positive and the
+  ## length is a finite whole number of samples (within 1e-6 samples) from one
+  ## through the maximum int32 count. Frequencies must be positive, at most
+  ## Nyquist and at most `maxNyquistFraction` times Nyquist (1e-12 relative
+  ## tolerance on the fraction limit). The fraction
+  ## must be in `(0, 1]`. Checks finite amplitude and start phase, ordered
+  ## table points spanning the sweep with matching end frequencies, and
+  ## valid non-overlapping tapers. The absolute spectral boost across the
+  ## band is limited to 300 dB for the octave law and 150 dB for the Hz law.
   if not (spec.dtMs > 0 and spec.dtMs < Inf):
     badSweep("dtMs must be finite and positive, got " & $spec.dtMs)
   if not (spec.lengthMs >= spec.dtMs and spec.lengthMs < Inf):
@@ -329,8 +339,9 @@ proc phasesInto(spec: SweepSpec, phase: var openArray[float64]) =
       phase[j] = 2 * PI * acc
 
 proc sweepInto*[T: SampleType](spec: SweepSpec, x: var openArray[T]) =
-  ## Fills `x` (`spec.sweepLen` samples) with the sweep. Raises `ValueError`
-  ## for an invalid spec or another length.
+  ## Writes `amplitude * taper * sin(φ)`, where φ is the start phase plus the
+  ## integral of angular frequency. Raises `ValueError` for an invalid spec
+  ## or a destination length different from `sweepLen(spec)`.
   spec.validate
   if x.len != spec.sweepLen:
     badSweep("the sweep has " & $spec.sweepLen & " samples, the buffer " & $x.len)
@@ -374,11 +385,12 @@ proc taperPrefix[T: SampleType](x: var openArray[T], dtMs, sweepMs: float64, t: 
 
 proc sweepHarmonicsInto*[T: SampleType](spec: SweepSpec, x: var openArray[T],
     harmonics: openArray[SweepHarmonic] = []) =
-  ## Fills `x` with the sweep plus `harmonics` (module documentation). Sample
-  ## `j` is at `j·dtMs`; samples past `lengthMs` are 0. An empty `harmonics`
-  ## on a buffer of `sweepLen` samples is `sweepInto`. Raises `ValueError`
-  ## for an invalid spec, an empty buffer, or a harmonic whose order is not
-  ## finite and positive or whose amplitude or phase is not finite.
+  ## Writes the specified sinusoidal terms with the sweep's amplitude and
+  ## tapers. With no terms, writes the fundamental. A term other than order
+  ## one is omitted at samples where its instantaneous frequency reaches
+  ## Nyquist. A short buffer takes the prefix. Samples after the sweep are
+  ## zero. Raises `ValueError` for an invalid spec, an empty buffer, a
+  ## non-positive or non-finite order, or a non-finite amplitude or phase.
   spec.validate
   if x.len < 1:
     badSweep("a sweep buffer needs at least one sample, got " & $x.len)

@@ -261,17 +261,16 @@ proc measureShape*[T: SampleType](x: openArray[T]; track: SweepTrack; dtMs: floa
     result.why = srNoPhase
 
 func compareShapes*(plan, pilot: SweepShape; traceEndMs: float64): ShapeDiff {.raises: [].} =
-  ## Whether the recorded pilot's sweep `pilot` is the stored reference's `plan`: which of
-  ## the length (within one tracked step, `SweepLengthShare` of the plan's length and
-  ## `SweepLengthFloorMs`, the most of them), the start and the end frequency (within
-  ## `SweepHzSteps` of a step's change, `SweepHzFloor` and `SweepBandShare` of the plan's
-  ## band, the most of them) differ, and whether the pilot `fails`: it is another sweep, as a
-  ## failing plan check is, whatever its phase where the two overlap. An end read outside the
-  ## traces is no reading of the sweep's, and fails nothing (nor does the length): the
-  ## pilot's end where its envelope is still up within one step of `traceEndMs` (the traces'
-  ## end, the shortest of the pilot and the force traces: they stop while the sweep runs; a
-  ## sweep that stops with no taper before them is read), or its start taken on to before the
-  ## row's first sample (a taper that is not cos²). All false when either is not read.
+  ## Compares the measured pilot and plan sweeps. The length tolerance is
+  ## the largest of one tracked step, 1% of the plan duration and 50 ms.
+  ## For either end frequency, it is the largest of the frequency change
+  ## during one step at that end, 1% of the plan band and 0.5 Hz. The larger
+  ## of the two sweeps' step measures sets each step-based tolerance.
+  ## `fails` counts a length difference only if both ends were read. A start
+  ## earlier than one step before sample zero or an end still loud within one
+  ## step of `traceEndMs` suppresses failure for that frequency. The raw
+  ## difference flags still compare the measured values. All flags are false
+  ## if either sweep shape was unread.
   if plan.why != srNone or pilot.why != srNone: return ShapeDiff()
   let step = max(plan.stepMs, pilot.stepMs)
   let hzFloor = max(SweepHzFloor, SweepBandShare * abs(plan.endHz - plan.startHz))

@@ -86,9 +86,10 @@ type
   RecordStackParams* = object
     ## What a `RecordStack` does; see the module documentation. The window,
     ## weight, floor and clip apply to `rsDiversity` only.
-    mode*: RecordStackMode = rsVertical
+    mode*: RecordStackMode = rsVertical ## Selects an unweighted sum or a diversity stack.
     windowMs*: float64 = 128 ## The power window, centred on each sample.
     weight*: DiversityWeight = dwInversePower
+      ## Selects inverse power or inverse squared power for diversity stacking.
     powerFloor*: float64 = 0.01 ## Relative to the trace's median window power; 0: none.
     clipLevel*: float64 = 0 ## Relative to √(median window power); 0 or Inf: none.
 

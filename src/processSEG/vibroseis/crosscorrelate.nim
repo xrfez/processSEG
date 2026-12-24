@@ -76,12 +76,15 @@ proc badPlan(msg: string) {.noinline, noreturn.} =
 
 proc initCrossCorrelationPlan*(T: typedesc[SampleType], maxLagMs, dtMs: float64,
     samples: int, taperFraction = 0.1, nfft = 0): CrossCorrelationPlan[T] =
-  ## A plan correlating rows of up to `samples` samples at `dtMs` over the
-  ## lags within `maxLagMs` of zero; the lag window's spectrum has `nfft`
-  ## points (0: the next power of two of `2L + 1`). Raises `ValueError` for a
-  ## `dtMs` that is not finite and positive, `samples < 2`, a `maxLagMs` under
-  ## one sample or of `samples` and more, a `taperFraction` outside 0 .. 0.5,
-  ## or an `nfft` below `2L + 1` or not 2·3·5-smooth.
+  ## Plans a linear FFT correlation for rows up to `samples` samples, at a
+  ## sample interval of `dtMs` milliseconds. Lags run from minus to plus
+  ## `round(maxLagMs / dtMs)` samples. The lag spectrum uses a Tukey taper
+  ## over `taperFraction` of the lag window at each end. With `nfft = 0`,
+  ## uses the next power of two fitting the window. Raises `ValueError` for
+  ## a non-positive or non-finite interval, fewer than two samples, a lag
+  ## shorter than one interval or rounding to at least `samples`, an invalid
+  ## taper fraction (allowed `0 .. 0.5`), or an FFT length shorter than the
+  ## window or with prime factors other than 2, 3 and 5.
   if not (dtMs > 0 and dtMs < Inf): badPlan("dtMs must be finite and positive, got " & $dtMs)
   if samples < 2: badPlan("a cross-correlation needs samples ≥ 2, got " & $samples)
   if not (maxLagMs >= dtMs and maxLagMs < Inf):
@@ -282,16 +285,19 @@ proc correlate[T](cp: CrossCorrelationPlan[T], x, reference: openArray[T],
 proc crossCorrelateInto*[T: SampleType](cp: CrossCorrelationPlan[T], x,
     reference: openArray[T], lags: var openArray[T], ws: var Workspace,
     norm = cnCoefficient) {.raises: [].} =
-  ## The correlation of `x` with `reference` (each at most `samples` values,
-  ## zeros after) at the lags `−L .. L` into `lags` (`cp.lags` values; lag of
-  ## `lags[i]`: `cp.lagMs(i)`), scaled by `norm`. `ws` holds
-  ## `cp.workspaceSize`; other lengths are an `AssertionDefect`.
+  ## Writes the sum of `x[j + m] * reference[j]` for each lag `m`, scaled
+  ## by `norm`. A delayed signal peaks at positive lag. Each input has up
+  ## to `samples` values with zeros beyond it. A zero denominator gives NaN
+  ## lags. With `cnNone`, a zero row gives zero. Use `cp.lags` outputs and `cp.workspaceSize`
+  ## scratch. Invalid lengths or insufficient scratch raise `AssertionDefect`.
   cp.correlate(x, reference, lags, nil, ws, norm)
 
 proc crossCorrelateInto*[T: SampleType](cp: CrossCorrelationPlan[T], x,
     reference: openArray[T], lags, envelope: var openArray[T], ws: var Workspace,
     norm = cnCoefficient) {.raises: [].} =
-  ## The correlation and its envelope (`cp.lags` values each).
+  ## Writes the correlation and the modulus of its analytic signal, with
+  ## `cp.lags` entries in each buffer. Uses the same normalization and
+  ## scratch as the overload without an envelope.
   doAssert envelope.len == cp.lags, "envelope needs 2·maxLag + 1 values"
   cp.correlate(x, reference, lags, cast[ptr UncheckedArray[T]](addr envelope[0]), ws, norm)
 

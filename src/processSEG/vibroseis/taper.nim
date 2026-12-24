@@ -46,7 +46,7 @@ import kaiser
 
 type
   TaperShape* = enum
-    ## The shape of a sweep taper ramp (module documentation).
+    ## Selects the rising ramp of a window for either sweep end.
     tpLinear         ## `x`
     tpCosine         ## `sin(πx/2)`
     tpCos2           ## `sin²(πx/2)`, Hann
@@ -61,9 +61,9 @@ type
     ## The ramps at the two ends of a sweep: lengths in ms (0 or NaN: none)
     ## and one shape for both. Make with `initSweepTaper`, or as an object:
     ## a `param` left out is the shape's default.
-    startMs*: float64
-    endMs*: float64
-    shape*: TaperShape
+    startMs*: float64 ## Starting ramp length in milliseconds. Zero or NaN disables the ramp.
+    endMs*: float64 ## Ending ramp length in milliseconds. Zero or NaN disables the ramp.
+    shape*: TaperShape ## Ramp shape shared by both ends.
     param*: float64 = NaN ## β (Kaiser), σ (Gaussian) or p (power); NaN: the shape's default.
 
 func defaultParam(shape: TaperShape): float64 =
@@ -77,8 +77,9 @@ proc badTaper(msg: string) {.noinline, noreturn.} =
   raise newException(ValueError, msg)
 
 proc validate*(t: SweepTaper) =
-  ## Checks the lengths (≥ 0 or NaN) and the shape's parameter (NaN: its
-  ## default, which is valid). Raises `ValueError`.
+  ## Raises `ValueError` for a length other than finite nonnegative ms or NaN.
+  ## NaN parameters use the shape's default. Kaiser β must be in `0 .. 50`.
+  ## Gaussian σ and the power exponent must be finite and positive.
   for (name, v) in [("startMs", t.startMs), ("endMs", t.endMs)]:
     if not v.isNaN and not (v >= 0 and v < Inf):
       badTaper("a taper " & name & " must be ≥ 0 and finite (or NaN for none), got " & $v)

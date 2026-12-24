@@ -69,13 +69,14 @@ type
 
   TopReading* = object
     ## `hz` NaN: no reading. `endMs` is where the sweep is taken to end (its top-frequency end).
-    hz*: float64
-    uncertaintyHz*: float64 = Inf
-    uncertain*: bool
+    hz*: float64                  ## Estimated highest sweep frequency in Hz. NaN when unavailable.
+    uncertaintyHz*: float64 = Inf ## Three standard errors in Hz. Inf when there is no reading.
+    uncertain*: bool              ## Whether the estimate is marked uncertain.
     endMs*: float64 = NaN
-    lastMs*: float64 = NaN  ## the last point of the fall that was fitted
-    rateHzS*: float64 = NaN ## the sweep's rate at its end, Hz per second
-    why*: TopReason         ## `tpNone` when the reading is sure enough
+      ## Extrapolated time of the top-frequency end, in ms from sample zero.
+    lastMs*: float64 = NaN        ## the last point of the fall that was fitted
+    rateHzS*: float64 = NaN       ## the sweep's rate at its end, Hz per second
+    why*: TopReason               ## `tpNone` when the reading is sure enough
 
 proc badParams(msg: string) {.noinline, noreturn.} =
   raise newException(ValueError, msg)
@@ -260,10 +261,12 @@ func shapeAmp(sine: bool; q, y: float64): float64 =
 
 proc readTop*(x: openArray[float32]; dtMs: float64; track: SweepTrack;
     extent: SweepExtent): TopReading =
-  ## The reference's top frequency: the end of the sweep where its frequency is highest.
-  ## `x` is the reference's samples (the first at 0 ms), `track` its frequency track and
-  ## `extent` its measured sweep and flat part (where the plateau is; no shape is assumed).
-  ## Raises `ValueError` when `track.timeMs` and `track.referenceHz` differ in length.
+  ## Estimates the highest frequency from the end of the reference where the
+  ## frequency is highest. Fits the fall of its envelope without fixing a ramp
+  ## shape and extrapolates the frequency track to that end. Times in `track`
+  ## and `extent` are in ms from sample zero of `x`. Allocates scratch each
+  ## call. Raises `ValueError` if track times and reference frequencies have
+  ## different lengths.
   if track.timeMs.len != track.referenceHz.len:
     badParams("readTop: " & $track.timeMs.len & " timeMs, " &
       $track.referenceHz.len & " referenceHz")

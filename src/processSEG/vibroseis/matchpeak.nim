@@ -37,16 +37,16 @@ const
     ## ... when at least this much of the lags computed lie there; otherwise
     ## the coefficient alone decides.
   PreciseShiftPeakToSidelobe* = 20.0
-    ## A shift is given to 0.1 ms above this ratio.
+    ## Sidelobe ratio at or above which a peak that meets `NoClearMatch` can
+    ## be shown to 0.1 ms.
   PreciseShiftMatch* = 0.7
-    ## ... or at this match (a clean narrow-band trace has a broad envelope and
-    ## a low ratio but a coefficient near 1); otherwise to the whole millisecond
-    ## (`Match.about`).
+    ## Match level at or above which a clear interior peak can be shown to
+    ## 0.1 ms even without a precise sidelobe ratio. See `Match.about`.
 
 type
   MatchVerdict* = enum
     ## Whether a correlation envelope has a usable peak.
-    mvNothing ## No finite sample to go by.
+    mvNothing ## Empty envelope or all samples NaN.
     mvNoPeak  ## The peak is at an end of the lags: the shift is past them.
     mvWeak    ## Under `NoClearMatch`, and not `ClearPeakToSidelobe` times the level elsewhere.
     mvClear   ## A clear peak, not at an end of the lags.
@@ -54,6 +54,8 @@ type
   Match* = object
     ## The match, the time shift and the rotation read from one correlation.
     verdict*: MatchVerdict
+      ## Whether the envelope has a clear interior peak, a weak or boundary peak,
+      ## or no usable samples.
     match*: float64
       ## The envelope's peak, at most 1; NaN for `mvNothing`.
     shiftMs*: float64
@@ -67,8 +69,9 @@ type
     sidelobe*: float64
       ## The peak over the envelope's RMS elsewhere; NaN when not known.
     about*: bool
-      ## The shift is only good to a millisecond (clear by the ratio alone, or
-      ## a ratio under `PreciseShiftPeakToSidelobe`).
+      ## Use coarser display precision for a shift that is clear by the
+      ## ratio alone, or whose peak and ratio both miss the precise thresholds.
+      ## The stored shift is unrounded.
 
 proc badParams(msg: string) {.noinline, noreturn.} =
   raise newException(ValueError, msg)
@@ -108,12 +111,13 @@ func sidelobeRatio(envelope, lagsMs: openArray[float64], best: int,
   result = if rms > 0: peak / rms else: Inf
 
 proc matchOf*(envelope, lagsMs: openArray[float64]): Match =
-  ## The match and the shift from a correlation's envelope against its lags
-  ## (ms, evenly spaced, one per envelope sample). NaN values are not looked
-  ## at. A peak is clear at `NoClearMatch`, or at `ClearPeakToSidelobe` times
-  ## the envelope elsewhere; that is checked before the peak's place, so noise
-  ## peaking on the last lag is no clear match, not no peak.
-  ## Raises `ValueError` when `envelope` and `lagsMs` differ in length.
+  ## Reads a fractional-sample peak in a correlation envelope on an evenly
+  ## spaced millisecond lag axis. Skips NaNs. A peak passes the clear test at
+  ## `NoClearMatch` or at `ClearPeakToSidelobe` times the RMS outside the
+  ## exclusion gap when enough sidelobe span is available. A weak boundary
+  ## peak reports `mvWeak`. A boundary peak that passes reports `mvNoPeak`.
+  ## A clear interior peak supplies an unrounded shift. `about` indicates
+  ## coarser display precision. Raises `ValueError` for differing lengths.
   if envelope.len != lagsMs.len:
     badParams("matchOf: " & $envelope.len & " envelope, " & $lagsMs.len & " lagsMs")
   result = Match(verdict: mvNothing, match: NaN, shiftMs: NaN, rotationDeg: NaN, at: -1,
@@ -155,11 +159,11 @@ proc rotationPhase(c: openArray[float32], dtMs: float64, at: int, offset: float6
     discard
 
 proc rotationOf*(c: openArray[float32], dtMs: float64, at: int, offset: float64): float64 =
-  ## The phase turn (degrees) of the correlation `c` (float32, over every lag,
-  ## lag 0 in the middle) at its peak: the argument of its analytic signal at
-  ## sample `at`, taken `offset` (within half a sample) towards the next one
-  ## by its phase's step. NaN when it cannot be read, including a `dtMs` that
-  ## is not finite or not greater than 0. Allocates a Hilbert plan,
-  ## a workspace and the analytic buffers.
+  ## Returns the analytic phase in degrees at the fractional peak of a
+  ## float32 correlation with zero lag at its centre. Interpolates from
+  ## sample `at` toward the previous sample for negative `offset` and the
+  ## next one for positive `offset`. Returns NaN when the phase is unavailable,
+  ## an index is out of bounds or `dtMs` is non-positive or non-finite.
+  ## Allocates a Hilbert plan, workspace and analytic buffers.
   var ws = initWorkspace()
   result = rotationPhase(c, dtMs, at, offset, ws)

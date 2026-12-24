@@ -1,9 +1,8 @@
-## Vibrator QC of a record (`analyzeVibrators`): for each vibrator unit, its
-## reference (the pilot), ground force (GF), reaction-mass (M) and baseplate
-## (B) accelerations, as the caller assigns them to rows; the ground force
-## generated from M and B; every measure of `sweeptrack` against the unit's
-## reference; and, where the caller sets limits, the points beyond them and a
-## summary per signal. The viewer draws; this module fills its buffers.
+## Tracks each vibrator's ground force, reaction-mass acceleration and
+## baseplate acceleration against its reference. The caller assigns input
+## rows. `analyzeVibrators` also tracks the ground force formed from the two
+## accelerations, flags points outside the supplied limits and summarizes
+## the measured signals.
 ##
 ## ```nim
 ## let tp = initSweepTrackPlan(float32, TrackParams(), dtMs = 1, samples = 8001)
@@ -149,9 +148,11 @@ type
       ## force generated from them; not the reference).
 
   VibUnit* = object
-    ## One vibrator unit's rows and constants; see the module documentation.
+    ## One vibrator unit's input rows, physical units, sensitivities,
+    ## polarities and masses. Supply a reference row and use −1 for an
+    ## absent optional role.
     rows*: array[VibRole, int] = [vsReference: -1, vsGroundForce: -1, vsMass: -1,
-      vsBaseplate: -1]   ## Each role's row in the block; −1: none.
+      vsBaseplate: -1] ## Each role's row in the block; −1: none.
     units*: array[VibRole, AmplitudeUnit]
       ## The unit each row is in as passed (`auRecorded` by default).
     sensitivity*: array[VibRole, Sensitivity]
@@ -220,9 +221,10 @@ type
       ## or automatic: `analyzeVibrators` sets it; `summarize` leaves it false).
 
   UnitSignature*[T: SampleType] = object
-    ## The measures of one unit; see the module documentation. Filled by
-    ## `analyzeVibrators`, which sizes it on its first call and refills it
-    ## after.
+    ## Results for one vibrator unit. Includes the input and formed signals,
+    ## the reference and tracks, per-point limit flags and judged masks,
+    ## summaries and applied polarity reversals. Limit values apply to the
+    ## recorded and generated ground forces.
     signals*: set[VibSignal] ## The signals the unit has (its roles with a row, and the generated force).
     reference*: SweepReference ## The unit's prepared reference.
     tracks*: array[VibSignal, SweepTrack] ## Each signal's measures (all NaN for one it has not).
