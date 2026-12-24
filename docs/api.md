@@ -363,6 +363,14 @@ auxiliary rows go to volts (`scaleAuxiliary`); failed rows are not touched. Guid
 | `field.vrmsAt(location, tMs)`, `field.vrmsAt(inline, crossline, tMs)`, `field.vrmsInto(location \| inline, crossline, startMs, dtMs, vrms)` | Interpolated RMS velocity (NaN for the other dimensionality or a NaN location). |
 | `VelocityPick` (`cdp`, `inline`, `crossline`, `velocity`) | A function at one place, as a velocity file holds it. |
 
+## velocity/places
+
+| Proc | What |
+|---|---|
+| `VelocityPlace` (`x`, `y`, `velocity`), `VelocityPlaces`, `initVelocityPlaces(places)` | Prepares Delaunay triangles for RMS velocity functions at survey map coordinates in common distance units. Raises `ValueError` for empty input, nonfinite coordinates, default functions or coincident coordinates. |
+| `triangles(places)` | Counterclockwise triangles as triples of original input indices. Collinear places have no triangles. |
+| `weightsAt(places, x, y)`, `PlaceWeights` (`count`, `indices`, `weights`) | The first `count` entries give up to three input places and positive weights that sum to one up to roundoff. Uses barycentric weights inside, the nearest hull edge or corner outside, adjacent places on a line, and weight one for a single place. Raises `ValueError` for nonfinite queries or default `VelocityPlaces`. |
+
 ## velocity/formats: VELF, HANDVEL, CSV
 
 | Proc | What |

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Inspect Delaunay triangles and interpolation weights for scattered velocity
+  places. Outside the hull use the nearest edge or corner.
+
 ## 0.21.0
 
 - Built and tested against parseSEG 0.28.0 (the lock moved from 0.27.0).

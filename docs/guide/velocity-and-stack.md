@@ -69,6 +69,16 @@ doAssertRaises ValueError:              # errors name the line
   discard parseVelocities("HANDVEL 1\n0 1500 500\n")
 ```
 
+## Scattered velocity places
+
+Use `initVelocityPlaces` to prepare the picked RMS functions in map coordinates.
+It builds Delaunay triangles that you can inspect with `triangles`. At a query
+point, `weightsAt` gives the input indices and interpolation weights.
+Inside a triangle the weights are barycentric. Outside the hull the weights
+come from the nearest point on an edge or corner. Collinear places use the two
+neighbours of the projected point on the line, and a single place applies
+everywhere. Coincident coordinates raise an error identifying both input indices.
+
 ## Moveout overlays
 
 The viewer draws ticks over a gather to check geometry and velocities. A `Moveout` is a
