@@ -12,6 +12,8 @@
   Any other constant, one to volts included, leaves the scale as it was.
 - CI builds the container of `contrib/devcontainer` and runs the tests inside it, and
   a test keeps its Nim version and system packages in step with CI.
+- Docker build instructions pass the host user's UID and GID, including when those IDs
+  are already in use in the base image.
 
 ## 0.20.0
 

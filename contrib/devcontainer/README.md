@@ -17,7 +17,10 @@ nothing more. Put it where you need it; here only CI builds it, to run the tests
 
 ## With Docker alone
 
-    docker build -t processseg-dev contrib/devcontainer
+Run these commands in a Unix shell (WSL on Windows).
+
+    docker build -t processseg-dev --build-arg USER_UID=$(id -u) --build-arg USER_GID=$(id -g) \
+      contrib/devcontainer
     docker run --rm -it -v "$PWD":/src -w /src processseg-dev bash
     atlas rep atlas.lock        # the dependencies, at the commits atlas.lock names
 
@@ -29,5 +32,5 @@ nothing more. Put it where you need it; here only CI builds it, to run the tests
     nim parseSEGTest            # parseSEG's own suite, in deps/parseSEG
     nim docs                    # the HTML documentation
 
-Another Nim version: `docker build --build-arg NIM_VERSION=2.4.2 ...`. Not included: zig (the
+Set `--build-arg NIM_VERSION=2.4.2` to build with a different Nim version. Not included: zig (the
 `zig*` build tasks need it) and clang's compiler-rt (`nim fuzz` needs it).

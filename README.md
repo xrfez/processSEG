@@ -121,10 +121,12 @@ atlas rep atlas.lock    # fresh clone: check out the pinned dependencies
 ```
 
 Without a local Nim, use the container in [`contrib/devcontainer`](contrib/devcontainer/README.md),
-with an editor or with Docker alone (then run `atlas rep atlas.lock` inside):
+with an editor or with Docker alone (then run `atlas rep atlas.lock` inside).
+Run the Docker command in a Unix shell (WSL on Windows).
 
 ```sh
-docker build -t processseg-dev contrib/devcontainer && docker run --rm -it -v "$PWD":/src -w /src processseg-dev bash
+docker build -t processseg-dev --build-arg USER_UID=$(id -u) --build-arg USER_GID=$(id -g) \
+  contrib/devcontainer && docker run --rm -it -v "$PWD":/src -w /src processseg-dev bash
 ```
 
 To add or change a dependency, edit the `requires` lines in `processSEG.nimble` (or run
