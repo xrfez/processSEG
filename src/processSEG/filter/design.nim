@@ -61,10 +61,11 @@ import ../fft/plan
 
 type
   Corners* = object
-    ## The corners of a cos² trapezoid, in Hz: `f1 < f2 ≤ f3 < f4`.
-    ## `f2 = 0` means no low cut (`f1 = f2 = 0`), `f3 = Inf` no high cut
-    ## (`f3 = f4 = Inf`).
-    f1*, f2*, f3*, f4*: float64
+    ## The corners of a cos² trapezoid in Hz. An active low ramp needs
+    ## `0 ≤ f1 < f2`, and an active high ramp needs `f3 < f4 < Inf`.
+    ## When both are active, `f2 ≤ f3`. Use `f1 = f2 = 0` to omit the low
+    ## cut or `f3 = f4 = Inf` to omit the high cut.
+    f1*, f2*, f3*, f4*: float64 ## Low stop, low pass, high pass, and high stop edges.
 
   ResponseKind* = enum
     ## The shape of a `FilterSpec`'s response.
@@ -73,21 +74,21 @@ type
 
   Notch* = object
     ## A notch: gain 0 at `freqHz`, 1 at `freqHz ± widthHz/2`.
-    freqHz*, widthHz*: float64
+    freqHz*, widthHz*: float64 ## Centre and full width of the notch in Hz.
 
   FilterSpec* = object
     ## A zero-phase response; see the module documentation. Build it with
     ## `bandPass`, `lowCut`, `highCut` or the `butter*` procs, then
     ## optionally `withNotch` and `withZeroDc`. `initFilterPlan` validates it
     ## against the sample interval.
-    notches*: seq[Notch]
+    notches*: seq[Notch] ## Notch gains multiplied into the base response.
     zeroDc*: bool ## set bin 0 to 0 when applying
     case kind*: ResponseKind
     of rkTrapezoid:
-      corners*: Corners
+      corners*: Corners ## Passband and stopband edges of the trapezoid.
     of rkButterworth:
-      lowHz*, lowSlope*: float64 ## low-cut corner (−6 dB) and slope; `lowHz = 0`: none
-      highHz*, highSlope*: float64 ## high-cut corner and slope; `highHz = Inf`: none
+      lowHz*, lowSlope*: float64 ## Low-cut corner in Hz and slope in dB/octave. 0 Hz omits it.
+      highHz*, highSlope*: float64 ## High-cut corner in Hz and slope in dB/octave. Inf omits it.
 
 const energyFraction* = 0.999
   ## The fraction of the impulse response's energy `impulseLength` keeps.
@@ -137,13 +138,15 @@ proc checkNotch(n: Notch) =
     badFilter("a notch width must be finite and > 0, got " & $n.widthHz)
 
 func nyquistHz*(dtMs: float64): float64 {.inline, raises: [].} =
-  ## The Nyquist frequency at `dtMs`, in Hz.
+  ## The Nyquist frequency in Hz, `500 / dtMs` for a sample interval in ms.
   500 / dtMs
 
 proc validate*(spec: FilterSpec, dtMs: float64) =
-  ## Checks `spec` (its fields are public, so it may have been built by hand)
-  ## and that every corner and notch is below Nyquist at `dtMs`. Raises
-  ## `ValueError` otherwise.
+  ## Checks a response at a finite positive sample interval `dtMs` in ms.
+  ## Active Butterworth corners, the trapezoid low passband edge `f2`, and
+  ## notch centres must be strictly below Nyquist. The high stopband edge
+  ## `f4` may equal Nyquist. Raises `ValueError` for an invalid interval,
+  ## corner, slope or notch.
   if not (dtMs > 0 and dtMs < Inf):
     badFilter("dtMs must be finite and > 0, got " & $dtMs)
   let nyq = nyquistHz(dtMs)
@@ -181,37 +184,44 @@ proc bandPass*(c: Corners): FilterSpec =
   FilterSpec(kind: rkTrapezoid, corners: c)
 
 proc lowCut*(f1, f2: float64): FilterSpec =
-  ## A cos² low-cut: 0 up to `f1`, 1 from `f2` (Hz).
+  ## A cos² low-cut in Hz, with gain 0 through `f1` and 1 from `f2`.
+  ## Set both corners to 0 to omit the low cut. An invalid pair raises
+  ## `ValueError` (see `Corners`).
   bandPass(Corners(f1: f1, f2: f2, f3: Inf, f4: Inf))
 
 proc highCut*(f3, f4: float64): FilterSpec =
-  ## A cos² high-cut: 1 up to `f3`, 0 from `f4` (Hz).
+  ## A cos² high-cut in Hz, with gain 1 through `f3` and 0 from `f4`.
+  ## Set both corners to Inf to omit the high cut. An invalid pair raises
+  ## `ValueError` (see `Corners`).
   bandPass(Corners(f1: 0, f2: 0, f3: f3, f4: f4))
 
 proc butterBandPass*(lowHz, highHz: float64, slopeDbPerOctave = 24.0,
     highSlopeDbPerOctave = NaN): FilterSpec =
-  ## A Butterworth band-pass with −6 dB corners `lowHz` and `highHz`, both
-  ## sides at the effective `slopeDbPerOctave` unless `highSlopeDbPerOctave`
-  ## is given. Raises `ValueError` for corners out of order or a slope that is
-  ## not finite and positive.
+  ## Combines Butterworth edges at `lowHz` and `highHz`, each −6 dB on its own.
+  ## Slopes are effective dB/octave. A NaN high slope uses `slopeDbPerOctave`
+  ## for both sides. Set `lowHz` to 0 or `highHz` to Inf to omit that edge.
+  ## Raises `ValueError` for invalid corners or a nonfinite or nonpositive
+  ## active slope. Use with `FilterPlan` or a compatible `IirPlan`.
   let hs = if highSlopeDbPerOctave.isNaN: slopeDbPerOctave else: highSlopeDbPerOctave
   checkButter(lowHz, slopeDbPerOctave, highHz, hs)
   FilterSpec(kind: rkButterworth, lowHz: lowHz, lowSlope: slopeDbPerOctave,
     highHz: highHz, highSlope: hs)
 
 proc butterLowCut*(hz: float64, slopeDbPerOctave = 24.0): FilterSpec =
-  ## A Butterworth low-cut with its −6 dB corner at `hz` (> 0).
+  ## A Butterworth low cut with its −6 dB corner at `hz` and an effective
+  ## slope in dB/octave. Raises `ValueError` unless both are finite and positive.
   if not (hz > 0): badFilter("a low-cut corner must be > 0, got " & $hz)
   butterBandPass(hz, Inf, slopeDbPerOctave, slopeDbPerOctave)
 
 proc butterHighCut*(hz: float64, slopeDbPerOctave = 24.0): FilterSpec =
-  ## A Butterworth high-cut with its −6 dB corner at `hz` (finite).
+  ## A Butterworth high cut with its −6 dB corner at `hz` and an effective
+  ## slope in dB/octave. Raises `ValueError` unless both are finite and positive.
   if not (hz < Inf): badFilter("a high-cut corner must be finite, got " & $hz)
   butterBandPass(0, hz, slopeDbPerOctave, slopeDbPerOctave)
 
 proc withNotch*(spec: sink FilterSpec, freqHz, widthHz: float64): FilterSpec =
-  ## `spec` with a notch at `freqHz` (module documentation). Raises
-  ## `ValueError` unless both are finite and positive.
+  ## Adds a notch centred at `freqHz`, with unit gain at `freqHz ± widthHz/2`.
+  ## Raises `ValueError` unless both frequency and width are finite and positive.
   let n = Notch(freqHz: freqHz, widthHz: widthHz)
   checkNotch(n)
   result = spec
@@ -351,12 +361,10 @@ func features(spec: FilterSpec): seq[FilterSpec] =
     result.add f
 
 proc impulseLength*(spec: FilterSpec, dtMs: float64): int =
-  ## The number of samples `L` on each side of the centre of the zero-phase
-  ## impulse response that hold `energyFraction` (99.9 %) of its energy
-  ## (module documentation); 0 for a flat response. Each edge and notch is
-  ## measured on its own (a low-cut alone, a high-cut alone, a notch alone),
-  ## and `L` is the longest: in a band-pass, the energy of the wide part
-  ## would hide the long tail of a narrow low ramp or notch. Each response is
+  ## The zoom margin `L` in samples per side. Measures the span containing
+  ## `energyFraction` (99.9%) of the zero-phase impulse energy of each edge
+  ## and notch in isolation and returns the longest span. A flat response
+  ## gives 0. Each response is
   ## sampled on a grid fine enough to resolve its ramp and long enough to
   ## hold its impulse (up to 2²⁴ points), and inverted with a float64 FFT.
   ## Raises `ValueError` for a `spec` that `validate` rejects, or a response

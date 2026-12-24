@@ -193,10 +193,12 @@ proc poles(slope: float64, perPole: float64, side: string): int =
 proc initIirPlan*(T: typedesc[SampleType], spec: FilterSpec, dtMs: float64,
     samples: int, phase = ipZero, trend = trLinear): IirPlan[T] =
   ## A Butterworth cascade for `spec` (a `butter*` spec without notches or
-  ## 0 Hz suppression) on traces of up to `samples` samples at `dtMs`.
+  ## 0 Hz suppression) on traces of up to `samples` samples at `dtMs` ms.
+  ## Minimum-phase filtering restores a removed linear trend with the
+  ## cascade's DC gain and its DC slope correction.
   ## Raises `ValueError` for another spec, a slope that is not a multiple of
-  ## 12 dB/octave (zero phase) or 6 (minimum phase), `samples < 1`, or what
-  ## `validate` rejects.
+  ## 12 dB/octave (zero phase) or 6 (minimum phase) within 1..32 poles per
+  ## active edge, `samples < 1`, or what `validate` rejects.
   if samples < 1: badIir("an IIR plan needs samples ≥ 1, got " & $samples)
   spec.validate(dtMs)
   if spec.kind != rkButterworth:
@@ -250,7 +252,7 @@ func samples*[T](plan: IirPlan[T]): int {.inline, raises: [].} =
   plan.samples
 
 func dtMs*[T](plan: IirPlan[T]): float64 {.inline, raises: [].} =
-  ## The sample interval the plan was built for.
+  ## The plan's sample interval in ms.
   plan.dtMs
 
 func phase*[T](plan: IirPlan[T]): IirPhase {.inline, raises: [].} =
