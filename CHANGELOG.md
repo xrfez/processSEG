@@ -4,6 +4,8 @@
 
 - `lowOutlierLimit` computes a lower cutoff from the median and median absolute deviation
   of caller-supplied values.
+- `positionUnitMismatch` and `commonShift` compare paired station positions for a feet/metres
+  mismatch or a shared horizontal shift and report the agreeing and usable pair counts.
 - `FoldOptions.offsetClass` and `FoldOptions.azimuthSector` classify trace keys or caller-supplied
   offsets and bearings using the same rules as the fold map.
 
