@@ -17,7 +17,25 @@ and the [test conditions and results](bench/README.md#filters).
 
 ## Install
 
-Requires Nim 2.4.0 or later. Clone the repository and fetch its pinned dependencies into `deps/`.
+Requires Nim 2.4.0 or later.
+
+### Use processSEG in your program
+
+From your project's directory, add the dependency with [Atlas](https://github.com/nim-lang/atlas).
+
+```sh
+atlas use https://github.com/xrfez/processSEG
+```
+
+You can also declare the dependency in your project's `.nimble` file.
+
+```nim fragment
+requires "https://github.com/xrfez/processSEG"
+```
+
+### Work on a clone
+
+Clone the repository and fetch its pinned dependencies into `deps/`.
 
 ```sh
 git clone https://github.com/xrfez/processSEG.git
@@ -25,7 +43,9 @@ cd processSEG
 atlas rep atlas.lock
 ```
 
-Add `src/` to your Nim search path. The checkout's `nim.cfg` supplies the dependency paths.
+For a program in the checkout, add `--path:src` to the Nim command. The checkout's
+`nim.cfg` supplies the dependency paths. See the
+[development guide](docs/guide/development.md) for build and test commands.
 Without a local Nim, use the container in [`contrib/devcontainer`](contrib/devcontainer/README.md),
 with an editor or with Docker alone (then run `atlas rep atlas.lock` inside).
 
