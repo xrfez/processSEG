@@ -72,10 +72,14 @@ type
     pkGrid = "inline/crossline"
     pkMap = "x/y"
 
-const MinPickVelocity* = 100.0
-  ## The least velocity a pick file may hold, in distance units per second.
-  ## Readers and writers refuse smaller velocities (see the module
-  ## documentation).
+const
+  MinPickVelocity* = 100.0
+    ## The least velocity a pick file may hold, in distance units per second.
+    ## Readers and writers refuse smaller velocities (see the module
+    ## documentation).
+  ColumnWidth = 8 # of every number and card name in a written HANDVEL or VELF file
+  HandvelPairs = 4 # a line
+  VelfPairs = 3 # a card: a fourth would reach columns 73-80, the sequence number's
 
 proc parseError(line: int, msg: string) {.noinline, noreturn.} =
   raise newException(ValueError, "line " & $line & ": " & msg)
@@ -108,7 +112,8 @@ proc numbers(tokens: openArray[string], line: int): seq[float64] =
       parseError(line, t.quoted & " is not a number")
 
 func num(x: float64): string =
-  ## `x` as written in a velocity file: 1001, not 1001.0.
+  ## `x` as written in a CSV file and in messages: the shortest digits that
+  ## read back as `x`, and 1001, not 1001.0.
   if x == floor(x) and abs(x) < 1e15: $int64(x) else: $x
 
 type Builder = object
@@ -336,39 +341,85 @@ proc readVelocities*(path: string): seq[VelocityPick] =
   ## cannot be read, and `ValueError` as the parsers.
   parseVelocities(readFile(path))
 
+proc pickError(pickNo: int, msg: string) {.noinline, noreturn.} =
+  raise newException(ValueError, "pick " & $pickNo & ": " & msg)
+
 proc placeKind(p: VelocityPick, pickNo: int): PlaceKind =
   let cdp = not p.cdp.isNaN
   let grid = not (p.inline.isNaN and p.crossline.isNaN)
   let mapPosition = not (p.x.isNaN and p.y.isNaN)
   if ord(cdp) + ord(grid) + ord(mapPosition) != 1:
-    raise newException(ValueError, "pick " & $pickNo &
-      " needs one place kind (CDP, inline/crossline or x/y)")
+    pickError(pickNo, "needs one place kind (CDP, inline/crossline or x/y)")
   if cdp: result = pkCdp
   elif grid: result = pkGrid
   else: result = pkMap
 
-func fileNumber(value: float64): string =
-  formatFloat(value, ffDefault, 17)
+func cardNumber(x: float64, what: string, pickNo: int, room = ColumnWidth - 1): string =
+  ## The whole number `x` right-aligned in a column of a HANDVEL or VELF
+  ## file. More than `room` characters are refused: they would touch the
+  ## number before.
+  let limit = float64(10 ^ room)
+  if x >= limit or x <= -limit / 10: # a minus sign takes one of the characters
+    pickError(pickNo, what & " " & num(x) & " does not fit the " & $ColumnWidth &
+      "-character columns of HANDVEL and VELF. Write CSV")
+  align($int64(x), ColumnWidth)
+
+func cardLocation(p: VelocityPick, kind: PlaceKind, pickNo: int): string =
+  ## The location's columns in a HANDVEL or VELF file.
+  let names = if kind == pkCdp: @["CDP"] else: @["inline", "crossline"]
+  let values = if kind == pkCdp: @[p.cdp] else: @[p.inline, p.crossline]
+  for i, x in values:
+    if x != round(x):
+      pickError(pickNo, names[i] & " " & num(x) &
+        " is not whole. HANDVEL and VELF hold whole numbers. Write CSV")
+    # A card name shorter than its column stands before the first number.
+    result.add cardNumber(x, names[i], pickNo, if i == 0: ColumnWidth else: ColumnWidth - 1)
+
+func cards(location: string, knots: openArray[VelocityKnot], format: VelocityFormat,
+    pickNo: int): string =
+  ## One function as HANDVEL lines or VELF cards, rounded to whole numbers.
+  let perLine = if format == vfHandvel: HandvelPairs else: VelfPairs
+  if format == vfHandvel: result = "HANDVEL".alignLeft(ColumnWidth) & location & "\n"
+  for i, k in knots:
+    if format == vfVelf and i mod perLine == 0:
+      result.add "VELF".alignLeft(ColumnWidth)
+      result.add(if i == 0: location else: spaces(ColumnWidth))
+    let tMs = round(k.tMs)
+    if i > 0 and tMs == round(knots[i - 1].tMs):
+      pickError(pickNo, "the times " & num(knots[i - 1].tMs) & " and " & num(k.tMs) &
+        " ms both round to " & num(tMs) & " ms. HANDVEL and VELF hold whole milliseconds. " &
+        "Write CSV")
+    result.add cardNumber(tMs, "time", pickNo)
+    result.add cardNumber(round(k.vrms), "velocity", pickNo)
+    if i mod perLine == perLine - 1 or i == knots.high: result.add "\n"
 
 proc writeVelocities*(picks: openArray[VelocityPick], format: VelocityFormat): string =
-  ## Writes picks as text, using 17 significant decimal digits for locations,
-  ## times in ms and velocities in distance units per second in each format.
-  ## HANDVEL uses CDP or inline/crossline. VELF uses whitespace-separated cards
-  ## in increasing CDP order. CSV also supports map positions with an `x,y`
-  ## header. An empty list gives empty text. Constants give one knot at 0 ms.
-  ## Raises `ValueError` for a gradient, a velocity below `MinPickVelocity`,
-  ## or a missing, non-finite, mixed, unsupported or duplicate location
-  ## (HANDVEL permits repeated blocks at the same location).
+  ## Writes picks as text: locations, times in ms and velocities in distance
+  ## units per second.
+  ##
+  ## CSV takes any location kind and writes the shortest digits that read back
+  ## as the same number. HANDVEL (CDP or inline/crossline) and VELF (CDP, in
+  ## increasing order) hold whole numbers right-aligned in 8-character columns,
+  ## as other programs read them, with up to 4 pairs a line in HANDVEL and 3 a
+  ## card in VELF. There a time is rounded to the nearest ms and a velocity to
+  ## the nearest unit, so each changes by at most 0.5.
+  ##
+  ## An empty list gives empty text. Constants give one knot at 0 ms. Raises
+  ## `ValueError` for a gradient, a velocity below `MinPickVelocity`, or a
+  ## missing, non-finite, mixed, unsupported or duplicate location (HANDVEL
+  ## permits repeated blocks at the same location). In HANDVEL and VELF also
+  ## for a location that is not whole, two times of one function that round to
+  ## the same ms, and a number too wide for its column: more than 7 characters,
+  ## or 8 for the CDP or inline.
   var kind = pkCdp
   var seen: HashSet[(float64, float64)]
-  var cards: seq[(float64, string)] = @[]
+  var sorted: seq[(float64, string)] = @[]
   for i, p in picks:
     let pickNo = i + 1
     let here = p.placeKind(pickNo)
     if i == 0: kind = here
     elif here != kind:
-      raise newException(ValueError, "pick " & $pickNo & " uses " & $here &
-        ". Use one place kind per file (" & $kind & ")")
+      pickError(pickNo, "uses " & $here & ". Use one place kind per file (" & $kind & ")")
     if (format == vfVelf and here != pkCdp) or (format == vfHandvel and here == pkMap):
       let name = if format == vfVelf: "VELF" else: "HANDVEL"
       raise newException(ValueError, name & " cannot write " & $here & " locations")
@@ -378,41 +429,32 @@ proc writeVelocities*(picks: openArray[VelocityPick], format: VelocityFormat): s
       of pkMap: (p.x, p.y)
     if first.classify in {fcNan, fcInf, fcNegInf} or
         second.classify in {fcNan, fcInf, fcNegInf}:
-      raise newException(ValueError, "pick " & $pickNo & " needs finite " &
-        $here & " coordinates")
+      pickError(pickNo, "needs finite " & $here & " coordinates")
     if format != vfHandvel and seen.containsOrIncl((first, second)):
-      raise newException(ValueError, "pick " & $pickNo & " repeats a " & $here & " location")
+      pickError(pickNo, "repeats a " & $here & " location")
     let knots = case p.velocity.kind
       of vkKnots: p.velocity.knots
       of vkConstant: @[VelocityKnot(tMs: 0, vrms: p.velocity.vrmsAt(0))]
-      of vkGradient:
-        raise newException(ValueError, "pick " & $pickNo & " is a gradient. A file needs RMS knots")
-    let separator = if format == vfCsv: "," else: " "
-    var location = fileNumber(first)
-    if here != pkCdp: location.add separator & fileNumber(second)
-    if i == 0 and format == vfCsv:
-      result = case here
-        of pkCdp: "cdp,tMs,vrms\n"
-        of pkGrid: "inline,crossline,tMs,vrms\n"
-        of pkMap: "x,y,tMs,vrms\n"
-    var lines = ""
-    if format == vfHandvel: lines = "HANDVEL " & location & "\n"
-    for j, k in knots:
+      of vkGradient: pickError(pickNo, "is a gradient. A file needs RMS knots")
+    for k in knots:
       if not (k.vrms >= MinPickVelocity):
-        raise newException(ValueError, "pick " & $pickNo & " needs a finite velocity of at least " &
-          num(MinPickVelocity) & " distance units per second, got " & num(k.vrms))
-      case format
-      of vfHandvel: discard
-      of vfVelf:
-        lines.add "VELF "
-        if j == 0: lines.add location & " "
-      of vfCsv: lines.add location & ","
-      lines.add fileNumber(k.tMs) & separator & fileNumber(k.vrms) & "\n"
-    if format == vfVelf: cards.add (p.cdp, lines)
-    else: result.add lines
-  if format == vfVelf:
-    cards.sort()
-    for (_, lines) in cards: result.add lines
+        pickError(pickNo, "needs a finite velocity of at least " & num(MinPickVelocity) &
+          " distance units per second, got " & num(k.vrms))
+    case format
+    of vfHandvel: result.add cards(p.cardLocation(here, pickNo), knots, format, pickNo)
+    of vfVelf: sorted.add (first, cards(p.cardLocation(here, pickNo), knots, format, pickNo))
+    of vfCsv:
+      if i == 0:
+        result = case here
+          of pkCdp: "cdp,tMs,vrms\n"
+          of pkGrid: "inline,crossline,tMs,vrms\n"
+          of pkMap: "x,y,tMs,vrms\n"
+      var location = num(first) & ","
+      if here != pkCdp: location.add num(second) & ","
+      for k in knots:
+        result.add location & num(k.tMs) & "," & num(k.vrms) & "\n"
+  sorted.sort()
+  for (_, lines) in sorted: result.add lines
 
 proc linkTarget(path: string): string =
   ## The file behind `path` when that is a symbolic link, or a chain of them:

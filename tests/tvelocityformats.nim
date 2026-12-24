@@ -1,12 +1,11 @@
 ## Velocity readers and writers by CDP, inline/crossline and map coordinates.
-## The old CSV reader stored x and y as inline and crossline. Removing the
-## format checks, numeric precision, rename, or cleanup breaks the corresponding
+## Seen to fail: the old CSV reader stored x and y as inline and crossline,
+## and read `y,x,…`, `x,tMs,vrms` and `x (m),y (m),…` as other kinds of place;
+## the old writer padded HANDVEL and VELF to 17 digits, made every file private
+## (0600), replaced a symbolic link by a file, and with `close` in place of
+## `closeChecked` put a file cut short by a full disk over the old one.
+## Removing the format checks, the rename or the cleanup breaks the
 ## round trips and refusal checks below.
-## The old writer made every file private (0600), replaced a symbolic link by a
-## file, and with `close` in place of `closeChecked` put a file cut short by a
-## full disk over the old one.
-## The reader took `y,x,…`, `x,tMs,vrms` and `x (m),y (m),…` for other kinds of
-## place.
 
 import std/[assertions, math, os, strutils, tempfiles]
 when defined(posix):
@@ -127,26 +126,99 @@ proc main*() =
 
   let f = rmsVelocity([knot(0, 100), knot(1.0000000000000002, 1500.125),
     knot(1.0000000000000004, 1500.0000000000002)])
+  let whole = rmsVelocity([knot(0, 1500), knot(500, 1800), knot(1000, 2100), knot(1500, 2300),
+    knot(2000, 2500)])
   let cdp = VelocityPick(cdp: 17.000000000000004, inline: NaN, crossline: NaN, velocity: f)
-  let grid = VelocityPick(cdp: NaN, inline: 17, crossline: 2, velocity: f)
+  let grid = VelocityPick(cdp: NaN, inline: 17.5, crossline: 2, velocity: f)
   let map = VelocityPick(cdp: NaN, inline: NaN, crossline: NaN,
     x: -12345678.123456789, y: 0, velocity: f)
-  let cases = [(vfHandvel, cdp), (vfHandvel, grid), (vfVelf, cdp),
+  let cardCdp = VelocityPick(cdp: 1001, inline: NaN, crossline: NaN, velocity: whole)
+  let cardGrid = VelocityPick(cdp: NaN, inline: 17, crossline: -2, velocity: whole)
+  let cases = [(vfHandvel, cardCdp), (vfHandvel, cardGrid), (vfVelf, cardCdp),
     (vfCsv, cdp), (vfCsv, grid), (vfCsv, map)]
 
   block round_trips:
     for (format, pick) in cases:
       checkPicks(parseVelocities(writeVelocities([pick], format)), [pick])
-    var earlier = cdp
+    var earlier = cardCdp
     earlier.cdp = -1
-    checkPicks(parseVelf(writeVelocities([cdp, earlier], vfVelf)), [earlier, cdp])
-    checkPicks(parseHandvel(writeVelocities([cdp, cdp], vfHandvel)), [cdp, cdp])
+    checkPicks(parseVelf(writeVelocities([cardCdp, earlier], vfVelf)), [earlier, cardCdp])
+    checkPicks(parseHandvel(writeVelocities([cardCdp, cardCdp], vfHandvel)), [cardCdp, cardCdp])
     var constant = map
     constant.velocity = constantVelocity(2100.25)
     let loaded = parseVelocityCsv(writeVelocities([constant], vfCsv))
     doAssert loaded[0].velocity.knots == @[knot(0, 2100.25)]
     for format in VelocityFormat:
       doAssert parseVelocities(writeVelocities([], format)).len == 0
+
+  block written_text:
+    # Whole numbers in 8-character columns, as other programs read them.
+    doAssert writeVelocities([cardCdp], vfHandvel) ==
+      "HANDVEL     1001\n" &
+      "       0    1500     500    1800    1000    2100    1500    2300\n" &
+      "    2000    2500\n"
+    doAssert writeVelocities([cardGrid], vfHandvel).startsWith("HANDVEL       17      -2\n")
+    # Columns 73 to 80 stay free: other programs keep a card's number there.
+    doAssert writeVelocities([cardCdp], vfVelf) ==
+      "VELF        1001       0    1500     500    1800    1000    2100\n" &
+      "VELF                1500    2300    2000    2500\n"
+    # The CSV: the shortest digits that give the same number back.
+    var short = map
+    short.x = 450000.1
+    short.y = 5500000
+    short.velocity = rmsVelocity([knot(0, 1500), knot(500.1, 1800.3)])
+    doAssert writeVelocities([short], vfCsv) ==
+      "x,y,tMs,vrms\n450000.1,5500000,0,1500\n450000.1,5500000,500.1,1800.3\n"
+    short.x = 0.1 + 0.2
+    short.y = 1e300
+    checkPicks(parseVelocityCsv(writeVelocities([short], vfCsv)), [short])
+
+  block card_rounding:
+    var pick = cardCdp
+    pick.velocity = rmsVelocity([knot(0.4, 1500.4), knot(500.5, 1799.5)])
+    for format in [vfHandvel, vfVelf]:
+      doAssert parseVelocities(writeVelocities([pick], format))[0].velocity.knots ==
+        @[knot(0, 1500), knot(501, 1800)]
+    pick.velocity = rmsVelocity([knot(0, 1500), knot(500.6, 1800), knot(501.4, 1810)])
+    for format in [vfHandvel, vfVelf]:
+      raisesWith("pick 1: the times 500.6 and 501.4 ms both round to 501 ms"):
+        discard writeVelocities([pick], format)
+    checkPicks(parseVelocityCsv(writeVelocities([pick], vfCsv)), [pick])
+
+  block card_whole_places:
+    var pick = cardCdp
+    pick.cdp = 17.5
+    for format in [vfHandvel, vfVelf]:
+      raisesWith("pick 2: CDP 17.5 is not whole"):
+        discard writeVelocities([cardCdp, pick], format)
+    pick = cardGrid
+    pick.inline = 17.5
+    raisesWith("pick 1: inline 17.5 is not whole"): discard writeVelocities([pick], vfHandvel)
+    pick = cardGrid
+    pick.crossline = 2.25
+    raisesWith("pick 1: crossline 2.25 is not whole"): discard writeVelocities([pick], vfHandvel)
+
+  block card_columns_full:
+    # The widest numbers that stay apart, and one digit more.
+    var pick = cardCdp
+    pick.cdp = 12345678
+    pick.velocity = rmsVelocity([knot(9999999, 9999999)])
+    for format in [vfHandvel, vfVelf]:
+      checkPicks(parseVelocities(writeVelocities([pick], format)), [pick])
+    pick.cdp = -1234567
+    checkPicks(parseVelf(writeVelocities([pick], vfVelf)), [pick])
+    for wide in [100000000.0, -10000000, 1e300]:
+      pick.cdp = wide
+      for format in [vfHandvel, vfVelf]:
+        raisesWith("does not fit the 8-character columns"): discard writeVelocities([pick], format)
+    pick = cardGrid
+    pick.crossline = 12345678
+    raisesWith("crossline 12345678 does not fit"): discard writeVelocities([pick], vfHandvel)
+    pick = cardCdp
+    pick.velocity = rmsVelocity([knot(9999999.5, 1500)])
+    raisesWith("time 10000000 does not fit"): discard writeVelocities([pick], vfVelf)
+    pick.velocity = rmsVelocity([knot(0, 1e8)])
+    raisesWith("velocity 100000000 does not fit"): discard writeVelocities([pick], vfVelf)
 
   block refused_writes:
     raisesWith("needs one place kind"):
@@ -157,11 +229,11 @@ proc main*() =
     raisesWith("needs one place kind"):
       discard writeVelocities([mixed], vfCsv)
     raisesWith("Use one place kind per file"):
-      discard writeVelocities([cdp, grid], vfHandvel)
+      discard writeVelocities([cardCdp, cardGrid], vfHandvel)
     raisesWith("Use one place kind per file"):
       discard writeVelocities([grid, map], vfCsv)
     raisesWith("VELF cannot write inline/crossline"):
-      discard writeVelocities([grid], vfVelf)
+      discard writeVelocities([cardGrid], vfVelf)
     raisesWith("VELF cannot write x/y"):
       discard writeVelocities([map], vfVelf)
     raisesWith("HANDVEL cannot write x/y"):
@@ -176,13 +248,13 @@ proc main*() =
       discard writeVelocities([infinite], vfVelf)
     for format in [vfCsv, vfVelf]:
       raisesWith("repeats a CDP location"):
-        discard writeVelocities([cdp, cdp], format)
+        discard writeVelocities([cardCdp, cardCdp], format)
     var gradient = cdp
     gradient.velocity = gradientVelocity(1500, 10)
     raisesWith("A file needs RMS knots"):
       discard writeVelocities([gradient], vfCsv)
-    var slow = cdp
-    slow.velocity = rmsVelocity([knot(0, 99.5)])
+    var slow = cardCdp
+    slow.velocity = rmsVelocity([knot(0, 99.5)]) # below the least before it is rounded
     for format in VelocityFormat:
       raisesWith("at least 100"):
         discard writeVelocities([slow], format)
