@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `FoldOptions.offsetClass` and `FoldOptions.azimuthSector` classify trace keys or caller-supplied
+  offsets and bearings using the same rules as the fold map.
+
 ## 0.22.0
 
 - Built and tested against parseSEG 0.29.0 (the lock moved from 0.28.0).

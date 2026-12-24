@@ -9,7 +9,7 @@ time, from an interactive viewer or a batch job.
 - Reuse scratch memory between calls and use a persistent process pool when you want to
   distribute traces across cores.
 - Measure geometry, first breaks, amplitudes and vibrator signals and inspect the evidence
-  alongside each QC result.
+  alongside each QC result. Query the offset class and azimuth sector for individual traces.
 
 An FFT band-pass over 2,000 traces of 2,001 float32 samples took **3.15 ms on four
 workers** in the recorded benchmark. See the [benchmark program](bench/bfilter.nim)

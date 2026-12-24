@@ -77,7 +77,7 @@
 ## offsetBounds[k + 1]`, offsets outside every class are in none) and per
 ## **azimuth sector** (`azimuthFold`, `[sectors, inlines, crosslines]`; the
 ## source → receiver bearing, sector `k` starting at `sectorStartDeg + k ×
-## 360° / sectors`; a zero offset has bearing 0°), and keeps each bin's
+## 360° / sectors`), and keeps each bin's
 ## offset range (`offsetMin`, `offsetMax`, NaN for an empty bin). Offsets
 ## are source–receiver distances in grid units. A pair's bin is
 ## `Binning.binAt` of its midpoint, the maths `binOf` uses for a trace's
@@ -311,6 +311,64 @@ proc `=copy`*(dst: var FoldMap, src: FoldMap) {.error.}
 proc `=dup`*(src: FoldMap): FoldMap {.error.}
   ## Duplicating a fold map would share its count storage. Use `clone` for a snapshot.
 
+func offsetClass*(opts: FoldOptions, offset: float64): int {.inline, raises: [].} =
+  ## Returns the zero-based class of an offset in survey coordinate units, or
+  ## `-1` outside the configured classes. Edges must be finite and strictly
+  ## ascending. Each class includes its lower edge and excludes its upper edge.
+  ## Uses the supplied offset as given. Use `Binning.binAt` for the bin of a position.
+  result = -1
+  template edges: untyped = opts.offsetBounds
+  if edges.len > 1:
+    if offset >= edges[0] and offset < edges[^1]:
+      result = upperBound(edges, offset) - 1
+
+func hasEndCoordinates(k: TraceKeys): bool {.inline.} =
+  finite(k.srcX) and finite(k.srcY) and finite(k.rcvX) and finite(k.rcvY)
+
+func offsetOf(k: TraceKeys, coords: bool): float64 {.inline.} =
+  if coords: result = hypot(k.rcvX - k.srcX, k.rcvY - k.srcY)
+  else: result = abs(k.offset)
+
+func offsetClass*(opts: FoldOptions, k: TraceKeys): int {.inline, raises: [].} =
+  ## Classifies the planar source-to-receiver distance when all four coordinates
+  ## are finite, or the absolute header offset otherwise. Returns `-1` outside
+  ## the configured classes. Use `Binning.binAt` for the bin of a position.
+  opts.offsetClass(k.offsetOf(k.hasEndCoordinates))
+
+func azimuthSector*(opts: FoldOptions, bearingDeg: float64): int {.inline, raises: [].} =
+  ## Returns the zero-based sector of a bearing in degrees clockwise from north,
+  ## wrapping around from `sectorStartDeg`. Each sector includes its start.
+  ## Returns `-1` if sectors are disabled or the bearing relative to the start
+  ## is non-finite. Use `Binning.binAt` for the bin of a position.
+  result = -1
+  let n = opts.azimuthSectors
+  if n > 0:
+    let relativeDeg = bearingDeg - opts.sectorStartDeg
+    if abs(relativeDeg) < Inf:
+      let scaled = floorMod(relativeDeg, 360.0) * float64(n) / 360.0
+      # Wrapping can round up to 360, and float64(n) can exceed high(int).
+      if scaled < float64(high(int)):
+        result = min(n - 1, int(scaled))
+      else:
+        result = n - 1
+
+func bearingOf(sx, sy, rx, ry: float64): float64 {.inline.} =
+  ## Source → receiver bearing in degrees (NaN when a coordinate is).
+  radToDeg(arctan2(rx - sx, ry - sy))
+
+func azimuthSector(opts: FoldOptions, k: TraceKeys, coords: bool): int {.inline.} =
+  if coords and opts.azimuthSectors > 0:
+    result = opts.azimuthSector(bearingOf(k.srcX, k.srcY, k.rcvX, k.rcvY))
+  else:
+    result = -1
+
+func azimuthSector*(opts: FoldOptions, k: TraceKeys): int {.inline, raises: [].} =
+  ## Classifies the source-to-receiver bearing clockwise from north, with
+  ## `arctan2(receiverX - sourceX, receiverY - sourceY)` converted to degrees.
+  ## Returns `-1` when any coordinate is non-finite or sectors are disabled.
+  ## Use `Binning.binAt` for the bin of a position.
+  opts.azimuthSector(k, k.hasEndCoordinates)
+
 proc checkBinBudget(binning: Binning, maxBins: int) =
   # Before any count is allocated: out of memory cannot be caught.
   if maxBins < 1:
@@ -432,33 +490,24 @@ proc clear*(m: var FoldMap) {.raises: [].} =
   unset(m.offsetMax)
   (m.binned, m.outside, m.noCoordinates, m.notLive) = (0, 0, 0, 0)
 
-proc addToBin(m: var FoldMap, bin: int, offset, bearing: float64) {.raises: [].} =
-  ## Counts one pair in bin `bin` (≥ 0); a NaN offset or bearing is in no
-  ## class, range or sector.
+proc addToBin(m: var FoldMap, bin: int, offset: float64, sector: int) {.raises: [].} =
+  ## Counts one pair in bin `bin` (≥ 0). A NaN offset is in no class or range.
   inc m.binned
   let size = m.binning.len
   {.push boundChecks: off, overflowChecks: off.}
   inc m.fold.raw[bin]
-  template b: untyped = m.options.offsetBounds
-  if b.len > 1 and offset >= b[0] and offset < b[^1]:
-    let k = upperBound(b, offset) - 1 # b[k] <= offset < b[k + 1]
-    inc m.offsetFold.raw[k * size + bin]
+  let c = m.options.offsetClass(offset)
+  if c >= 0:
+    inc m.offsetFold.raw[c * size + bin]
   if m.options.offsetRange and not offset.isNaN:
     let f = float32(offset)
     let lo = m.offsetMin.raw
     let hi = m.offsetMax.raw
     if not (lo[bin] <= f): lo[bin] = f
     if not (hi[bin] >= f): hi[bin] = f
-  let n = m.options.azimuthSectors
-  if n > 0 and not bearing.isNaN:
-    let k = min(n - 1, int(floorMod(bearing - m.options.sectorStartDeg, 360.0) *
-      float64(n) / 360.0))
-    inc m.azimuthFold.raw[k * size + bin]
+  if sector >= 0:
+    inc m.azimuthFold.raw[sector * size + bin]
   {.pop.}
-
-func bearingOf(sx, sy, rx, ry: float64): float64 {.inline.} =
-  ## Source → receiver bearing in degrees (NaN when a coordinate is).
-  radToDeg(arctan2(rx - sx, ry - sy))
 
 proc addPair(m: var FoldMap, sx, sy, rx, ry: float64) {.raises: [].} =
   ## Counts one pair with known coordinates.
@@ -466,8 +515,10 @@ proc addPair(m: var FoldMap, sx, sy, rx, ry: float64) {.raises: [].} =
   if bin < 0:
     inc m.outside
     return
-  let bearing = if m.options.azimuthSectors > 0: bearingOf(sx, sy, rx, ry) else: NaN
-  m.addToBin(bin, hypot(rx - sx, ry - sy), bearing)
+  let sector = if m.options.azimuthSectors > 0:
+                 m.options.azimuthSector(bearingOf(sx, sy, rx, ry))
+               else: -1
+  m.addToBin(bin, hypot(rx - sx, ry - sy), sector)
 
 type
   StationAt = object
@@ -565,7 +616,7 @@ proc preplotFold*(g: SurveyGeometry, binning: Binning, opts = FoldOptions(),
         for _ in 1..st.channels: result.addPair(s.x, s.y, r.x, r.y)
 
 proc addTrace(m: var FoldMap, k: TraceKeys) {.raises: [].} =
-  let coords = finite(k.srcX) and finite(k.srcY) and finite(k.rcvX) and finite(k.rcvY)
+  let coords = k.hasEndCoordinates
   var bin: int
   if m.binning.kind in {bnLine, bnGrid}:
     var (x, y) = (k.cmpX, k.cmpY)
@@ -580,18 +631,14 @@ proc addTrace(m: var FoldMap, k: TraceKeys) {.raises: [].} =
   if bin < 0:
     inc m.outside
     return
-  let offset = if coords: hypot(k.rcvX - k.srcX, k.rcvY - k.srcY) else: abs(k.offset)
-  let bearing = if coords and m.options.azimuthSectors > 0:
-                  bearingOf(k.srcX, k.srcY, k.rcvX, k.rcvY)
-                else: NaN
-  m.addToBin(bin, offset, bearing)
+  m.addToBin(bin, k.offsetOf(coords), m.options.azimuthSector(k, coords))
 
 proc addFold*(m: var FoldMap, meta: ChunkMeta) {.raises: [].} =
   ## Adds live and unknown-status rows, skipping failed rows, in any order or
   ## chunking. Position bins use CMP coordinates, falling back to the midpoint
   ## of the source and receiver coordinates. Header bins use `binOf`. Offset
-  ## comes from the coordinates or the absolute header offset. Bearings require
-  ## coordinates. Allocates nothing.
+  ## classes and azimuth sectors use `FoldOptions.offsetClass` and
+  ## `FoldOptions.azimuthSector`. Allocates nothing.
   for row in 0 ..< meta.len:
     if meta.isLive(row): m.addTrace(meta.keys(row))
     else: inc m.notLive
