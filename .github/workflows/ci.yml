@@ -13,13 +13,14 @@ on:
       - '!**.md'
   workflow_dispatch:     # the "Run workflow" button
 
-# A new push cancels the run still going for the same branch or pull request.
+# One run per branch or pull request at a time: a newer push waits, so every run finishes.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   linux:
+    if: ${{ !github.event.repository.private }}   # free on public repositories only
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -61,6 +62,7 @@ jobs:
 
   # The test suite on the other hosts.
   native:
+    if: ${{ !github.event.repository.private }}   # free on public repositories only
     strategy:
       fail-fast: false
       matrix:
