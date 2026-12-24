@@ -83,6 +83,8 @@
 ##   (`planSlices`, `extractInto`);
 ## - `processSEG/survey/measuregrid`: local transverse Mercator in metres
 ##   (`initMeasureGrid`, `toGridInto`, `toLonLat`, `convergence`);
+## - `processSEG/survey/midpoints`: gathers at map positions and offset selection
+##   (`initReceiverIndex`, `receiversNear`, `spreadByOffset`);
 ## - `processSEG/survey/patch`: receiver patches of an X survey, template and distance box
 ##   (`describePatches`, `receiverLayout`);
 ## - `processSEG/qc/fold`: fold maps of a survey: its bin grid (`surveyGrid`), pre-plot and actual fold (`preplotFold`, `addFold`, `foldDifference`);
@@ -110,6 +112,7 @@ import processSEG/vibroseis/[taper, sweep, pilot, correlate, vstack, sweeptrack,
 import processSEG/vibroseis/[crosscorrelate, matchpeak, vibqc, recfilter, sweepshape]
 import processSEG/continuous/slice
 import processSEG/survey/[measuregrid, patch]
+import processSEG/survey/midpoints
 import processSEG/synth
 export types, rows, workspace, basic, mute, plan, spectrum, hilbert, spectrogram, fk,
     timeshift, design,
@@ -120,3 +123,4 @@ export taper, sweep, pilot, correlate, vstack, slice, measuregrid, patch, fold, 
     amplitude, units,
     calibrate, sweeptrack, sweepedge, crosscorrelate, matchpeak, vibqc, recfilter, synth,
     exclusion, signalend, leaptime, sweepshape
+export midpoints

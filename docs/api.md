@@ -618,6 +618,15 @@ Data in: a parseSEG `SurveyGeometry` (R and S records for the grid; X or O relat
 | `addFold(m, meta \| rows)` | Adds the live traces (D12: live or unknown status, not a failed row), in any order and chunking: midpoint `cmpX/cmpY`, else half-way between `srcX/srcY` and `rcvX/rcvY` (parseSEG `applySurvey` fills them); offset from the coordinates, else `\|offset\|`; bearing from the coordinates only. Header binnings use `binOf`. No allocation; the rows overload raises `ValueError` without keys. |
 | `foldDifference(preplot, actual): Tensor[int32]` | Pre-plot − actual per bin (`[inlines, crosslines]`): positive where traces are missing, negative where traces fall that the pre-plot has fewer of (geometry errors). `ValueError` for maps over different bins. |
 
+## survey/midpoints: gathers around a place
+
+| Symbol | What |
+|---|---|
+| `SurveyPoint` (`x`, `y`) | A planar position in metres in the same coordinate system as the other positions. Use `y = 0` for positions measured along a straight line. |
+| `ReceiverIndex`, `initReceiverIndex(receivers, radius)` | Builds a sparse grid from the receiver positions for one midpoint radius in metres. The index owns the positions and keeps the original indices. Skips non-finite positions. A zero radius matches exact midpoints. Raises `ValueError` unless the radius is non-negative and finite. |
+| `index.receiversNear(source, place)` | Iterates the original receiver indices in cell order, including midpoints exactly on the boundary. A non-finite source or place yields no indices. The query allocates nothing. |
+| `spreadByOffset(offsets, count): seq[int]` | Matches evenly spaced targets from the smallest to the largest finite offset, starting at the smallest. For each target, takes the nearest unused trace and breaks ties by the lower original index. Returns up to `count` indices ordered by offset, then by index. Skips non-finite offsets and raises `ValueError` for a negative count. |
+
 ## qc/record: field records against the XPS
 
 Data in: a parseSEG `SurveyGeometry` (X records) and one field record's traces (`ChunkMeta` or `TraceRows`).

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `receiversNear` finds traces with midpoints inside a place's radius using a reusable
+  receiver index. `spreadByOffset` selects distinct traces near evenly spaced offsets.
+
 ## 0.21.0
 
 - Built and tested against parseSEG 0.28.0 (the lock moved from 0.27.0).
