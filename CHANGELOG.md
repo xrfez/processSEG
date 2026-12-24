@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.21.0
 
+- Built and tested against parseSEG 0.28.0 (the lock moved from 0.27.0).
 - `MeasureGrid` projects geographic positions onto a local transverse Mercator grid
   in metres, recovers longitude and latitude, and gives meridian convergence.
   `toGridInto` fills caller-owned easting and northing arrays.
