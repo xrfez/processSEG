@@ -303,6 +303,38 @@ fixed order (what `bruteStack` does: the sums then do not depend on the threads)
 each thread its own accumulator and `merge` them at the end (the last bits of the sums
 then depend on which thread got which trace).
 
+## Choose a gather around a place
+
+Build a `ReceiverIndex` once for the gather radius, then reuse it for every source
+and place. A midpoint within the gather radius corresponds to a receiver within
+twice that radius of the point obtained by reflecting the source across the place.
+Use one planar unit for the coordinates and radius, such as metres or feet.
+On a straight 2D line, use distance along the line as `x` and set `y` to zero.
+Use half the bin spacing to gather around a bin centre. At the radius boundary,
+including at radius zero, floating-point rounding determines which traces are
+included. The query skips unknown positions and yields indices into the original
+receiver list.
+
+After finding the recorded traces at a place, pass their offsets to
+`spreadByOffset` to limit the gather while sampling across its offset range.
+The returned indices refer to that offset list.
+
+```nim
+import processSEG
+
+let receivers = [SurveyPoint(x: 180), SurveyPoint(x: 200),
+  SurveyPoint(x: 220), SurveyPoint(x: 230)]
+let index = initReceiverIndex(receivers, radius = 10)
+let source = SurveyPoint(x: 0)
+let place = SurveyPoint(x: 100)
+var offsets: seq[float64]
+for i in index.receiversNear(source, place):
+  offsets.add abs(receivers[i].x - source.x)
+doAssert offsets.len == 3
+let chosen = spreadByOffset(offsets, count = 2)
+doAssert offsets[chosen[0]] == 180 and offsets[chosen[1]] == 220
+```
+
 ## A brute stack of a file
 
 `bruteStack` does all of this over a file: it reads through parseSEG's prefetcher
