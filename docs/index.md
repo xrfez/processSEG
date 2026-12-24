@@ -49,3 +49,5 @@ and see its line number, run this command from the checkout root.
 ```sh
 grep -n "^### " docs/api.md
 ```
+
+Names re-exported from Nim's standard library are in a list of their own at the end.

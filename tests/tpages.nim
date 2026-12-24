@@ -7,6 +7,10 @@
 ## The reference also goes stale when a module's opening sentence changes. The fixture checks
 ## a wrapped lent signature without JSON documentation, a module description with two sentences,
 ## and a heading with an uppercase accented letter. A page citing "D14" fails too.
+##
+## The fixture also failed without the comment from a template body, with the compiler's
+## "`gensym" names left in, with Inf and NaN printed as bits, and with the text of `std/options`
+## in the page.
 
 import std/[algorithm, os, sets, strutils, tables, uri]
 from std/unicode import Rune, `$`, runes, size, toLower
@@ -80,7 +84,9 @@ proc checkExports(root: string) =
   writeFile(page, "# Échelle 2\n")
   doAssert "échelle-2" in page.anchors, "a Unicode heading anchor must be lowercase"
   writeFile(src / "processSEG.nim", """
+import std/options
 import a as renamed, b
+export options
 export renamed except privateProc,
   alsoPrivate
 {.push raises: [].}
@@ -102,6 +108,26 @@ proc exposed*(): int =
   1
 proc privateProc*(): int = 2
 proc alsoPrivate*(): int = 3
+
+type Window* = object
+  ## A time window.
+  first*: float64 = -Inf
+  last*: float64 = Inf
+  guide*: float64 = NaN
+
+template accessors(name, field: untyped, T: typedesc,
+    what: string) =
+  func name*(w: Window): lent T {.inline.} =
+    ## Reads the bound.
+    w.field
+
+  func name*(w: var Window): var T {.inline.} =
+    ## Edits the bound in place.
+    w.field
+
+accessors(opening, first, float64, "start")
+accessors(closing, last, float64,
+  "end")
 """)
   writeFile(src / "b.nim", """
 proc single*(): int =
@@ -129,6 +155,19 @@ proc unused*(): int = 2
     "a lent return type hides its doc comment"
   doAssert "- [a](#a) The first sentence belongs in the contents.\n" in api,
     "a module's first sentence is missing from the contents"
+  for name in ["opening", "closing"]:
+    doAssert "func " & name & "(w: Window): lent float64\n```\n\nReads the bound.\n" in api,
+      "a template-made reader lacks its plain signature or comment: " & name
+    doAssert "func " & name & "(w: var Window): var float64\n```\n\nEdits the bound in place.\n" in
+      api, "a template-made editor lacks its plain signature or comment: " & name
+  doAssert "gensym" notin api, "a compiler-made name is in a signature"
+  doAssert "first*: float64 = -Inf" in api and "last*: float64 = Inf" in api and
+    "guide*: float64 = NaN" in api, "an Inf or NaN default is printed as bits"
+  doAssert "\n- `isSome`\n" in api and
+    "[std/options](https://nim-lang.org/docs/options.html)" in api,
+    "the names of a standard module must be listed with a link to its page"
+  doAssert "### `isSome`" notin api and "optional value" notin api,
+    "the text of Nim's own library must stay out of the page"
   doAssert "### `last`" in api, "a name declared in the umbrella is missing"
   doAssert "### `transitive`" in api and "### `unused`" notin api,
     "a transitive single-name export must select only the requested name"

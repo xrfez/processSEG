@@ -4,13 +4,18 @@
 ##
 ##   nim apidoc          # or: nim r tools/apidoc.nim
 ##
-## Follows the umbrella's exports through modules, aliases, exclusions and single names.
+## Follows the umbrella's exports through modules, aliases, exclusions and single names. Names from
+## Nim's own library are listed with a link to its page: their text changes with the compiler.
 
 import std/[algorithm, compilesettings, json, os, osproc, sequtils, strutils, tables]
 
 const
   Main = "processSEG"
+  NimDocs = "https://nim-lang.org/docs/"
   NimLib = querySetting(libPath)
+  Literals = [("0x7FF0000000000000'f64", "Inf"), ("0x7FF7FFFFFFFFFFFF'f64", "NaN"),
+    ("= -inf", "= -Inf")] ## What the compiler prints for them in a declaration.
+  Routines = ["proc", "func", "iterator", "template", "macro", "converter"]
 
 iterator statements(source, keyword: string): string =
   ## Join top-level statements across commas and import brackets.
@@ -75,6 +80,18 @@ proc plain(html: string): string =
     text = text.replace("\n\n\n", "\n\n")
   text.strip
 
+proc withoutGensym(code: string): string =
+  ## Parameters of a template-made declaration by their written names.
+  const mark = "`gensym"
+  result = code
+  var at = result.find(mark)
+  while at >= 0:
+    var stop = at + mark.len
+    while stop < result.len and result[stop] in Digits:
+      inc stop
+    result.delete(at ..< stop)
+    at = result.find(mark, at)
+
 proc signature(entry: JsonNode): (string, string) =
   ## The declaration without the compiler's notes on effects, and what it raises, in words.
   var code = entry["code"].getStr.strip
@@ -87,7 +104,7 @@ proc signature(entry: JsonNode): (string, string) =
     let inferred = code.rfind("{.")
     if inferred >= 0:
       code = code[0..<inferred].strip
-  result[0] = code
+  result[0] = code.withoutGensym.multiReplace(Literals)
 
 proc sourceComment(lines: seq[string]; line: int): string =
   ## Recover the leading doc comment when jsondoc only emitted a declaration.
@@ -104,6 +121,57 @@ proc sourceComment(lines: seq[string]; line: int): string =
     result.add comment.substr(if comment.startsWith("## "): 3 else: 2) & "\n"
     inc i
   result = result.strip
+
+proc arguments(lines: seq[string]; first: int): seq[string] =
+  ## The top-level arguments between the first parentheses from line index `first`.
+  var depth = 0
+  var item = ""
+  for i in first ..< lines.len:
+    for c in lines[i]:
+      if c in {')', ']', '}'}:
+        dec depth
+        if depth == 0:
+          result.add item.strip
+          return
+      if depth == 1 and c == ',':
+        result.add item.strip
+        item.setLen(0)
+      elif depth > 0:
+        item.add c
+      if c in {'(', '[', '{'}:
+        inc depth
+    item.add ' '
+
+proc templateComment(lines: seq[string]; line: int; code: string): string =
+  ## The comment in a template body for the declaration `code`, which the template call at `line`
+  ## (from 1) makes. Empty when `line` holds no such call.
+  let call = lines[line - 1]
+  let paren = call.find('(')
+  if paren > 0:
+    let header = "template " & call.substr(0, paren - 1) & "("
+    var first = 0
+    while first < lines.len and not lines[first].startsWith(header):
+      inc first
+    if first < lines.len:
+      var names: seq[(string, string)]
+      let values = lines.arguments(line - 1)
+      for i, parameter in lines.arguments(first):
+        if i < values.len:
+          names.add (parameter.split(':', 1)[0], values[i])
+      var i = first + 1
+      while i < lines.len and (lines[i].len == 0 or lines[i].startsWith(" ")):
+        var declared = lines[i].strip
+        if declared.split(' ', 1)[0] in Routines:
+          let start = i
+          while not declared.endsWith("=") and i + 1 < lines.len:
+            inc i
+            declared.add " " & lines[i].strip
+          declared = declared.split("{.", 1)[0].strip(chars = {' ', '='}).replace("*", "")
+          for (name, value) in names:
+            declared = declared.replaceWord(name, value)
+          if declared.splitWhitespace == code.splitWhitespace:
+            return sourceComment(lines, start + 1)
+        inc i
 
 proc firstSentence(description: string): string =
   let paragraph = description.plain.split("\n\n", 1)[0].splitWhitespace.join(" ")
@@ -122,11 +190,25 @@ proc section(title: string; entries: seq[JsonNode]; lines: seq[string]): string 
       "`\n\n```nim fragment\n" & code & "\n```\n"
     var description = entry{"description"}.getStr.plain
     if description.len == 0:
-      description = sourceComment(lines, entry["line"].getInt)
+      let line = entry["line"].getInt
+      description = sourceComment(lines, line)
+      if description.len == 0:
+        description = templateComment(lines, line, code)
     if description.len > 0:
       result.add "\n" & description & "\n"
     if raises.len > 0:
       result.add "\n" & raises & "\n"
+
+proc nimSection(title: string; entries: seq[JsonNode]): string =
+  ## The names of a module of Nim's own library, with a link to its page.
+  result = "\n## " & title & "\n\nRe-exported from Nim's standard library, which documents " &
+    "them: [" & title & "](" & NimDocs & title.substr("std/".len) & ".html).\n\n"
+  var names: seq[string]
+  for entry in entries:
+    let name = entry["name"].getStr.strip(chars = {'`'})
+    if name notin names:
+      names.add name
+      result.add "- `" & name & "`\n"
 
 proc jsonDoc(root, scratch, source: string; project = false): string =
   result = scratch / source.splitFile.name
@@ -229,13 +311,18 @@ proc apiText*(root: string): string =
   titles.sort()
   for title in titles:
     let anchor = title.toLowerAscii.replace("/", "")
-    let summary = docs[sources[title]]{"moduleDescription"}.getStr.firstSentence
+    let summary =
+      if title.startsWith("std/"): "Names from Nim's standard library."
+      else: docs[sources[title]]{"moduleDescription"}.getStr.firstSentence
     result.add "- [" & title & "](#" & anchor & ")"
     if summary.len > 0:
       result.add " " & summary
     result.add "\n"
   for title in titles:
-    result.add section(title, sections[title], readFile(sources[title]).splitLines)
+    if title.startsWith("std/"):
+      result.add nimSection(title, sections[title])
+    else:
+      result.add section(title, sections[title], readFile(sources[title]).splitLines)
 
 when isMainModule:
   let root = currentSourcePath().parentDir.parentDir
