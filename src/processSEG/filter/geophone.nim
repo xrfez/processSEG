@@ -1,6 +1,8 @@
 ## Restore a moving-coil geophone's response to ground velocity. Apply to
 ## raw traces before correlation when possible. Correlated traces can also
-## be corrected, with less reliable results near the cut at zero lag.
+## be corrected, with less reliable results near the cut at zero lag. Noise
+## is raised as much as the signal. Tried on synthetic traces only, not on a
+## field record.
 
 import std/math
 import ../core/[types, workspace]
@@ -102,7 +104,8 @@ func correctionLiftDb*(g: Geophone, hz, lowestHz: float64, limitDb = 40.0): floa
     result = 20 * log10(taper) + min(limitDb, inverseDb)
 
 func geophoneMargin*(dtMs, lowestHz: float64): int =
-  ## Context on each end in samples, without building an FFT plan.
+  ## Context on each end in samples, without building an FFT plan. See the
+  ## plan's `requiredMargin` for the error it leaves.
   ## Raises `ValueError` for invalid sampling or cutoff or unrepresentable padding.
   checkLowest(lowestHz)
   let nyquist = 500 / dtMs
@@ -151,10 +154,14 @@ proc initGeophonePlan*(T: typedesc[SampleType], g: Geophone, dtMs: float64,
 
 func requiredMargin*[T](plan: GeophonePlan[T]): int {.inline, raises: [].} =
   ## Samples of context on each end, rounded up from 2.4 cycles at the cutoff.
+  ## On synthetic white noise, a trace cut with this context had an rms error
+  ## of 0.4 to 2.3 % with a 40 dB limit, up to 3.9 % from 1 Hz with no limit,
+  ## and under 0.5 % with twice the context. A single short window can be
+  ## further off.
   plan.pad
 
 func marginMs*[T](plan: GeophonePlan[T]): float64 {.inline, raises: [].} =
-  ## The required context on each end in milliseconds.
+  ## The required context on each end in milliseconds (`requiredMargin`).
   plan.marginMs
 
 func workspaceSize*[T](plan: GeophonePlan[T]): WorkspaceSize {.raises: [].} =
@@ -183,8 +190,9 @@ proc subtractLine[T](dst: var openArray[T], x: openArray[T], a, b: float64) {.ra
 proc applyGeophone*[T: SampleType](plan: GeophonePlan[T], x: var openArray[T],
     ws: var Workspace) {.raises: [].} =
   ## Restores one trace in place. Needs a constructed plan, at most its
-  ## planned sample count, and a reserved workspace. An empty trace is left
-  ## alone. Nonfinite input makes that trace NaN.
+  ## planned sample count, and a reserved workspace. The least-squares line is
+  ## removed and not restored. An empty trace is left alone. Nonfinite input
+  ## makes that trace NaN.
   doAssert plan.re.len > 0, "a GeophonePlan must come from initGeophonePlan"
   doAssert x.len <= plan.samples, "a trace longer than the geophone plan's samples"
   if x.len != 0:

@@ -362,7 +362,8 @@ func geophoneOp*(geophones: openArray[Geophone], rowRules: openArray[uint8],
   ## every row the plan is applied to: `checkApply` and `apply` raise
   ## `ValueError` for a row whose trace lies past the end of the list. A
   ## longer list is fine. Auxiliary, dead, failed, identified hydrophone and
-  ## identified accelerometer rows are left alone whatever their entry.
+  ## identified accelerometer rows are left alone whatever their entry. The
+  ## least-squares line of a corrected trace is removed and not restored.
   Op(tag: opGeophone, geophoneParams: GeophoneParams(geophones: @geophones,
     rowRules: @rowRules, lowestHz: lowestHz, limitDb: limitDb))
 

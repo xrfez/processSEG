@@ -95,18 +95,22 @@ or inapplicable response. The list must reach every row the plan is applied to: 
 raises `ValueError`, before any row changes, for a row whose trace lies past its end. A
 longer list is fine, so one list for the whole file serves every chunk. Identified
 hydrophones, accelerometers, dead, auxiliary and failed rows are left alone even when
-assigned a sensor. The operation preserves samples past each trace's live length.
+assigned a sensor. The operation preserves samples past each trace's live length. The
+least-squares line of a corrected trace is removed and not restored.
 
 Use the lowest useful frequency of the signal. For a generated pilot this is the lower
 of its two sweep endpoints. With a recorded pilot or no known lower bound, supply the
 frequency explicitly. The gain tapers to zero between that frequency and half of it.
-The limit caps amplitude gain while the correction still restores phase. Noise in the
-restored band also rises.
+The limit caps amplitude gain while the correction still restores phase. Noise is raised
+as much as the signal. The correction has been tried on synthetic traces only, not on a
+field record.
 
 Apply correction before correlation when you have the raw record. For a file that
 arrives correlated, the cut at zero lag has already removed part of the wavelet at
 early arrivals. Allow context at each end, as given by `GeophonePlan.marginMs`, when
-correcting a cropped trace.
+correcting a cropped trace. On synthetic white noise, a trace cropped with that context
+had an rms error of 0.4 to 2.3 % with a 40 dB limit, up to 3.9 % from 1 Hz with no limit,
+and under 0.5 % with twice the context. A single short window can be further off.
 
 ## Zoom windows
 
