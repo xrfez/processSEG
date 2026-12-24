@@ -622,9 +622,9 @@ Data in: a parseSEG `SurveyGeometry` (R and S records for the grid; X or O relat
 
 | Symbol | What |
 |---|---|
-| `SurveyPoint` (`x`, `y`) | A planar position in metres in the same coordinate system as the other positions. Use `y = 0` for positions measured along a straight line. |
-| `ReceiverIndex`, `initReceiverIndex(receivers, radius)` | Builds a sparse grid from the receiver positions for one midpoint radius in metres. The index owns the positions and keeps the original indices. Skips non-finite positions. A zero radius matches exact midpoints. Raises `ValueError` unless the radius is non-negative and finite. |
-| `index.receiversNear(source, place)` | Iterates the original receiver indices in cell order, including midpoints exactly on the boundary. A non-finite source or place yields no indices. The query allocates nothing. |
+| `SurveyPoint` (`x`, `y`) | A position in a common planar coordinate system, using the same unit as the radius. Use `y = 0` for positions measured along a straight line. |
+| `ReceiverIndex`, `initReceiverIndex(receivers, radius)` | Builds a bounded grid for one midpoint radius. Use a common planar unit for the positions and radius. The index owns the positions and keeps the original indices. Skips non-finite positions. Raises `ValueError` for a radius outside `0..1e150` or a non-finite radius. |
+| `index.receiversNear(source, place)` | Visits fine cells in x order, then y order, and yields the original receiver indices in input order within each cell. Floating-point rounding determines inclusion at the radius boundary. Use half the bin spacing to gather around a bin centre. A non-finite source or place yields no indices. The query allocates nothing. |
 | `spreadByOffset(offsets, count): seq[int]` | Matches evenly spaced targets from the smallest to the largest finite offset, starting at the smallest. For each target, takes the nearest unused trace and breaks ties by the lower original index. Returns up to `count` indices ordered by offset, then by index. Skips non-finite offsets and raises `ValueError` for a negative count. |
 
 ## qc/record: field records against the XPS

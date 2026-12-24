@@ -4,6 +4,8 @@
 
 - `receiversNear` finds traces with midpoints inside a place's radius using a reusable
   receiver index. `spreadByOffset` selects distinct traces near evenly spaced offsets.
+- Midpoint queries skip circles outside the receiver bounds and use a bounded array
+  of cells. The index accepts radii up to `1e150` in the same planar unit as the positions.
 
 ## 0.21.0
 

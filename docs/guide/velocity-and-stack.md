@@ -237,9 +237,12 @@ then depend on which thread got which trace).
 Build a `ReceiverIndex` once for the gather radius, then reuse it for every source
 and place. A midpoint within the gather radius corresponds to a receiver within
 twice that radius of the point obtained by reflecting the source across the place.
-Use coordinates in metres in a common planar coordinate system. On a straight
-2D line, use distance along the line as `x` and set `y` to zero. The query skips
-unknown positions and yields indices into the original receiver list.
+Use one planar unit for the coordinates and radius, such as metres or feet.
+On a straight 2D line, use distance along the line as `x` and set `y` to zero.
+Use half the bin spacing to gather around a bin centre. At the radius boundary,
+including at radius zero, floating-point rounding determines which traces are
+included. The query skips unknown positions and yields indices into the original
+receiver list.
 
 After finding the recorded traces at a place, pass their offsets to
 `spreadByOffset` to limit the gather while sampling across its offset range.

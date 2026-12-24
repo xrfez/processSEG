@@ -1,17 +1,26 @@
 ## The mirror query against midpoint distances and the offset choice against
 ## nearest unused traces. Seen fail with empty queries and empty offset picks.
+## The radius limit fails with the former scaling path restored.
+## The grid tests fail without the cell cap, fine cell indexing, empty grid
+## checks or box rejection.
 
-import std/[algorithm, assertions, math, random]
+import std/[algorithm, assertions, importutils, math, random]
 import processSEG
 import utils/allocs
 
 func xy(x, y: float64): SurveyPoint =
   SurveyPoint(x: x, y: y)
 
-proc hits(index: ReceiverIndex, source, place: SurveyPoint): seq[int] =
+proc orderedHits(index: ReceiverIndex, source, place: SurveyPoint): seq[int] =
   for i in index.receiversNear(source, place):
     result.add i
+
+proc hits(index: ReceiverIndex, source, place: SurveyPoint): seq[int] =
+  result = index.orderedHits(source, place)
   result.sort()
+
+func cellOrder(position: SurveyPoint, width: float64; i: int): (float64, float64, int) =
+  (floor(position.x / width), floor(position.y / width), i)
 
 proc main*() =
   block mirror_edges:
@@ -43,7 +52,69 @@ proc main*() =
         for i, r in receivers:
           if hypot((s.x + r.x) * 0.5 - p.x, (s.y + r.y) * 0.5 - p.y) <= radius:
             expected.add i
-        doAssert index.hits(s, p) == expected, "indexed matches differ from midpoint scan"
+        expected.sort(proc(a, b: int): int =
+          cmp(cellOrder(receivers[a], 2 * radius, a), cellOrder(receivers[b], 2 * radius, b)))
+        doAssert index.orderedHits(s, p) == expected, "indexed matches differ from midpoint scan"
+
+  block regular_survey:
+    const spacing = 82.1
+    var receivers: seq[SurveyPoint]
+    for y in countdown(8, 0):
+      for x in countdown(12, 0):
+        receivers.add xy(2345678.3 + float64(x) * spacing, -987654.3 + float64(y) * spacing)
+    for radius in [0.0, spacing / 2, spacing, 3 * spacing]:
+      let index = initReceiverIndex(receivers, radius)
+      let width = if radius == 0: 1.0 else: 2 * radius
+      for s in receivers:
+        for j in countup(0, receivers.high, 9):
+          let p = receivers[j]
+          let mx = p.x + (p.x - s.x)
+          let my = p.y + (p.y - s.y)
+          let first = cellOrder(xy(mx - 2 * radius, my - 2 * radius), width, 0)
+          let last = cellOrder(xy(mx + 2 * radius, my + 2 * radius), width, 0)
+          var expected: seq[int]
+          for i, r in receivers:
+            let key = cellOrder(r, width, i)
+            if key[0] in first[0]..last[0] and key[1] in first[1]..last[1]:
+              if hypot(r.x - mx, r.y - my) <= 2 * radius:
+                expected.add i
+          expected.sort(proc(a, b: int): int =
+            cmp(cellOrder(receivers[a], width, a), cellOrder(receivers[b], width, b)))
+          doAssert index.orderedHits(s, p) == expected, "regular survey differs from mirror scan"
+
+  block coarsened_cells:
+    privateAccess(ReceiverIndex)
+    let index = initReceiverIndex([xy(1.1, 3.9), xy(1.1, 4.2), xy(0.9, 4.1),
+      xy(0, 0), xy(2047, 2047), xy(0.8, 4.1), xy(0.1, 4.8)], 0.5)
+    doAssert index.cellStarts.len <= (1 shl 20) + 1, "fine survey exceeded the dense cell cap"
+    doAssert index.orderedHits(xy(1, 4), xy(1, 4)) == @[2, 5, 0, 1],
+      "coarsening preserves fine cell order and receiver order"
+    var total = 0
+    let allocations = allocsIn:
+      for i in index.receiversNear(xy(1, 4), xy(1, 4)):
+        total += i
+    doAssert total == 8 and allocations == 0, "coarsened query uses no heap storage"
+
+  block outside_box:
+    privateAccess(ReceiverIndex)
+    var index = initReceiverIndex([xy(0, 0)], 0.5)
+    privateAccess(typeof(index.receivers[0]))
+    # Put a detectable hit in the cell while leaving the receiver bounds at
+    # the origin. Each query square touches that cell but its circle misses the box.
+    for mirror in [xy(1.1, 0), xy(0, 1.1), xy(0.8, 0.8)]:
+      index.receivers[0].position = mirror
+      doAssert index.orderedHits(mirror, mirror).len == 0,
+        "mirror circle outside receiver bounds looked up a cell"
+    let corner = initReceiverIndex([xy(0, 0)], 2.5)
+    doAssert corner.orderedHits(xy(3, 4), xy(3, 4)) == @[0], "circle touches the box corner"
+
+  block empty_grid:
+    privateAccess(ReceiverIndex)
+    var index = initReceiverIndex([], 1)
+    # Even with bounds that permit this mirror point, there is no cell to read.
+    index.minPosition = xy(0, 0)
+    index.maxPosition = xy(0, 0)
+    doAssert index.orderedHits(xy(0, 0), xy(0, 0)).len == 0, "empty grid skips the query"
 
   block unknown_positions:
     let index = initReceiverIndex([xy(NaN, 0), xy(200, NaN), xy(Inf, 0), xy(200, 0)], 10)
@@ -66,18 +137,23 @@ proc main*() =
     doAssert allocations == 0, "receiver iterator allocated"
 
   block radius_validation:
-    for radius in [-1.0, Inf, NaN]:
-      doAssertRaises ValueError:
+    for radius in [-1.0, Inf, NaN, 1e308]:
+      try:
         discard initReceiverIndex([xy(0, 0)], radius)
+        doAssert false, "invalid midpoint radius accepted: " & $radius
+      except ValueError:
+        doAssert getCurrentExceptionMsg() == "midpoint radius must be non-negative and finite"
+    let widest = initReceiverIndex([xy(2e150, 0)], 1e150)
+    doAssert widest.hits(xy(0, 0), xy(0, 0)) == @[0], "largest supported radius includes its edge"
 
   block zero_radius:
     let index = initReceiverIndex([xy(0, 0), xy(0.125, 0)], 0)
     doAssert index.hits(xy(0, 0), xy(0, 0)) == @[0], "zero radius matches the exact midpoint"
 
   block extreme_coordinates:
-    let wide = initReceiverIndex([xy(-1.5e308, 0), xy(1.5e308, 0)], 1e308)
+    let wide = initReceiverIndex([xy(-1.5e308, 0), xy(1.5e308, 0)], 1e150)
     doAssert wide.hits(xy(1.5e308, 0), xy(1.5e308, 0)) == @[1],
-      "large radius and coordinates keep their finite distance comparison"
+      "large coordinates keep their finite distance comparison"
     let small = initReceiverIndex([xy(1e9, 0), xy(1e9 + 1, 0)], 1e-9)
     doAssert small.hits(xy(1e9, 0), xy(1e9, 0)) == @[0],
       "cell coordinate saturation preserves candidates in a fine grid"
