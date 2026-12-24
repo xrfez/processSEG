@@ -116,50 +116,52 @@ type
 
   ClipParams* = object
     ## The limits of an `opClip`.
-    lo*, hi*: float64
+    lo*, hi*: float64 ## Lower and upper amplitude limits in the input sample units.
 
   MuteParams* = object
     ## An `opMuteTop` or `opMuteBottom`: the mute time per offset and the
     ## taper length on the muted side.
-    curve*: MuteCurve
-    taperMs*: float64
+    curve*: MuteCurve ## Mute cutoff time by offset.
+    taperMs*: float64 ## Length of the transition on the muted side, in milliseconds.
 
   FilterParams* = object
     ## An `opFilter`: the response and the trend removed before filtering.
-    spec*: FilterSpec
-    trend*: TrendRemoval
+    spec*: FilterSpec    ## Frequency response to apply.
+    trend*: TrendRemoval ## Trend removed before FFT filtering.
 
   IirParams* = object
     ## An `opIir`: a Butterworth spec, the phase and the trend removal.
-    spec*: FilterSpec
-    phase*: IirPhase
-    trend*: TrendRemoval
+    spec*: FilterSpec    ## Butterworth filter design.
+    phase*: IirPhase     ## Selects zero-phase or minimum-phase filtering.
+    trend*: TrendRemoval ## Trend removed before IIR filtering.
 
   AgcParams* = object
     ## An `opAgc`; see `initAgcPlan`.
-    windowMs*: float64
-    mode*: AgcMode
-    target*: float64
-    epsilon*: float64
+    windowMs*: float64 ## Centred AGC window length in milliseconds.
+    mode*: AgcMode     ## Selects RMS or mean absolute amplitude for the window level.
+    target*: float64   ## Desired level of the selected amplitude statistic after AGC.
+    epsilon*: float64  ## Multiplier of the trace RMS added to the window level to limit gain.
 
   NormalizeParams* = object
     ## An `opNormalize`; see `initNormalizePlan`.
-    stat*: NormStat
-    scope*: NormScope
-    target*: float64
-    percentile*: float64
+    stat*: NormStat      ## Amplitude statistic that the normalization scales to the target.
+    scope*: NormScope    ## Computes one statistic per trace or one for the live traces in the panel.
+    target*: float64     ## Desired level of the selected amplitude statistic after normalization.
+    percentile*: float64 ## Percentile on a 0 to 100 scale, used with the percentile statistic.
 
   GainCurveParams* = object
     ## An `opGainCurve`; see `initGainCurvePlan` (`tMaxMs = NaN`: the end of
     ## the record).
-    curve*: GainCurve
+    curve*: GainCurve ## Time-varying gain curve in dB.
     tMinMs*, tMaxMs*: float64
+      ## Endpoints in milliseconds on the trace axis. NaN upper end uses the record end.
 
   Op* = object
-    ## One operation of a `Pipeline`, as plain data. Build it with the
-    ## `xOp` builders. Its kind and its parameters are read, and the
-    ## parameters edited in place, through the accessors named after them
-    ## (`op.kind`, `op.agc.windowMs = 300`, `op.dB`), which check the kind.
+    ## One operation of a `Pipeline`. Build it with the operation builders and
+    ## edit its parameters through the matching accessors, for example
+    ## `flow[2].agc.windowMs = 300`. Accessing parameters for another kind raises
+    ## `ValueError` in every build mode. Builders defer parameter validation to
+    ## `compile`, except that `bandPassOp` validates its corners.
     case tag: OpKind
     of opDemean, opDetrend, opPolarity: discard
     of opScale: scaleFactor: float64
@@ -322,15 +324,17 @@ func gainCurveOp*(curve: GainCurve, tMinMs = 0.0, tMaxMs = NaN): Op =
     tMinMs: tMinMs, tMaxMs: tMaxMs))
 
 func calibrateOp*(cal: Calibration): Op =
-  ## Converts recorded values to volts or physical units per row
-  ## (`core/calibrate`; `cal.target`), with the file's factors from the
-  ## meta's `scales` when it has them. Must come before every op that changes
-  ## amplitudes.
+  ## Converts recorded samples to volts or physical units per row using `cal`
+  ## and the file factors in `meta.scales`. Converts dead rows and converts
+  ## auxiliary rows to volts. Compile at most one calibration and one inverse
+  ## calibration, both before scale, gain, clip, AGC, normalization or gain curve.
   Op(tag: opCalibrate, calibrationParams: cal)
 
 func uncalibrateOp*(cal: Calibration): Op =
-  ## The inverse of `calibrateOp`: rows in `cal`'s units back to recorded
-  ## values (counts), for writing them in the input's format.
+  ## Converts rows from the calibration units back to recorded values, using the
+  ## file factors in `meta.scales`. Dead and auxiliary rows are also converted.
+  ## Compile at most one inverse calibration, before scale, gain, clip, AGC,
+  ## normalization or gain curve.
   Op(tag: opUncalibrate, calibrationParams: cal)
 
 # ----------------------------------------------------------------- pipeline --
@@ -598,7 +602,7 @@ func requiredMargin*[T](plan: PipelinePlan[T]): int {.inline, raises: [].} =
 
 func workspaceSize*[T](plan: PipelinePlan[T]): WorkspaceSize {.inline,
     raises: [].} =
-  ## The scratch `apply` needs.
+  ## Scratch required by `apply`. Call `ws.reserve(plan)` before applying the plan.
   plan.ws
 
 # -------------------------------------------------------------------- apply --
@@ -641,9 +645,11 @@ proc checkApply*[T](plan: PipelinePlan[T], src, dst: RowBlock[T],
       $plan.samples & " samples")
 
 func partCount*[T](plan: PipelinePlan[T]): int {.inline, raises: [].} =
-  ## The parts `apply` runs one after the other: 1, plus 1 per per-panel
-  ## normalization after the first op. Each part but the first starts with
-  ## one.
+  ## Number of sequential stages, split before each per-panel normalization
+  ## after the first op. To process rows on caller-managed threads, start with
+  ## `checkApply`. For each part, compute `panelFactorOf` over the whole block if
+  ## `partNeedsPanel`, then call `runPart` on disjoint row ranges. Complete one
+  ## part before starting the next.
   plan.parts.len
 
 func partNeedsPanel*[T](plan: PipelinePlan[T], part: int): bool {.inline,
