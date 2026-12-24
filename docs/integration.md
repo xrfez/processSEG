@@ -730,6 +730,10 @@ geometry yet) gives a NaN tick.
 Velocity picks load with `readVelocities(path)` (VELF cards, HANDVEL blocks or CSV,
 detected) into `VelocityPick`s, and `initVelocityField(picks, dtMs, tMaxMs)` builds the
 field once (it allocates nodes × grid samples × 8 bytes); queries allocate nothing.
+Picks at map positions (`x`, `y`, from an `x,y,tMs,vrms` CSV) load too, but
+`initVelocityField` refuses them with `ValueError`: a field goes by CDP or by inline and
+crossline. `writeVelocities(path, picks, format)` writes picks back to a file: `vfCsv` any
+kind of place with every digit, `vfHandvel` and `vfVelf` whole numbers for other programs.
 Functions are interpolated in `V²·t`, so a knot at t = 0 sets only the value at 0 (see
 the module doc). To flatten first breaks on the display, `applyLmo(samples, meta,
 velocity, biasMs)` shifts each live row up by `|x|/v − biasMs` in place (`removeLmo`
