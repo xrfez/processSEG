@@ -76,6 +76,12 @@ for every shot). Stations missing from the R file are not in the X: a gap starts
 X record. `compareRelations` compares generated relations with the supplied XPS, record
 by record.
 
+Use `lowOutlierLimit(values)` on per-record scores such as receiver agreement to find a
+cutoff for unusually low values. It subtracts three scaled median absolute deviations
+from the median by default. Pass a finite, non-negative `sigmas` to change the multiplier.
+Both medians use the lower middle value for even counts and skip NaNs. A zero median
+absolute deviation gives the median itself. Empty or all-NaN input gives NaN.
+
 ```nim
 import parseSEG, processSEG
 

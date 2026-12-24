@@ -1,10 +1,13 @@
 ## Patch description (`survey/patch`): a synthetic regular survey cut from a
 ## lines × channels template, straight and rotated, and the Morgantown 3D
 ## survey (skipped when its files are absent).
+## The low-outlier tests fail with a zero-result stub, with the sigma check
+## removed, and with the zero-deviation case removed.
 
-import std/[assertions, math, os, strutils]
+import std/[algorithm, assertions, math, os, random, strutils]
 when defined(release) or defined(danger): import std/times
 import parseSEG
+from processSEG/qc/breakfit import MadToSigma
 import processSEG/survey/patch
 import utils/survey
 
@@ -125,6 +128,45 @@ proc main*() =
     let s = spreadOf([5.0, NaN, 1, 3, 2, 4])
     doAssert s.min == 1 and s.q1 == 2 and s.median == 3 and s.q3 == 4 and s.max == 5
     doAssert spreadOf(newSeq[float64]()).median.isNaN
+
+  block low_outlier_limit:
+    doAssert lowOutlierLimit([]).isNaN, "empty input should give NaN"
+    doAssert lowOutlierLimit([NaN, NaN]).isNaN
+    doAssert lowOutlierLimit([7.0]) == 7
+    doAssert lowOutlierLimit([7.0, 1]) == 1
+    doAssert close(lowOutlierLimit([8.0, 1, 4]), -9.3434)
+    doAssert close(lowOutlierLimit([9.0, 1, 3, 8], sigmas = 3), -5.8956)
+    doAssert lowOutlierLimit([9.0, 1, 3, 8], sigmas = 0) == 3
+    doAssert lowOutlierLimit([4.0, 4, 4]) == 4
+    doAssert lowOutlierLimit([4.0, 4, 4], sigmas = 1.7e308) == 4,
+      "zero deviation should return the median even when the sigma scale overflows"
+    doAssert lowOutlierLimit([0.0, 4, 4, 4, 8]) == 4
+    doAssert close(lowOutlierLimit([NaN, 9.0, 1, 3, 8]), -5.8956)
+    doAssert close(lowOutlierLimit([Inf, 1.0, 3, 5, NegInf]), -5.8956)
+    doAssert lowOutlierLimit([NegInf, 1.0, Inf]) == NegInf
+    doAssert lowOutlierLimit([1.0, Inf, Inf]).isNaN
+
+  block low_outlier_sigmas:
+    for bad in [-1.0, NaN, Inf, NegInf]:
+      doAssertRaises(ValueError): discard lowOutlierLimit([4.0], sigmas = bad)
+    doAssertRaises(ValueError): discard lowOutlierLimit([], sigmas = -1)
+
+  block low_outlier_formula:
+    var rng = initRand(7041)
+    for n in 1..64:
+      var values = newSeq[float64](n)
+      for x in values.mitems:
+        x = rng.rand(200).float64 / 16 - 6
+      let sortedValues = values.sorted
+      let middle = (n - 1) div 2
+      let med = sortedValues[middle]
+      var deviations = newSeq[float64](n)
+      for i, x in values:
+        deviations[i] = abs(x - med)
+      deviations.sort
+      let mad = deviations[middle]
+      for sigmas in [0.0, 0.5, 3.0, 8.0]:
+        doAssert lowOutlierLimit(values, sigmas) == med - sigmas * MadToSigma * mad
 
   const
     dir = currentSourcePath().parentDir.parentDir / "exampleFiles" / "sps"
