@@ -51,7 +51,8 @@
 ## and other header names are accepted. Rows of one location may be anywhere
 ## in the file, and their times must increase in file order.
 
-import std/[algorithm, math, os, sets, strutils, tables, tempfiles]
+import std/[algorithm, math, os, sets, strutils, tables]
+import parseSEG/common/outputfile
 import model
 
 type
@@ -392,19 +393,42 @@ proc writeVelocities*(picks: openArray[VelocityPick], format: VelocityFormat): s
     cards.sort()
     for (_, lines) in cards: result.add lines
 
+proc linkTarget(path: string): string =
+  ## The file behind `path` when that is a symbolic link, or a chain of them:
+  ## the last name, which need not exist yet. Windows: `path` (`expandSymlink`
+  ## does nothing there).
+  result = path
+  when not defined(windows):
+    var links = 0
+    while result.symlinkExists:
+      inc links
+      if links > 40: # as Linux: more is a loop
+        raise newException(IOError, "too many symbolic links: " & path)
+      let next = result.expandSymlink
+      if next.isAbsolute:
+        result = next
+      else:
+        # Joined as text: `/` would drop a `..` after a linked folder.
+        result = result.parentDir & "/" & next
+
 proc writeVelocities*(path: string, picks: openArray[VelocityPick], format: VelocityFormat) =
-  ## Writes the same text as the string overload, then renames a sibling
-  ## `.part` file to `path`. Raises `ValueError` for invalid picks and
-  ## propagates I/O errors.
+  ## Writes the same text as the string overload to a new file next to
+  ## `path`, which takes the name `path` once it is complete: after an error
+  ## an existing file is as it was. The file keeps the permissions of the one
+  ## it replaces. When `path` is a symbolic link, the file it points to is
+  ## replaced (on Windows, the link itself). Raises `ValueError` for invalid
+  ## picks, and `IOError` or `OSError` when the file cannot be written.
   let text = writeVelocities(picks, format)
-  let (file, part) = createTempFile(".velocity-", ".part", path.absolutePath.parentDir)
+  let target = path.linkTarget
+  let part = createTempFor(target)
   try:
+    let file = open(part, fmWrite)
     try:
+      # Before the text: a private file's content is never readable by others.
+      if fileExists(target): setFilePermissions(part, getFilePermissions(target))
       file.write(text)
-      # Seeking flushes buffered writes and reports errors before the rename.
-      file.setFilePos(0)
     finally:
-      file.close()
-    moveFile(part, path)
+      file.closeChecked(target)
+    moveFile(part, target)
   finally:
     discard tryRemoveFile(part)

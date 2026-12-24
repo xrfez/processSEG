@@ -2,8 +2,13 @@
 ## The old CSV reader stored x and y as inline and crossline. Removing the
 ## format checks, numeric precision, rename, or cleanup breaks the corresponding
 ## round trips and refusal checks below.
+## The old writer made every file private (0600), replaced a symbolic link by a
+## file, and with `close` in place of `closeChecked` put a file cut short by a
+## full disk over the old one.
 
 import std/[assertions, math, os, strutils, tempfiles]
+when defined(posix):
+  import std/posix
 import processSEG/velocity/[formats, model]
 
 template raisesWith(want: string, body: untyped) =
@@ -28,6 +33,26 @@ proc checkPicks(actual, expected: openArray[VelocityPick]) =
       "the place changed at pick " & $i
     doAssert a.velocity.knots == b.velocity.knots,
       "the times or velocities changed at pick " & $i
+
+when defined(posix):
+  var rlimitFsize {.importc: "RLIMIT_FSIZE", header: "<sys/resource.h>".}: cint
+
+  template withFullDisk(body: untyped) =
+    ## Every write to a file fails in `body` (a file size limit of 0).
+    var old: RLimit
+    doAssert getrlimit(rlimitFsize, old) == 0
+    var none = old
+    none.rlim_cur = 0
+    signal(SIGXFSZ, SIG_IGN) # a failed write, not a signal
+    doAssert setrlimit(rlimitFsize, none) == 0
+    try:
+      body
+    finally:
+      doAssert setrlimit(rlimitFsize, old) == 0
+      signal(SIGXFSZ, SIG_DFL)
+
+proc filesIn(dir: string): int =
+  for _ in walkDir(dir): inc result
 
 proc main*() =
   block map_csv:
@@ -152,14 +177,86 @@ proc main*() =
       let blocked = dir / "blocked"
       createDir(blocked)
       writeFile(blocked / "keep", "original")
-      doAssertRaises OSError:
+      doAssertRaises IOError:
         writeVelocities(blocked, [map], vfCsv)
       doAssert readFile(blocked / "keep") == "original"
-      for _, file in walkDir(dir):
-        doAssert not file.endsWith(".part"), "a failed rename left a part file"
+      doAssert filesIn(dir) == 2, "a refused path left a part file"
       writeVelocities(path, [], vfCsv)
       doAssert readVelocities(path).len == 0
     finally:
       removeDir(dir)
+
+  when defined(posix):
+    block full_disk:
+      let dir = createTempDir("velocityformats-", "")
+      try:
+        let path = dir / "a.csv"
+        writeVelocities(path, [map], vfCsv)
+        # Short text fails when it is flushed at the close, long text when written.
+        var many = newSeq[VelocityPick](20_000)
+        for i, p in many.mpairs:
+          p = map
+          p.y = float64(i)
+        var raised = [false, false]
+        withFullDisk:
+          for i, picks in [@[grid], many]:
+            try: writeVelocities(path, picks, vfCsv)
+            except IOError: raised[i] = true
+        doAssert raised == [true, true], "a write that failed was not reported: " & $raised
+        checkPicks(readVelocities(path), [map])
+        doAssert filesIn(dir) == 1, "a failed write left a part file"
+      finally:
+        removeDir(dir)
+
+    block permissions:
+      let dir = createTempDir("velocityformats-", "")
+      let oldMask = umask(0o022)
+      try:
+        let path = dir / "a.csv"
+        writeVelocities(path, [map], vfCsv)
+        doAssert getFilePermissions(path) == {fpUserRead, fpUserWrite, fpGroupRead, fpOthersRead},
+          "a new file has the permissions of any other: " & $getFilePermissions(path)
+        for kept in [{fpUserRead, fpUserWrite, fpGroupRead, fpGroupWrite},
+            {fpUserRead, fpUserWrite}]:
+          setFilePermissions(path, kept)
+          writeVelocities(path, [grid], vfCsv)
+          doAssert getFilePermissions(path) == kept, "the old file's permissions were lost: " &
+            $getFilePermissions(path)
+      finally:
+        discard umask(oldMask)
+        removeDir(dir)
+
+    block symbolic_link:
+      let dir = createTempDir("velocityformats-", "")
+      try:
+        createDir(dir / "a")
+        createDir(dir / "b")
+        let target = dir / "b" / "real.csv"
+        let link = dir / "a" / "link.csv"
+        let second = dir / "second.csv"
+        createSymlink("../b/real.csv", link)
+        createSymlink(link, second)
+        for pick in [map, grid]: # a target that is not there yet, then one that is
+          writeVelocities(second, [pick], vfCsv)
+          doAssert symlinkExists(second) and symlinkExists(link), "a link was replaced by a file"
+          checkPicks(readVelocities(target), [pick])
+        doAssert filesIn(dir / "a") == 1 and filesIn(dir / "b") == 1
+        # Relative to the working directory, from inside the link's own folder.
+        let start = getCurrentDir()
+        setCurrentDir(dir / "a")
+        try: writeVelocities("link.csv", [map], vfCsv)
+        finally: setCurrentDir(start)
+        checkPicks(readVelocities(target), [map])
+        # `..` counts from the folder behind a linked folder, as the system counts it.
+        createDir(dir / "b" / "deep")
+        createSymlink(dir / "b" / "deep", dir / "folder")
+        createSymlink("../other.csv", dir / "b" / "deep" / "link.csv")
+        writeVelocities(dir / "folder" / "link.csv", [grid], vfCsv)
+        checkPicks(readVelocities(dir / "b" / "other.csv"), [grid])
+        createSymlink("loop.csv", dir / "loop.csv")
+        doAssertRaises IOError:
+          writeVelocities(dir / "loop.csv", [map], vfCsv)
+      finally:
+        removeDir(dir)
 
 when isMainModule: main()

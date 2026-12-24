@@ -373,7 +373,7 @@ auxiliary rows go to volts (`scaleAuxiliary`); failed rows are not touched. Guid
 | `parseVelocities(text)`, `readVelocities(path)` | The format detected (HANDVEL, VELF, else CSV); from a file (`IOError` when unreadable). |
 | Map-position CSV | `x,y,tMs,vrms` puts the two location columns in `VelocityPick.x` and `y`. Each file uses one place kind. |
 | `VelocityFormat` (`vfHandvel`, `vfVelf`, `vfCsv`) | HANDVEL writes CDP or inline/crossline, VELF writes CDP, and CSV writes any of the three place kinds. |
-| `writeVelocities(picks, format)`, `writeVelocities(path, picks, format)` | Return text or replace a file through a sibling `.part` file. All three formats use 17 significant decimal digits for coordinates, times and velocities. VELF sorts by CDP. Invalid or unrepresentable picks raise `ValueError`. |
+| `writeVelocities(picks, format)`, `writeVelocities(path, picks, format)` | Return text, or replace a file once the new one is complete (the old permissions are kept, and a symbolic link's target is written, on Windows the link itself). All three formats use 17 significant decimal digits for coordinates, times and velocities. VELF sorts by CDP. Invalid or unrepresentable picks raise `ValueError`; `IOError` or `OSError` when the file cannot be written. |
 
 ## velocity/moveout: overlays and LMO
 

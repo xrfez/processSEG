@@ -82,8 +82,8 @@ let csv = writeVelocities(picks, vfCsv)
 doAssert parseVelocities(csv)[0].x == 450000.25
 ```
 
-`writeVelocities(path, picks, vfCsv)` writes to a sibling part file and renames
-it to `path`. For CDP picks, choose CSV, HANDVEL or VELF. For inline/crossline
+`writeVelocities(path, picks, vfCsv)` writes a new file next to `path` and gives it
+that name once it is complete, so an old file survives a full disk. For CDP picks, choose CSV, HANDVEL or VELF. For inline/crossline
 picks, choose CSV or HANDVEL. All three formats write 17 significant decimal
 digits. Times are in ms and velocities are in distance units per second.
 The writer uses the same minimum velocity of 100 as the reader. Build a knot
