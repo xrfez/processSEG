@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.22.0
 
+- Built and tested against parseSEG 0.29.0 (the lock moved from 0.28.0).
 - `GeophonePlan` restores a velocity geophone's low-frequency gain and phase with a
   configurable lift limit, a smooth low cut, and a margin in milliseconds.
   `geophoneOp` applies the correction to selected traces in a processing pipeline. Its
