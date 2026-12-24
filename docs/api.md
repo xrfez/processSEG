@@ -7532,6 +7532,46 @@ proc `=dup`(src: FoldMap): FoldMap
 
 Duplicating a fold map would share its count storage. Use `clone` for a snapshot.
 
+### `offsetClass`
+
+```nim fragment
+func offsetClass(opts: FoldOptions; offset: float64): int
+```
+
+Returns the zero-based class of an offset in survey coordinate units, or `-1` outside the configured classes. Edges must be finite and strictly ascending. Each class includes its lower edge and excludes its upper edge. Uses the supplied offset as given. Use `Binning.binAt` for the bin of a position.
+
+Raises nothing.
+
+### `offsetClass`
+
+```nim fragment
+func offsetClass(opts: FoldOptions; k: TraceKeys): int
+```
+
+Classifies the planar source-to-receiver distance when all four coordinates are finite, or the absolute header offset otherwise. Returns `-1` outside the configured classes. Use `Binning.binAt` for the bin of a position.
+
+Raises nothing.
+
+### `azimuthSector`
+
+```nim fragment
+func azimuthSector(opts: FoldOptions; bearingDeg: float64): int
+```
+
+Returns the zero-based sector of a bearing in degrees clockwise from north, wrapping around from `sectorStartDeg`. Each sector includes its start. Returns `-1` if sectors are disabled or the bearing relative to the start is non-finite. Use `Binning.binAt` for the bin of a position.
+
+Raises nothing.
+
+### `azimuthSector`
+
+```nim fragment
+func azimuthSector(opts: FoldOptions; k: TraceKeys): int
+```
+
+Classifies the source-to-receiver bearing clockwise from north, with `arctan2(receiverX - sourceX, receiverY - sourceY)` converted to degrees. Returns `-1` when any coordinate is non-finite or sectors are disabled. Use `Binning.binAt` for the bin of a position.
+
+Raises nothing.
+
 ### `initFoldMap`
 
 ```nim fragment
@@ -7694,7 +7734,7 @@ Raises ValueError, KeyError.
 proc addFold(m: var FoldMap; meta: ChunkMeta)
 ```
 
-Adds live and unknown-status rows, skipping failed rows, in any order or chunking. Position bins use CMP coordinates, falling back to the midpoint of the source and receiver coordinates. Header bins use `binOf`. Offset comes from the coordinates or the absolute header offset. Bearings require coordinates. Allocates nothing.
+Adds live and unknown-status rows, skipping failed rows, in any order or chunking. Position bins use CMP coordinates, falling back to the midpoint of the source and receiver coordinates. Header bins use `binOf`. Offset classes and azimuth sectors use `FoldOptions.offsetClass` and `FoldOptions.azimuthSector`. Allocates nothing.
 
 Raises nothing.
 

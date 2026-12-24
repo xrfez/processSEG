@@ -4,8 +4,11 @@
 ## template: brute-force counts per bin (fold, offset classes, azimuth
 ## sectors, offset range), the nominal fold in the full-fold area, X and O
 ## alike. Morgantown (skipped when its files are absent).
+## Classification checks fail with the edge, finite-value, coordinate or
+## sector-limit guards removed. Dropping the class or sector in the fold
+## accumulator breaks the per-bin comparisons.
 
-import std/[assertions, math, os, strutils]
+import std/[assertions, math, os, random, strutils]
 when defined(release) or defined(danger): import std/times
 import parseSEG
 import processSEG/stack/binning
@@ -301,17 +304,29 @@ proc main*() =
           inc pairs
           inc fold[bin]
           let off = hypot(rx - sx, ry - sy)
+          var keys = initTraceKeys()
+          (keys.srcX, keys.srcY, keys.rcvX, keys.rcvY) = (sx, sy, rx, ry)
+          let offsetClass = opts.offsetClass(keys)
+          let azimuthSector = opts.azimuthSector(keys)
+          doAssert offsetClass == opts.offsetClass(off), "pre-plot offset from the station pair"
+          doAssert azimuthSector == opts.azimuthSector(radToDeg(arctan2(rx - sx, ry - sy))),
+            "pre-plot sector from the station pair"
+          var expectedClass = -1
           for j in 0 ..< 3:
-            if off >= bounds[j] and off < bounds[j + 1]: inc byOffset[j * b.len + bin]
+            if off >= bounds[j] and off < bounds[j + 1]:
+              expectedClass = j
+              inc byOffset[j * b.len + bin]
           let bearing = floorMod(radToDeg(arctan2(rx - sx, ry - sy)) - 15, 360)
           inc byAzimuth[int(bearing / 60) * b.len + bin]
+          doAssert offsetClass == expectedClass, "pre-plot offset class follows the edges"
+          doAssert azimuthSector == int(bearing / 60), "pre-plot sector follows the bearing"
           lo[bin] = min(lo[bin], off)
           hi[bin] = max(hi[bin], off)
       doAssert f.binned == pairs and f.outside == 0 and f.noCoordinates == 0
       let fl = f.fold.toFlatSeq
       doAssert fl == fold
-      doAssert f.offsetFold.toFlatSeq == byOffset
-      doAssert f.azimuthFold.toFlatSeq == byAzimuth
+      doAssert f.offsetFold.toFlatSeq == byOffset, "pre-plot class counts match the station pairs"
+      doAssert f.azimuthFold.toFlatSeq == byAzimuth, "pre-plot sector counts match the station pairs"
       let (fmin, fmax) = (f.offsetMin.toFlatSeq, f.offsetMax.toFlatSeq)
       for i in 0 ..< b.len:
         if fold[i] == 0: doAssert fmin[i].isNaN and fmax[i].isNaN
@@ -365,6 +380,94 @@ proc main*() =
       doAssertRaises(ValueError): discard initFoldMap(b, FoldOptions(offsetBounds: bad))
     doAssertRaises(ValueError): discard initFoldMap(b, FoldOptions(azimuthSectors: -1))
     doAssertRaises(ValueError): discard initFoldMap(b, FoldOptions(sectorStartDeg: NaN))
+
+  block classification:
+    let opts = FoldOptions(offsetBounds: @[0.0, 100, 200], azimuthSectors: 4,
+      sectorStartDeg: 90)
+    let single = FoldOptions(offsetBounds: @[100.0, 200], azimuthSectors: 1)
+    let disabled = FoldOptions()
+    doAssert disabled.offsetClass(0.0) == -1, "no offset edges"
+    doAssert FoldOptions(offsetBounds: @[0.0]).offsetClass(0.0) == -1, "one offset edge"
+    doAssert opts.offsetClass(0.0) == 0, "the first edge is included"
+    doAssert opts.offsetClass(100.0) == 1, "an interior edge enters the next class"
+    doAssert single.offsetClass(100.0) == 0, "two edges define one class"
+    doAssert opts.offsetClass(-120.0) == -1, "a plain offset below the first edge"
+    doAssert opts.offsetClass(200.0) == -1, "the last edge is excluded"
+    for invalid in [NaN, Inf, NegInf]:
+      doAssert opts.offsetClass(invalid) == -1, "a non-finite plain offset"
+      doAssert opts.azimuthSector(invalid) == -1, "a non-finite bearing"
+    doAssert disabled.azimuthSector(90.0) == -1, "sectors are disabled"
+    doAssert FoldOptions(azimuthSectors: -1).azimuthSector(90.0) == -1, "negative sector count"
+    doAssert FoldOptions(azimuthSectors: 4, sectorStartDeg: Inf).azimuthSector(90.0) == -1,
+      "non-finite sector start"
+    doAssert single.azimuthSector(270.0) == 0, "one sector covers the whole circle"
+    doAssert opts.azimuthSector(90.0) == 0, "configured sector start"
+    doAssert opts.azimuthSector(180.0) == 1, "a sector includes its starting bearing"
+    doAssert opts.azimuthSector(360.0) == 3, "360 degrees wraps around"
+    doAssert opts.azimuthSector(-0.0) == 3, "negative zero is north"
+    let north = FoldOptions(azimuthSectors: 4)
+    doAssert north.azimuthSector(-1e-20) == 3, "a wrapped bearing can round up to 360"
+    let many = FoldOptions(azimuthSectors: high(int), sectorStartDeg: 90)
+    doAssert many.azimuthSector(90.0 - 1e-14) == high(int) - 1,
+      "the rounded sector is clamped before conversion"
+
+    var k = initTraceKeys()
+    for missing in [NaN, Inf, NegInf]:
+      k.offset = missing
+      doAssert opts.offsetClass(k) == -1, "a non-finite header offset"
+    (k.srcX, k.srcY, k.rcvX, k.rcvY, k.offset) = (2.0, 3.0, 2.0, 3.0, -120.0)
+    doAssert opts.offsetClass(k) == 0, "coincident stations have zero offset"
+    doAssert opts.azimuthSector(k) == 3, "coincident stations have bearing zero"
+    doAssert disabled.offsetClass(k) == -1 and disabled.azimuthSector(k) == -1
+    for axis in 0..<4:
+      var bad = k
+      case axis
+      of 0: bad.srcX = Inf
+      of 1: bad.srcY = Inf
+      of 2: bad.rcvX = Inf
+      else: bad.rcvY = Inf
+      doAssert opts.offsetClass(bad) == 1, "missing coordinate " & $axis & " uses |header offset|"
+      doAssert opts.azimuthSector(bad) == -1, "missing coordinate " & $axis & " has no bearing"
+
+  block classification_counts:
+    let opts = FoldOptions(offsetBounds: @[0.0, 100, 200, 400], azimuthSectors: 7,
+      sectorStartDeg: 31)
+    let b = gridBinning(0, 0, 0, 10, 10, 6, 4)
+    var rng = initRand(4815)
+    var keys = newSeq[TraceKeys](400)
+    var byOffset = newSeq[int32](3 * b.len)
+    var byAzimuth = newSeq[int32](7 * b.len)
+    for i, k in keys.mpairs:
+      k = initTraceKeys()
+      let p = b.location(rng.rand(b.len - 1))
+      (k.cmpX, k.cmpY) = (p.x, p.y)
+      k.offset = -float64(rng.rand(500))
+      if i mod 5 != 0:
+        (k.srcX, k.srcY) = (float64(rng.rand(400)), float64(rng.rand(400)))
+        (k.rcvX, k.rcvY) = (float64(rng.rand(400)), float64(rng.rand(400)))
+    doAssert allocsIn(
+      for k in keys:
+        let bin = b.binAt(k.cmpX, k.cmpY)
+        let off = opts.offsetClass(k)
+        let az = opts.azimuthSector(k)
+        if off >= 0: inc byOffset[off * b.len + bin]
+        if az >= 0: inc byAzimuth[az * b.len + bin]
+    ) == 0, "trace classification allocates nothing"
+    let samples = newSeq[int](keys.len)
+    let rows = rowsOf(keys, samples)
+    var fromRows = initFoldMap(b, opts)
+    fromRows.addFold(rows)
+    doAssert fromRows.binned == keys.len
+    doAssert fromRows.offsetFold.toFlatSeq == byOffset, "TraceRows classes match the public query"
+    doAssert fromRows.azimuthFold.toFlatSeq == byAzimuth, "TraceRows sectors match the public query"
+    var fromMeta = initFoldMap(b, opts)
+    fromMeta.addFold(initChunkMeta(rows, dtMs = 2))
+    doAssert fromMeta.binned == keys.len
+    doAssert fromMeta.offsetFold.toFlatSeq == byOffset, "ChunkMeta classes match the public query"
+    doAssert fromMeta.azimuthFold.toFlatSeq == byAzimuth, "ChunkMeta sectors match the public query"
+    var without = initFoldMap(b)
+    without.addFold(rows)
+    doAssert without.fold.toFlatSeq == fromRows.fold.toFlatSeq, "classification leaves total fold alone"
 
   block clone_is_independent:
     # A map's counts are tensors, which share their storage when copied: a map

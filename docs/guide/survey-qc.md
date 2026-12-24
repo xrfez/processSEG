@@ -153,6 +153,15 @@ geometry error). The results are tensors plus the `Binning`, ready for a display
 `FoldMap` is moved, never copied (its tensors would be shared): `m.clone` gives an
 independent map, for a snapshot before more traces are added.
 
+Use `opts.offsetClass(keys)` and `opts.azimuthSector(keys)` to find the class or sector
+a binned trace contributes to. Classes and sectors are zero-based, with `-1` for no
+match. The offset uses the source-to-receiver distance when all four coordinates are
+finite and the absolute header offset otherwise. The bearing requires all four
+coordinates. You can also pass an offset in grid units to `offsetClass` or a bearing in
+degrees clockwise from north to `azimuthSector`. The class includes the lower edge
+and excludes the upper edge. Sectors wrap around from `opts.sectorStartDeg`. Use
+`grid.binAt(x, y)` to find the bin of a position.
+
 ```nim
 import parseSEG, processSEG
 
