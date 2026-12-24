@@ -1,6 +1,7 @@
-## Spatial interpolation weights for scattered velocity places in map coordinates.
+## Interpolates RMS velocity functions from scattered places in map coordinates.
+## Values at grid nodes are convex blends of V² at each sampled time.
 
-import std/[algorithm, math, tables]
+import std/[algorithm, importutils, math, tables]
 import ./model
 
 type
@@ -8,6 +9,14 @@ type
     ## One velocity function at a map position.
     x*, y*: float64             ## Coordinates in the survey's common distance units.
     velocity*: VelocityFunction ## The picked RMS velocity function.
+
+  VelocityGrid* = object
+    ## Affine map from field coordinates to map coordinates.
+    ## x = x0 + inline·dxInline + crossline·dxCrossline, likewise for y.
+    ## A 2D field uses its line coordinate as inline and zero as crossline.
+    x0*, y0*: float64 ## Map coordinates at grid coordinate (0, 0).
+    dxInline*, dyInline*: float64 ## Map displacement per inline unit.
+    dxCrossline*, dyCrossline*: float64 ## Map displacement per crossline unit.
 
   PlaceWeights* = object
     ## The first `count` entries give input place indices and their positive weights.
@@ -26,7 +35,8 @@ type
 
   VelocityPlaces* = object
     ## Scattered functions and their spatial interpolation geometry.
-    vertices: seq[Vertex] # sorted by coordinates
+    vertices: seq[Vertex]            # sorted by coordinates
+    functions: seq[VelocityFunction] # input order
     mesh: seq[Triangle]
     hull: seq[int]
 
@@ -264,6 +274,7 @@ proc initVelocityPlaces*(places: openArray[VelocityPlace]): VelocityPlaces =
   if places.len == 0:
     badArg("a velocity field needs at least one place")
   result.vertices = newSeq[Vertex](places.len)
+  result.functions = newSeq[VelocityFunction](places.len)
   for i, p in places:
     let point: Point = (p.x, p.y)
     if not point.finite:
@@ -271,6 +282,7 @@ proc initVelocityPlaces*(places: openArray[VelocityPlace]): VelocityPlaces =
     if p.velocity == default(VelocityFunction):
       badArg("velocity function for place " & $i & " is not initialized")
     result.vertices[i] = Vertex(point: point, index: i)
+    result.functions[i] = p.velocity
   result.vertices.sort(proc(a, b: Vertex): int = cmp(a.point, b.point))
   for i in 1..<result.vertices.len:
     if result.vertices[i - 1].point == result.vertices[i].point:
@@ -378,3 +390,77 @@ func weightsAt*(places: VelocityPlaces, x, y: float64): PlaceWeights =
         if orient(a, b, p) >= 0 and orient(b, c, p) >= 0 and orient(c, a, p) >= 0:
           return places.triangleWeights(p.exact, t.vertices)
     result = places.hullWeights(p.exact)
+
+func bounded(value, low, high: float64): float64 {.inline.} =
+  # Limit rounding excursions and leave an undefined blend undefined.
+  if value < low: low
+  elif value > high: high
+  else: value
+
+proc blend(v2: openArray[float64], n: int, w: PlaceWeights,
+    output: var openArray[float64]) {.raises: [].} =
+  let a = w.indices[0] * n
+  let b = w.indices[1] * n
+  let c = w.indices[2] * n
+  let (wa, wb, wc) = (w.weights[0], w.weights[1], w.weights[2])
+  {.push boundChecks: off, overflowChecks: off.}
+  case w.count
+  of 1:
+    for i in 0..<n: output[i] = v2[a + i]
+  of 2:
+    for i in 0..<n:
+      let x = v2[a + i]
+      let y = v2[b + i]
+      output[i] = bounded(wa * x + wb * y, min(x, y), max(x, y))
+  else:
+    for i in 0..<n:
+      let x = v2[a + i]
+      let y = v2[b + i]
+      let z = v2[c + i]
+      output[i] = bounded(wa * x + wb * y + wc * z, min(x, min(y, z)), max(x, max(y, z)))
+  {.pop.}
+
+proc buildField(places: VelocityPlaces, inlines, crosslines: openArray[float64],
+    grid: VelocityGrid, dtMs, tMaxMs: float64, kind: FieldKind): VelocityField =
+  # Use the model's constructors for axes, allocation and time sampling.
+  # The blend goes directly into the field's sample buffer, including NaNs
+  # from the contributing functions, with one buffer for the sampled places.
+  privateAccess(VelocityField)
+  let ny = if kind == fk2D: 1 else: crosslines.len
+  let constant = constantVelocity(1)
+  var nodes = newSeq[VelocityFunction](inlines.len * ny)
+  for f in nodes.mitems: f = constant
+  case kind
+  of fk2D: result = model.initVelocityField(inlines, nodes, dtMs, tMaxMs)
+  of fk3D: result = model.initVelocityField(inlines, crosslines, nodes, dtMs, tMaxMs)
+
+  if places.functions.len == 0:
+    badArg("build the places with initVelocityPlaces")
+  var ids = newSeq[float64](places.functions.len)
+  for i in 0..<ids.len: ids[i] = float64(i)
+  let source = model.initVelocityField(ids, places.functions, dtMs, tMaxMs)
+  let n = source.samples
+  for i, il in inlines:
+    for j in 0..<ny:
+      let xl = if kind == fk2D: 0.0 else: crosslines[j]
+      let x = grid.x0 + il * grid.dxInline + xl * grid.dxCrossline
+      let y = grid.y0 + il * grid.dyInline + xl * grid.dyCrossline
+      let w = places.weightsAt(x, y)
+      let start = (i * ny + j) * n
+      blend(source.v2, n, w, result.v2.toOpenArray(start, start + n - 1))
+
+proc initVelocityField*(places: VelocityPlaces, inlines, crosslines: openArray[float64],
+    grid: VelocityGrid, dtMs, tMaxMs: float64): VelocityField =
+  ## Builds a 3D field at the mapped nodes of a full inline × crossline grid.
+  ## Blends V² at each node and each model time sample. Between nodes and
+  ## times, queries follow the standard `VelocityField` interpolation.
+  ## Raises `ValueError` for a default set of places, nonfinite mapped
+  ## coordinates or invalid axes or time grid, as in `velocity/model`.
+  result = buildField(places, inlines, crosslines, grid, dtMs, tMaxMs, fk3D)
+
+proc initVelocityField*(places: VelocityPlaces, locations: openArray[float64],
+    grid: VelocityGrid, dtMs, tMaxMs: float64): VelocityField =
+  ## Builds a 2D field along a line. Each strictly increasing CDP or distance
+  ## is mapped to a position with crossline zero. Uses the 3D builder's
+  ## time sampling, blending and error rules.
+  result = buildField(places, locations, [], grid, dtMs, tMaxMs, fk2D)

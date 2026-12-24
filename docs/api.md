@@ -370,6 +370,8 @@ auxiliary rows go to volts (`scaleAuxiliary`); failed rows are not touched. Guid
 | `VelocityPlace` (`x`, `y`, `velocity`), `VelocityPlaces`, `initVelocityPlaces(places)` | Prepares Delaunay triangles for RMS velocity functions at survey map coordinates in common distance units. Raises `ValueError` for empty input, nonfinite coordinates, default functions or coincident coordinates. |
 | `triangles(places)` | Counterclockwise triangles as triples of original input indices. Collinear places have no triangles. |
 | `weightsAt(places, x, y)`, `PlaceWeights` (`count`, `indices`, `weights`) | The first `count` entries give up to three input places and positive weights that sum to one up to roundoff. Uses barycentric weights inside, the nearest hull edge or corner outside, adjacent places on a line, and weight one for a single place. Raises `ValueError` for nonfinite queries or default `VelocityPlaces`. |
+| `VelocityGrid` (`x0`, `y0`, `dxInline`, `dyInline`, `dxCrossline`, `dyCrossline`) | Affine map from grid coordinates to survey map coordinates. Each axis contributes its coordinate times its map displacement per axis unit. |
+| `initVelocityField(places, inlines, crosslines, grid, dtMs, tMaxMs)`, `initVelocityField(places, locations, grid, dtMs, tMaxMs)` | Samples a V² blend at every node and time on a 3D grid or a 2D line. The 2D form feeds its line coordinate to the inline term and zero to the crossline term. Axes and time use the model builders' validation and queries use the resulting field's regular interpolation. Nonfinite mapped nodes raise `ValueError`. |
 
 ## velocity/formats: VELF, HANDVEL, CSV
 
