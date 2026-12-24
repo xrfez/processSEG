@@ -1,6 +1,7 @@
 ## Geophone response and restoration on synthetic traces.
-## Seen fail with unity response, disabled correction, stale padding, and no row dispatch,
-## and with rules missing for some rows skipped instead of refused.
+## Seen fail with unity response, disabled correction, stale padding, and no row dispatch;
+## with rules missing for some rows skipped instead of refused; and with the
+## accelerometer types narrowed to 6.
 
 import std/[assertions, complex, math, os, strutils]
 import processSEG
@@ -108,10 +109,11 @@ proc checkPipeline() =
   raw.keys[7].sensorType = 6
   raw.keys[10].status = tsDead
   raw.keys[13].traceCode = 11
+  raw.keys[25].sensorType = 9
   raw.setLive(19, 521)
   raw.setLive(22, 0)
   let failed = [16]
-  for r in [0, 1, 4, 7, 10, 13, 16, Rows - 1]:
+  for r in [0, 1, 4, 7, 10, 13, 16, 25, Rows - 1]:
     raw.data[r, 0] = cast[float32](0x7fc01001'u32)
     raw.data[r, 1] = -0.0'f32
   let meta = initChunkMeta(raw.rows, DtMs, failed = failed)
@@ -128,7 +130,7 @@ proc checkPipeline() =
   var expected = raw.data.clone()
   let reference = rowBlock(expected)
   for r in 0 ..< rule.len:
-    if r notin [1, 4, 7, 10, 13, 16]:
+    if r notin [1, 4, 7, 10, 13, 16, 25]:
       let n = meta.liveSamples(r, N)
       case rule[r]
       of 1: first.applyGeophone(reference.row(r, n), ws)

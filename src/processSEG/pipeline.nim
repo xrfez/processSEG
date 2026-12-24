@@ -352,8 +352,6 @@ func uncalibrateOp*(cal: Calibration): Op =
   ## values (counts), for writing them in the input's format.
   Op(tag: opUncalibrate, calibrationParams: cal)
 
-# ----------------------------------------------------------------- pipeline --
-
 func geophoneOp*(geophones: openArray[Geophone], rowRules: openArray[uint8],
     lowestHz: float64, limitDb = 40.0): Op =
   ## Corrects the selected geophone traces. Each entry in `rowRules` selects
@@ -366,6 +364,8 @@ func geophoneOp*(geophones: openArray[Geophone], rowRules: openArray[uint8],
   ## least-squares line of a corrected trace is removed and not restored.
   Op(tag: opGeophone, geophoneParams: GeophoneParams(geophones: @geophones,
     rowRules: @rowRules, lowestHz: lowestHz, limitDb: limitDb))
+
+# ----------------------------------------------------------------- pipeline --
 
 func initPipeline*(ops: openArray[Op] = []): Pipeline =
   ## A pipeline running `ops` in order.
