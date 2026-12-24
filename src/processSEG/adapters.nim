@@ -83,20 +83,20 @@ proc metaOf(rows: TraceRows, dtMs: float64, firstSample: int,
 
 proc chunkMeta*[T: SampleType](c: PrefetchChunk[T], dtMs = NaN,
     scales: openArray[FileScale] = []): ChunkMeta =
-  ## The meta of a prefetch chunk: its rows, their sample interval, the
-  ## chunk's `firstSample` and its `failedRows`, wrapped in place (valid until
-  ## `c` is filled again). The interval comes from the rows' keys
-  ## (`intervalMs`) unless `dtMs` is given, for headers without one. Raises
+  ## Wraps a prefetch chunk's rows, sample interval, `firstSample` and failed
+  ## row positions. The meta is valid until the chunk is filled again. A finite
+  ## `dtMs` overrides the header interval in milliseconds. Pass one `FileScale`
+  ## per row or leave `scales` empty. The scales must outlive the meta. Raises
   ## `ValueError` as `intervalMs` and `initChunkMeta` do.
   metaOf(c.rows, dtMs, c.firstSample, c.failedRows, scales)
 
 proc chunkMeta*(f: SeismicFile, traces: Slice[int], failed: openArray[int] = [],
     dtMs = NaN, scales: openArray[FileScale] = []): ChunkMeta =
-  ## The meta of the traces `traces` as `readTracesInto(f, traces, dst,
-  ## failed)` decodes them, with `failed` the positions it left zero (not
-  ## copied: it must outlive the meta). The interval is from the keys unless
-  ## `dtMs` is given. Raises `ValueError` as `intervalMs` and `initChunkMeta`
-  ## do, and for traces outside the file.
+  ## Wraps the trace range in the order decoded by `readTracesInto`. `failed`
+  ## lists the row positions it left zero. Scales are empty or one per row.
+  ## Both buffers must outlive the meta. NaN `dtMs` uses the header interval.
+  ## Raises `ValueError` as `intervalMs` and `initChunkMeta` do, or when the
+  ## range lies outside the file.
   metaOf(f.rowsOf(traces), dtMs, 0, failed, scales)
 
 proc chunkMeta*(f: SeismicFile, traces: openArray[int],
