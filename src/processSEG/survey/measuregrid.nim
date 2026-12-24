@@ -212,11 +212,11 @@ func initMeasureGrid*(d: GridDef): MeasureGrid {.raises: [].} =
   result.originNorthing = project(result, d.origin).xi
 
 func toGrid*(g: MeasureGrid; p: LonLat): tuple[x, y: float64] {.raises: [].} =
-  ## Projects one position to easting and northing in metres.
-  ## Returns two NaNs at a pole, 90 degrees or more from the meridian, or
-  ## outside the usable easting range. A NaN in either input gives two NaNs.
-  ## Near the equator, accuracy is lost beyond about 75 degrees from the
-  ## meridian, before that range ends.
+  ## Projects longitude east and latitude north in degrees to easting and
+  ## northing in metres. Returns two NaNs for non-finite coordinates, a
+  ## latitude at or beyond either pole, a wrapped longitude difference of
+  ## 90 degrees or more, or excessive easting. Near the equator, accuracy
+  ## degrades beyond about 75 degrees from the meridian.
   let projected = project(g, p)
   result = (x: g.radius * projected.eta,
     y: g.radius * (projected.xi - g.originNorthing))
