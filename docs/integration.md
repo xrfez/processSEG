@@ -204,6 +204,22 @@ All of it arrives through `TraceKeys`; processSEG never reads header bytes itsel
   `keysRevision(f)`. Anything derived from keys (moveout ticks, bins) records the revision
   it was made from and is recomputed when it changes.
 
+### Measuring geographic positions
+
+For longitudes and latitudes in degrees on a known ellipsoid, choose one
+`GridDef` for the whole survey. Use `initGridDef` for a known origin or
+`centredOn` for the extent of the valid positions, including surveys that cross
+the antimeridian. Keep the same definition across chunks so their coordinates
+share an origin. Save `origin`, `semiMajorAxis` and `inverseFlattening` to rebuild it.
+
+Prepare `g = initMeasureGrid(d)` once. Call `g.toGridInto(lons, lats, x, y)` with
+equal-length buffers for eastings and northings in metres. A point outside the
+projection domain gives two NaNs without affecting its neighbours. For a single
+point use `g.toGrid(p)` and invert with `g.toLonLat(x, y)`. Subtract
+`g.convergence(p)` from a true bearing in degrees to express it on the grid.
+Grid distances include scale distortion away from the central meridian.
+Projection leaves the original keys and offsets unchanged.
+
 ## Plans and buffers: the interactive loop
 
 A processing flow is a `Pipeline`: an ordered list of operations, held as plain data. The

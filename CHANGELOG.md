@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `MeasureGrid` projects geographic positions onto a local transverse Mercator grid
+  in metres, recovers longitude and latitude, and gives meridian convergence.
+  `toGridInto` fills caller-owned easting and northing arrays.
+
 ## 0.20.0
 
 - Midpoint binnings expose `crosslineSpacing`, `inlineSpacing` and `azimuthDeg`

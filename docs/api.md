@@ -71,7 +71,7 @@ These hold throughout; a row below only mentions what departs from them.
   allocates: the constructors (`compile`, `init*Plan`,
   `newProcessPool`, `initVelocityField`, `initStackAccumulator`, the velocity parsers),
   `reserve` when it grows, `bruteStack`, `bruteStackInto`, `finishBruteStack`,
-  `fitShot` (a little scratch per call),
+  `fitShot` (a little scratch per call), `centredOn` (wide longitude spans only),
   scratch storage for `expectedRange`, `stationLines` and `applyRule` (the last two also return the
   `seq`s the caller keeps), and results returned as
   `seq` (`flaggedRows`, `knots`).
@@ -949,6 +949,25 @@ microsecond coarse; `utcUsOfGps` keeps the microsecond. An instant inside an ins
 | `report.failedSamples(trace)`, `report.failedCount(trace)`, `failedPieces(report, trace)` (`SliceGap`: `first`, `count`) | Zero-filled runs whose row the caller marked failed, apart from coverage gaps. |
 | `OverlapStatus` (`osNotRead`, `osMatch`, `osMismatch`), `SliceOverlapCheck` (`status`, `differing`, `maxAbsDiff`), `report.overlapCheck(i)`, `report.mismatches` | Overlapping samples compared when both rows are read; a mismatch is a timing error. |
 | `driftCorrectTimes(times, t0, offset0, t1, offset1)`, `driftCorrectedTimes(...)` | Linear clock-drift correction of one receiver's times, in place or a copy, before `planSlices`. |
+
+## survey/measuregrid
+
+The local transverse Mercator grid has scale one on its central meridian and
+zero easting and northing at its origin. All coordinates and angles are `float64`.
+The projection uses a sixth-order Krüger series. A distance on the grid includes
+projection distortion, which grows away from the meridian.
+
+| Name | Meaning |
+| --- | --- |
+| `LonLat` (`lon`, `lat`) | Longitude east and latitude north in degrees. |
+| `initGridDef(meridian, originLatitude, semiMajorAxis, inverseFlattening): GridDef` | Finite meridian and latitude strictly between the poles, in degrees. Supply a positive finite semi-major axis in metres and finite inverse flattening greater than one, or zero for a sphere. Invalid definitions raise `ValueError`. |
+| `centredOn(points, semiMajorAxis, inverseFlattening): GridDef` | Centres on the shortest longitude arc and the latitude extent of the `LonLat` positions, rounded to 0.01°. Raises `ValueError` for empty input, non-finite coordinates, latitudes at or beyond the poles, a centre that rounds to a pole or an invalid ellipsoid. Sorts a temporary longitude array if the span relative to the first point exceeds 180°. |
+| `d.origin`, `d.semiMajorAxis`, `d.inverseFlattening` | The definition's `LonLat` origin and ellipsoid parameters. |
+| `initMeasureGrid(d): MeasureGrid` | Prepares the coefficients once per definition. |
+| `g.toGrid(p): tuple[x, y: float64]` | Projects a `LonLat` to easting and northing in metres. Both are NaN for non-finite inputs, latitudes at or beyond a pole, longitude differences of 90° or more after wrapping, or excessive easting. |
+| `g.toGridInto(lons, lats, x, y)` | Projects parallel arrays in order into separate easting and northing buffers. Same NaN rules per point. All four lengths must match or it raises `ValueError` before writing. |
+| `g.toLonLat(x, y): LonLat` | Inverts metres to degrees with longitude in [−180°, 180°). Both angles are NaN for non-finite input or a point outside the inverse domain. |
+| `g.convergence(p)` | Clockwise degrees from true north to grid north at a `LonLat`. Subtract from a true bearing to get a grid bearing. NaN where `toGrid` fails. |
 
 ## survey/patch: receiver patches of an X survey
 

@@ -47,7 +47,8 @@ with no hidden allocation and no hidden threads.
   from the phase), and optional limits with a summary per unit, judged over the sweep without
   its tapers. Recorded and formed ground forces are compared in windows with matching
   start times, using phases only where both tracks are judged.
-- **Survey QC:** receiver patches of an X survey described as a template or a distance box,
+- **Survey geometry and QC:** a local transverse Mercator grid for measuring in metres,
+  receiver patches of an X survey described as a template or a distance box,
   X records generated from either (roll, shift, static edges), automatic bin grids,
   pre-plot and actual fold maps (offset classes, azimuth sectors) and their difference,
   field records checked against the XPS by station (missing, unlisted, mismatched records),
