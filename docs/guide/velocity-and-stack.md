@@ -69,6 +69,39 @@ doAssertRaises ValueError:              # errors name the line
   discard parseVelocities("HANDVEL 1\n0 1500 500\n")
 ```
 
+## Fields from scattered places
+
+Use `initVelocityPlaces` to prepare the picked RMS functions in map coordinates.
+It builds Delaunay triangles that you can inspect with `triangles`. At a query
+point, `weightsAt` gives the input indices and weights used by the field builder.
+Inside a triangle the weights are barycentric. Outside the hull the field uses
+the nearest point on an edge or corner. Collinear places use the two neighbours
+of the projected point on the line, and a single place applies everywhere.
+Coincident coordinates raise an error identifying both input indices.
+
+Give the field builder the axis coordinates it will use for NMO and stacking.
+`VelocityGrid` maps those coordinates to the same map units as the places.
+Its two displacement vectors can describe a rotated grid. For a 2D field,
+pass only the line axis and use the inline displacement per CDP or distance unit.
+The builder samples each place on the field's time grid, then blends V² at each
+node and time. At a fixed positive time this is the same blend in V²·t. Queries
+between the generated nodes and sample times use the usual field interpolation.
+
+```nim
+import processSEG
+
+let places = initVelocityPlaces([
+  VelocityPlace(x: 500, y: 1000, velocity: constantVelocity(1800)),
+  VelocityPlace(x: 600, y: 1000, velocity: constantVelocity(2200)),
+  VelocityPlace(x: 500, y: 1100, velocity: constantVelocity(2400))])
+let grid = VelocityGrid(x0: 500, y0: 1000, dxInline: 25, dyCrossline: 25)
+let field = initVelocityField(places, [0.0, 2, 4], [0.0, 2, 4], grid,
+  dtMs = 4, tMaxMs = 3000)
+let w = places.weightsAt(550, 1000)
+doAssert w.count == 2 and w.weights[0] == 0.5 and w.weights[1] == 0.5
+doAssert field.vrmsAt(0, 0, 1000) == 1800
+```
+
 ## Moveout overlays
 
 The viewer draws ticks over a gather to check geometry and velocities. A `Moveout` is a

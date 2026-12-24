@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Inspect Delaunay triangles and interpolation weights for scattered velocity
+  places. Outside the hull use the nearest edge or corner.
+- Build a velocity field from those places on a line or an inline ×
+  crossline grid by blending V² at each node and sample time.
+
 ## 0.21.0
 
 - Built and tested against parseSEG 0.28.0 (the lock moved from 0.27.0).

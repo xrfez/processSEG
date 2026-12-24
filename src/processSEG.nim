@@ -35,6 +35,7 @@
 ## - `processSEG/core/timeshift`: a whole-sample shift of a trace (`timeShift`,
 ##   `wholeSamples`);
 ## - `processSEG/velocity/model`: velocity functions, Dix, fields (`VelocityField`);
+## - `processSEG/velocity/places`: scattered velocity places and interpolation weights;
 ## - `processSEG/velocity/formats`: VELF, HANDVEL and CSV velocity picks;
 ## - `processSEG/velocity/moveout`: LMO and NMO times for overlays (`Moveout`), LMO on samples;
 ## - `processSEG/statics/elevation`: datum statics from elevations (`DatumStatics`);
@@ -102,6 +103,8 @@ import processSEG/gain/[gain, curves, stats]
 import processSEG/[pipeline, adapters, batch, filescales]
 import processSEG/core/pool
 import processSEG/velocity/[model, formats, moveout]
+import processSEG/velocity/places
+export places
 import processSEG/statics/elevation
 import processSEG/stack/[nmo, binning, stack]
 import processSEG/qc/[geometry, firstbreak, snr, shotfit, breakfit, breakrule, stationfit, fold, record]
