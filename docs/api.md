@@ -6761,23 +6761,23 @@ In `fitBreakLine`'s all-confident-pick support test, the two-segment residual si
 
 ```nim fragment
 proc fitBreakLine(meta: ChunkMeta; picks: openArray[FirstBreakPick];
-                  mask: openArray[bool]): tuple[tr: Trimmed, fit: ShotFit]
+                  mask: openArray[bool]): tuple[trimmed: Trimmed, fit: ShotFit]
 ```
 
-Trims first-break picks in ms against absolute header offsets. Only picks marked by `mask` count toward the fit or bend support. A bend must pass `keepSecond`, or have at least `MinSecondPicks` picks past the crossover and that many more confident picks within the trim cutoff, with a residual sigma within `BendSigmaShare` of the line's. A single segment has `v2 = NaN` and `crossover = Inf`. `tr.trusted` indicates a usable trimmed model. `fit` describes the last successful fit, or is empty if none was made. Its diagnostics come from `fitShot` before the straight-line fallback. Raises `ValueError` unless all three inputs have the same row count.
+Trims first-break picks in ms against absolute header offsets from `meta`. The shot fit uses row live status and spread positions from the source and receiver coordinates, with signed offsets, channels or row order as fallbacks. Only picks marked by `mask` count. Leave dead and failed rows out of `mask`, since the shot fit skips them but the straight-line fit can use them. A bend must pass `keepSecond`, or have at least `MinSecondPicks` picks past the crossover and that many more confident picks within the trim cutoff, with a residual sigma within `BendSigmaShare` of the line's. A single segment has `v2 = NaN` and `crossover = Inf`. `trimmed.trusted` indicates a usable trimmed model. `fit` describes the last successful fit, or is empty if none was made. Its diagnostics come from `fitShot` before the straight-line fallback. Raises `ValueError` unless all three inputs have the same row count.
 
-Raises ValueError, Exception.
+Raises ValueError.
 
-### `centresAround`
+### `fillGaps`
 
 ```nim fragment
-func centresAround(own: openArray[float64]; maxGap: Natural = 5): tuple[
-    centres: seq[float64], interpolated: int]
+func fillGaps(times: openArray[float64]; maxGap = 5): tuple[times: seq[float64],
+    filled: int]
 ```
 
-Copies finite times and fills non-finite positions by linear interpolation between the nearest finite times on either side. Each neighbour must be at most `maxGap` positions away. Other positions are NaN. Returns the times and the number of positions filled.
+Copies finite times and fills non-finite positions by linear interpolation between the nearest finite times on either side. Each neighbour must be at most `maxGap` positions away. Other positions are NaN. Returns the times and the number of positions filled. Zero leaves gaps unfilled. Raises `ValueError` if `maxGap` is negative.
 
-Raises nothing.
+Raises ValueError.
 
 ## processSEG/qc/breakrule
 

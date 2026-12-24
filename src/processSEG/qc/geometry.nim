@@ -3,6 +3,9 @@
 ## offsets, missing coordinates and a header midpoint that is not halfway
 ## between the source and the receiver, as a set of flags per trace.
 ##
+## Compares paired station positions with `positionUnitMismatch` for a
+## feet/metres mismatch and `commonShift` for a shared horizontal shift.
+##
 ## ```nim
 ## var checks = newSeq[GeometryCheck](meta.len)  # once; reused
 ## checkGeometryInto(meta, checks)               # one per row

@@ -3,15 +3,17 @@
 ## Bypassing the fit cache repeated work on a rejected restart. Removing the
 ## bend support checks changed the choice between one and two segments.
 ## Allowing an invalid fit to replace the last successful fit lost its model.
-## An empty `centresAround` result lost unbracketed positions. Dropping either
+## An empty `fillGaps` result lost unbracketed positions. Dropping either
 ## distance check filled positions beyond the corresponding neighbour limit.
+## Removing the fit's effect guarantees broke the GC-safe and ValueError-only
+## callers. Removing the negative maxGap check let a negative limit through.
 
 import std/[assertions, math, random]
 import parseSEG, processSEG
 import utils/[allocs, synth]
 
 proc reference(meta: ChunkMeta; picks: seq[FirstBreakPick];
-    mask: seq[bool]): tuple[tr: Trimmed; fit: ShotFit] =
+    mask: seq[bool]): tuple[trimmed: Trimmed; fit: ShotFit] =
   # Fit every mask directly so the expected result does not depend on memoization.
   let n = picks.len
   var offs, pm, cf = newSeq[float64](n)
@@ -63,7 +65,7 @@ proc reference(meta: ChunkMeta; picks: seq[FirstBreakPick];
             fit.modelMs[i] = one.interceptMs + one.msPerUnit * offs[i]
     last = fit
     fit.modelMs
-  result.tr = trimmedModel(offs, pm, cf, fn)
+  result.trimmed = trimmedModel(offs, pm, cf, fn)
   result.fit = last
 
 func sameBits(a, b: float64): bool = cast[uint64](a) == cast[uint64](b)
@@ -74,11 +76,19 @@ func sameBits(a, b: seq[float64]): bool =
     for i in 0..<a.len:
       result = result and sameBits(a[i], b[i])
 
+proc fitFromWorker(meta: ChunkMeta; picks: openArray[FirstBreakPick];
+    mask: openArray[bool]): Trimmed {.gcsafe.} =
+  result = fitBreakLine(meta, picks, mask).trimmed
+
+proc fitWithValueError(meta: ChunkMeta; picks: openArray[FirstBreakPick];
+    mask: openArray[bool]): ShotFit {.raises: [ValueError].} =
+  result = fitBreakLine(meta, picks, mask).fit
+
 proc check(meta: ChunkMeta; picks: seq[FirstBreakPick]; mask: seq[bool]; label: string):
-    tuple[tr: Trimmed; fit: ShotFit] =
+    tuple[trimmed: Trimmed; fit: ShotFit] =
   result = fitBreakLine(meta, picks, mask)
   let want = reference(meta, picks, mask)
-  let (a, b) = (result.tr, want.tr)
+  let (a, b) = (result.trimmed, want.trimmed)
   doAssert a.trusted == b.trusted and a.used == b.used and a.rounds == b.rounds and a.kept == b.kept,
     label & ": trim selection differs"
   doAssert sameBits(a.model, b.model) and sameBits(a.sigmaMs, b.sigmaMs),
@@ -109,6 +119,12 @@ proc firstBreakRecord(n: int; step = 10.0; crossover = Inf): tuple[keys: seq[Tra
     result.mask[i] = true
 
 proc main*() =
+  block fit_effects:
+    let d = firstBreakRecord(16)
+    let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2)
+    doAssert fitFromWorker(meta, d.picks, d.mask).trusted
+    doAssert fitWithValueError(meta, d.picks, d.mask).used == d.picks.len
+
   block sizes:
     for n in [0, 2, 3, 9, 10, 15, 16, 5000]:
       let d = firstBreakRecord(n)
@@ -220,7 +236,7 @@ proc main*() =
     let d = firstBreakRecord(16)
     let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2)
     doAssertRaises ValueError:
-      discard fitBreakLine(meta, d.picks[0..<15], d.mask)
+      discard fitWithValueError(meta, d.picks[0..<15], d.mask)
     doAssertRaises ValueError:
       discard fitBreakLine(meta, d.picks, d.mask[0..<15])
 
@@ -253,37 +269,45 @@ proc main*() =
         discard check(meta, d.picks, d.mask, "seeded noise " & $noise & " trial " & $trial)
 
   block no_brackets:
-    let empty = centresAround([])
-    doAssert empty.centres.len == 0 and empty.interpolated == 0
-    let ends = centresAround([NaN, Inf, -0.0, -Inf, NaN])
-    doAssert ends.interpolated == 0 and ends.centres.len == 5,
+    let empty = fillGaps(times = [])
+    doAssert empty.times.len == 0 and empty.filled == 0
+    let ends = fillGaps([NaN, Inf, -0.0, -Inf, NaN])
+    doAssert ends.filled == 0 and ends.times.len == 5,
       "unbracketed positions still need one output each"
-    doAssert sameBits(ends.centres[2], -0.0)
+    doAssert sameBits(ends.times[2], -0.0)
     for i in [0, 1, 3, 4]:
-      doAssert ends.centres[i].isNaN, "unbracketed position " & $i
+      doAssert ends.times[i].isNaN, "unbracketed position " & $i
 
   block default_distance_limit:
     var times = newSeq[float64](11)
     for t in times.mitems: t = NaN
     times[0] = 10.0
     times[10] = 30.0
-    let atLimit = centresAround(times)
-    doAssert atLimit.interpolated == 1 and atLimit.centres[5] == 20.0,
+    let atLimit = fillGaps(times)
+    doAssert atLimit.filled == 1 and atLimit.times[5] == 20.0,
       "both neighbours at the distance limit must count"
     for i in [1, 2, 3, 4, 6, 7, 8, 9]:
-      doAssert atLimit.centres[i].isNaN
+      doAssert atLimit.times[i].isNaN
     times[10] = NaN
     times.add 32.0
-    let tooFar = centresAround(times)
-    doAssert tooFar.interpolated == 0, "one neighbour beyond the distance limit must block filling"
-    doAssert tooFar.centres[5].isNaN and tooFar.centres[6].isNaN
+    let tooFar = fillGaps(times)
+    doAssert tooFar.filled == 0, "one neighbour beyond the distance limit must block filling"
+    doAssert tooFar.times[5].isNaN and tooFar.times[6].isNaN
 
   block nearest_positions:
     let times = [10.0, NaN, Inf, 22.0, NaN, 16.0]
-    let (values, count) = centresAround(times, maxGap = 2)
+    let (values, count) = fillGaps(times, maxGap = 2)
     doAssert count == 3 and values == @[10.0, 14.0, 18.0, 22.0, 19.0, 16.0],
       "only the nearest finite position on each side supplies a value"
-    let disabled = centresAround(times, maxGap = 0)
-    doAssert disabled.interpolated == 0 and disabled.centres[1].isNaN
+    let disabled = fillGaps(times, maxGap = 0)
+    doAssert disabled.filled == 0 and disabled.times[1].isNaN
+
+  block negative_gap_limit:
+    let maxGap: int = -1
+    try:
+      discard fillGaps([10.0, NaN, 20.0], maxGap = maxGap)
+      doAssert false, "negative maxGap must raise ValueError"
+    except ValueError as error:
+      doAssert error.msg == "fillGaps maxGap must be at least zero, got -1"
 
 when isMainModule: main()

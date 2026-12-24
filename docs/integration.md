@@ -754,6 +754,11 @@ processSEG's QC modules score this automatically (experimental for land data):
 - `checkGeometryInto(meta, checks)` (`qc/geometry`): per-trace flags from the keys alone
   (header offset vs the source–receiver distance, zero, negative or missing offsets,
   missing coordinates, a midpoint off halfway); `flaggedRows(checks)` lists the bad ones.
+- `positionUnitMismatch(header, survey)` and `commonShift(header, survey, tolerance)`
+  (`qc/geometry`) compare paired station positions for a feet/metres mismatch or a common
+  horizontal shift. In both results, `count` is the number of pairs that agree with the
+  reported mismatch or shift, or zero when none is reported. `compared` is the total
+  number of usable pairs, excluding pairs with a nonfinite or `(0, 0)` position.
 - `initFirstBreakPlan(T, params, dtMs, samples)` and `plan.pickInto(samples, meta,
   picks, ws)` (`qc/firstbreak`): STA/LTA, modified energy ratio or modified Coppens, after an
   optional minimum-phase band-pass, in a fixed or LMO-guided window, with an SNR-based
@@ -771,7 +776,7 @@ processSEG's QC modules score this automatically (experimental for land data):
   misplaced source).
 - `fitBreakLine(meta, picks, mask)` (`qc/breakline`) returns the trimmed first-break
   model and its one- or two-segment fit. The mask selects which picks can influence the fit.
-  Check `tr.trusted` before using the trimmed model.
+  Exclude dead and failed rows and check `trimmed.trusted` before using the trimmed model.
 - `trimmedModel(offset, picks, confidence, fit)` (`qc/breakfit`) trims picks against a
   caller-supplied fit. It starts from the closer half of a robust line and drops picks farther
   than `max(12 ms, 3 σ)` from the fit, up to five rounds. `keepSecond` checks whether retained

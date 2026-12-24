@@ -35,14 +35,17 @@ func keepsBend(offs, times, confidence: openArray[float64]; use: openArray[bool]
       result = sup2 >= sup1 + MinSecondPicks and s2 <= BendSigmaShare * s1
 
 proc fitBreakLine*(meta: ChunkMeta; picks: openArray[FirstBreakPick];
-    mask: openArray[bool]): tuple[tr: Trimmed; fit: ShotFit] =
-  ## Trims first-break picks in ms against absolute header offsets. Only
-  ## picks marked by `mask` count toward the fit or bend support. A bend
-  ## must pass `keepSecond`, or have at least `MinSecondPicks` picks past
+    mask: openArray[bool]): tuple[trimmed: Trimmed; fit: ShotFit] {.gcsafe, raises: [ValueError].} =
+  ## Trims first-break picks in ms against absolute header offsets from `meta`.
+  ## The shot fit uses row live status and spread positions from the source and
+  ## receiver coordinates, with signed offsets, channels or row order as fallbacks.
+  ## Only picks marked by `mask` count. Leave dead and failed rows out of
+  ## `mask`, since the shot fit skips them but the straight-line fit can use them.
+  ## A bend must pass `keepSecond`, or have at least `MinSecondPicks` picks past
   ## the crossover and that many more confident picks within the trim
   ## cutoff, with a residual sigma within `BendSigmaShare` of the line's.
   ## A single segment has `v2 = NaN` and `crossover = Inf`.
-  ## `tr.trusted` indicates a usable trimmed model. `fit` describes the
+  ## `trimmed.trusted` indicates a usable trimmed model. `fit` describes the
   ## last successful fit, or is empty if none was made. Its diagnostics
   ## come from `fitShot` before the straight-line fallback.
   ## Raises `ValueError` unless all three inputs have the same row count.
@@ -59,13 +62,15 @@ proc fitBreakLine*(meta: ChunkMeta; picks: openArray[FirstBreakPick];
   var last: ShotFit
   # A rejected restart in trimmedModel can request the first result's mask again.
   var fitted = initTable[seq[bool], ShotFit]()
-  let fitMask = proc (use: openArray[bool]): seq[float64] =
+  let fitMask = proc (use: openArray[bool]): seq[float64] {.gcsafe, raises: [ValueError].} =
     let key = @use
     if key notin fitted:
       for i in 0..<n:
         candidate[i].confidence = if use[i]: confidence[i] else: 0.0
       var fit: ShotFit
-      fitShot(meta, candidate, ShotFitParams(), fit)
+      # The spread sort uses local buffers and its forward declaration omits gcsafe.
+      {.cast(gcsafe).}:
+        fitShot(meta, candidate, ShotFitParams(), fit)
       if fit.v1 > 0 and fit.v1 < Inf:
         let one = lineFit(offs, times, use)
         if one.ok:
@@ -83,29 +88,34 @@ proc fitBreakLine*(meta: ChunkMeta; picks: openArray[FirstBreakPick];
     let fit = fitted[key]
     if fit.modelMs.len > 0: last = fit
     result = fit.modelMs
-  result.tr = trimmedModel(offs, times, confidence, fitMask)
+  # Only the local callback above is passed through ModelFn's broader effects.
+  {.cast(gcsafe), cast(raises: [ValueError]).}:
+    result.trimmed = trimmedModel(offs, times, confidence, fitMask)
   result.fit = last
 
-func centresAround*(own: openArray[float64]; maxGap: Natural = 5):
-    tuple[centres: seq[float64]; interpolated: int] {.raises: [].} =
+func fillGaps*(times: openArray[float64]; maxGap = 5):
+    tuple[times: seq[float64]; filled: int] =
   ## Copies finite times and fills non-finite positions by linear interpolation
   ## between the nearest finite times on either side. Each neighbour must be
   ## at most `maxGap` positions away. Other positions are NaN. Returns the
-  ## times and the number of positions filled.
-  result = (newSeq[float64](own.len), 0)
+  ## times and the number of positions filled. Zero leaves gaps unfilled.
+  ## Raises `ValueError` if `maxGap` is negative.
+  if maxGap < 0:
+    raise newException(ValueError, "fillGaps maxGap must be at least zero, got " & $maxGap)
+  result = (newSeq[float64](times.len), 0)
   var previous = -1
-  for i, time in own:
+  for i, time in times:
     if time.classify in {fcNan, fcInf, fcNegInf}:
-      result.centres[i] = NaN
+      result.times[i] = NaN
     else:
-      result.centres[i] = time
+      result.times[i] = time
       if previous >= 0:
-        let left = own[previous]
+        let left = times[previous]
         {.push boundChecks: off.}
         for k in previous + 1..<i:
           if k - previous <= maxGap and i - k <= maxGap:
-            result.centres[k] = left + (time - left) *
+            result.times[k] = left + (time - left) *
               float64(k - previous) / float64(i - previous)
-            inc result.interpolated
+            inc result.filled
         {.pop.}
       previous = i
