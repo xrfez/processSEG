@@ -120,6 +120,13 @@ paths Atlas generates for them.
 atlas rep atlas.lock    # fresh clone: check out the pinned dependencies
 ```
 
+Without a local Nim, use the container in [`contrib/devcontainer`](contrib/devcontainer/README.md),
+with an editor or with Docker alone (then run `atlas rep atlas.lock` inside):
+
+```sh
+docker build -t processseg-dev contrib/devcontainer && docker run --rm -it -v "$PWD":/src -w /src processseg-dev bash
+```
+
 To add or change a dependency, edit the `requires` lines in `processSEG.nimble` (or run
 `atlas use <url>`), run `atlas install`, then `atlas pin` to update `atlas.lock`. Do not
 edit the Atlas section of `nim.cfg` by hand: Atlas rewrites it.
@@ -175,7 +182,8 @@ default.
 - Generate documentation: `nim docs`
 
 CI (`.github/workflows/ci.yml`) replays `atlas.lock`, checks formatting, and runs the tests in
-debug, release and danger builds and the docs build on Linux, and the tests on Windows.
+debug, release and danger builds and the docs build on Linux, and the tests on Windows. It also
+builds the image of `contrib/devcontainer` and runs the tests inside it.
 Linux and Windows are the supported platforms.
 
 ## Acknowledgements & Attributions

@@ -10,6 +10,8 @@
   or N) contradicts its transduction constant: a finite, nonzero one in another of these units, or
   in the same unit and not 1. `ScaleGroup.reason` and the text of `scaleReport` say why.
   Any other constant, one to volts included, leaves the scale as it was.
+- CI builds the container of `contrib/devcontainer` and runs the tests inside it, and
+  a test keeps its Nim version and system packages in step with CI.
 
 ## 0.20.0
 

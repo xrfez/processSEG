@@ -60,6 +60,27 @@ jobs:
       - name: Build the API docs
         run: nim docs
 
+  # contrib/devcontainer works for someone who just cloned this.
+  container:
+    if: ${{ !github.event.repository.private }}   # free on public repositories only
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build the image
+        run: docker build -t processseg-dev contrib/devcontainer
+
+      # On a copy that belongs to the image's own user, as in an editor.
+      - name: Fetch dependencies and run the test suite inside it
+        run: |
+          docker run -d --init --name dev processseg-dev sleep infinity
+          docker exec -u 0 dev mkdir /work
+          docker cp "$GITHUB_WORKSPACE/." dev:/work
+          docker exec -u 0 dev chown -R dev:dev /work
+          docker exec -w /work dev bash -c "atlas rep atlas.lock && nim test"
+
   # The test suite on the other hosts.
   native:
     if: ${{ !github.event.repository.private }}   # free on public repositories only

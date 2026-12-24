@@ -1,7 +1,7 @@
 # A minimal container for building and testing processSEG
 
 This folder holds a small, self-contained build environment: what the library's CI uses, and
-nothing more. It is not used by the repository itself; put it where you need it.
+nothing more. Put it where you need it; here only CI builds it, to run the tests inside.
 
 - `Dockerfile`: Ubuntu 24.04, gcc and clang, and Nim 2.4.0 (the version CI uses) with atlas,
   nimble and nimpretty. The library needs no other system packages.
@@ -25,9 +25,9 @@ nothing more. It is not used by the repository itself; put it where you need it.
 
     nim test                    # the test suite
     nim testRelease             # the suite in -d:release and -d:danger builds
-    nim asan                    # under AddressSanitizer (clang)
+    nim asan                    # under AddressSanitizer
     nim parseSEGTest            # parseSEG's own suite, in deps/parseSEG
     nim docs                    # the HTML documentation
 
 Another Nim version: `docker build --build-arg NIM_VERSION=2.4.2 ...`. Not included: zig (the
-`zig*` build tasks need it).
+`zig*` build tasks need it) and clang's compiler-rt (`nim fuzz` needs it).
