@@ -60,15 +60,17 @@ export SampleType
 
 type
   StopCheck* = proc (): bool {.gcsafe, raises: [].}
-    ## True: abandon the job. Nil means never stop.
+    ## Cancellation callback for long kernels. True stops between units of work.
+    ## Passed last and defaults to nil, which lets the kernel run to completion.
 
 const Stopped* = -1
   ## The result of a call its stop check abandoned; the output is then unspecified.
 
 type
   ChunkMeta* = object
-    ## The metadata of a block of rows; see the module documentation. Build it
-    ## with `initChunkMeta`, which validates it once, so reads never raise.
+    ## Read-only metadata for a block of rows. Borrows the header view, failed-row
+    ## list, and optional file-scale column. Concurrent readers may share a view
+    ## while its backing storage remains valid and unmodified. Build it with `initChunkMeta`.
     rows: TraceRows
     dtMs: float64
     firstSample: int
@@ -86,8 +88,8 @@ proc initChunkMeta*(rows: TraceRows, dtMs: float64, firstSample = 0,
   ##
   ## `failed` and `scales` are not copied: they must outlive the meta and keep
   ## their size (never pass a temporary such as `@[3]`). Raises `ValueError`
-  ## when the view has no keys, `dtMs` is not finite and positive,
-  ## `firstSample` is negative, `failed` is not ascending within
+  ## when the view has no keys, `dtMs` is not positive and normal,
+  ## `firstSample` is negative, `failed` is not strictly ascending within
   ## `0 ..< rows.len`, or `scales` is neither empty nor one per row.
   runnableExamples:
     import parseSEG
@@ -137,8 +139,8 @@ func sameInterval*(dtMs, planDtMs: float64): bool {.inline, raises: [].} =
   ## Whether a block sampled every `dtMs` ms fits a plan (filter, gain,
   ## correlation, picking, stack) made for `planDtMs`: equal within a relative
   ## 1e-9, since an interval read from a header (2000 µs / 1000) and one
-  ## computed (1000 / 500 Hz) can differ in the last bit. Every block form
-  ## in processSEG checks its block's interval with this test.
+  ## computed (1000 / 500 Hz) can differ in the last bit. Block operations
+  ## with an interval-specific plan can use this comparison.
   runnableExamples:
     doAssert sameInterval(2000 / 1000, 1000 / 500)
     doAssert not sameInterval(2.0, 4.0)
@@ -190,7 +192,8 @@ func failedRow*(m: ChunkMeta, i: int): int {.inline, raises: [].} =
   m.failed[i] - m.failedBase
 
 func hasFileScales*(m: ChunkMeta): bool {.inline, raises: [].} =
-  ## The meta points at a `FileScale` column.
+  ## Whether the meta borrows a per-row `FileScale` column from the caller.
+  ## Use `fileScalesInto` to obtain scales from the file headers.
   m.scales != nil
 
 func fileScale*(m: ChunkMeta, row: int): lent FileScale {.inline, raises: [].} =

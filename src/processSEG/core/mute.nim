@@ -5,7 +5,7 @@
 ## - `timeMute(tMs)`: one time for every trace;
 ## - `tableMute(offsets, timesMs)`: a t(offset) table, linear in `|offset|`
 ##   between the knots and flat beyond them;
-## - `lmoMute(velocity, t0Ms, padMs)`: `t0Ms + |offset|/velocity + padMs`, a
+## - `lmoMute(velocity, t0Ms, padMs)` uses `t0Ms + 1000·|offset|/velocity + padMs`, a
 ##   mute that follows the first breaks (a negative pad mutes above them).
 ##
 ## Times are trace times in ms, on the axis of `ChunkMeta.sampleTimeMs`:
@@ -33,7 +33,7 @@ type
     ## How a `MuteCurve` gives each trace's time.
     mkTime  ## one time for every trace
     mkTable ## linear in |offset| between knots, flat beyond
-    mkLmo   ## `t0 + |offset|/velocity + pad`
+    mkLmo   ## Linear moveout in ms with velocity in distance units per second.
 
   MuteCurve* = object
     ## The mute time of each trace; see the module documentation. Build one
@@ -65,7 +65,7 @@ proc tableMute*(offsets, timesMs: openArray[float64]): MuteCurve =
   ## `(offsets[i], timesMs[i])`, flat beyond the first and last knot. The
   ## offsets are absolute (≥ 0) and strictly ascending; a trace's offset is
   ## used as `|offset|`. Raises `ValueError` for no knots, a length mismatch, a
-  ## negative, NaN or non-ascending offset, or a time that is not finite.
+  ## negative, nonfinite or non-ascending offset, or a nonfinite time.
   if offsets.len == 0: badMute("a mute table needs at least one knot")
   if offsets.len != timesMs.len:
     badMute("a mute table has " & $offsets.len & " offsets and " &
@@ -81,8 +81,8 @@ proc tableMute*(offsets, timesMs: openArray[float64]): MuteCurve =
   MuteCurve(kind: mkTable, offsets: @offsets, timesMs: @timesMs)
 
 proc lmoMute*(velocity: float64, t0Ms = 0.0, padMs = 0.0): MuteCurve =
-  ## A mute at `t0Ms + |offset|/velocity + padMs`, with `velocity` in distance
-  ## units per second (the file's coordinate units). Raises `ValueError`
+  ## A mute at `t0Ms + 1000·|offset|/velocity + padMs` in ms, with `velocity`
+  ## in distance units per second. Raises `ValueError`
   ## unless `velocity` is finite and positive and the times are finite.
   if not finite(velocity) or velocity <= 0:
     badMute("an LMO mute velocity must be finite and positive, got " & $velocity)
@@ -191,8 +191,9 @@ func muteCol(meta: ChunkMeta, row: int, c: MuteCurve): float64 {.inline.} =
 proc muteTop*[T: SampleType](b: RowBlock[T], meta: ChunkMeta, curve: MuteCurve,
     taperMs = 0.0) =
   ## Top mute of every live row of `b` at its `curve` time, with a taper of
-  ## `taperMs` before it (on the muted side); see the module documentation. Raises `ValueError`
-  ## when `b` and `meta` disagree or `taperMs` is negative or not finite.
+  ## `taperMs` on the muted side. The time axis comes from `meta.sampleTimeMs`
+  ## for each row. A NaN mute column leaves that row untouched. Raises
+  ## `ValueError` if row counts differ or `taperMs` is negative or nonfinite.
   checkTaper(taperMs)
   meta.checkShape(b)
   let taperCols = taperMs / meta.dtMs
@@ -204,7 +205,8 @@ proc muteTop*[T: SampleType](b: RowBlock[T], meta: ChunkMeta, curve: MuteCurve,
 proc muteBottom*[T: SampleType](b: RowBlock[T], meta: ChunkMeta,
     curve: MuteCurve, taperMs = 0.0) =
   ## Bottom mute of every live row of `b` at its `curve` time, with a taper
-  ## of `taperMs` after it (on the muted side); see `muteTop`.
+  ## of `taperMs` after it (on the muted side). Uses the same row-specific time
+  ## axis, NaN handling, and argument checks as `muteTop`.
   checkTaper(taperMs)
   meta.checkShape(b)
   let taperCols = taperMs / meta.dtMs

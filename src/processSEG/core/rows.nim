@@ -27,8 +27,9 @@ import parseSEG
 
 type
   RowBlock*[T: SampleType] = object
-    ## A raw view of `len` rows of `cols` samples each, stored row after row.
-    ## See the module documentation for its lifetime and threading contract.
+    ## A zero-copy view of `len` rows of `cols` samples in row-major storage.
+    ## Keep the backing storage alive and in place. Use disjoint slices when
+    ## splitting concurrent writes across threads.
     data: ptr UncheckedArray[T]
     rows, cols: int
 
@@ -41,7 +42,8 @@ proc rowOutside(row, count: int) {.noinline, noreturn.} =
 proc rowBlock*[T: SampleType](samples: Tensor[T]): RowBlock[T] =
   ## A view of the rows of the `[rows, cols]` tensor `samples`. Raises
   ## `ValueError` unless it is rank 2 and C-contiguous (row-major with no
-  ## gaps, as parseSEG's readers and prefetcher return it).
+  ## gaps, as parseSEG's readers and prefetcher return it). Keep its storage
+  ## alive and in place for as long as the view is used.
   if samples.rank != 2:
     badBlock("samples must be a [rows, cols] tensor, got rank " & $samples.rank)
   if not samples.is_C_contiguous:
@@ -54,7 +56,8 @@ proc rowBlock*[T: SampleType](samples: Tensor[T]): RowBlock[T] =
 
 proc rowBlock*[T: SampleType](data: openArray[T], rows, cols: int): RowBlock[T] =
   ## A view of `data` as `rows` rows of `cols` samples. Raises `ValueError`
-  ## when `rows` or `cols` is negative or `data.len != rows · cols`.
+  ## if either dimension is negative, their product overflows, or the length
+  ## differs from that product. Keep `data` alive and in place while using the view.
   if rows < 0 or cols < 0:
     badBlock("rows and cols must be ≥ 0, got " & $rows & " × " & $cols)
   if cols > 0 and rows > high(int) div cols:

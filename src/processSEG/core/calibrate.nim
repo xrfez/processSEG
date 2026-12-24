@@ -103,7 +103,7 @@ import basic, rows, types, units
 type
   CalibrationTarget* = enum
     ## What a calibration converts to.
-    ctPhysical = "physical" ## m/s, m/s² or Pa: needs a descale and a sensitivity per row.
+    ctPhysical = "physical" ## m/s, m/s², Pa or N. Needs a sensitivity unless already physical.
     ctVolts = "volts"       ## V at the recorder's input: needs a descale per row.
 
   FileFactors* = enum
@@ -134,7 +134,7 @@ type
     ## Factors for the rows `match` selects. Each factor is optional: an
     ## unset `descale` or `sensitivity` (the default) and a NaN `gainDb` give
     ## none, and that factor comes from elsewhere.
-    match*: RuleMatch
+    match*: RuleMatch ## Criteria that select the rows for this rule.
     descale*: Descale ## Volts per count (`descale(value, unit)`).
     sensitivity*: Sensitivity ## As wired (`sensitivity`, `openCircuitSensitivity`).
     gainDb*: float64 = NaN
@@ -147,9 +147,9 @@ type
   Calibration* = object
     ## Plain data: the rules and how to apply them. Edit it, then build an
     ## `initCalibrationPlan` (or let the pipeline's `compile` do it).
-    rules*: seq[CalibrationRule]
-    target*: CalibrationTarget = ctPhysical
-    fileFactors*: FileFactors = ffFallback
+    rules*: seq[CalibrationRule] ## Rules indexed by the plan in this order.
+    target*: CalibrationTarget = ctPhysical ## Desired output unit category.
+    fileFactors*: FileFactors = ffFallback ## Precedence of header factors.
     scaleAuxiliary*: bool = true ## Convert auxiliary rows to volts when their descale is known.
 
   FactorSource* = enum
@@ -171,12 +171,15 @@ type
       ## kept row and NaN for an unresolved one, so `scaleRows` with these
       ## factors is `calibrate`.
     unit*: AmplitudeUnit ## The row's unit after it (`auRecorded` when not converted).
-    status*: CalibrationStatus
+    status*: CalibrationStatus ## Whether the row is converted, unresolved, or kept.
     descaleFrom*, sensitivityFrom*: FactorSource
+      ## Provenance of the chosen descale and sensitivity factors.
     descaleRule*, sensitivityRule*, gainRule*: int
       ## The index in `Calibration.rules` of the rule that gave each factor;
       ## -1 when none did.
-    conflict*: bool ## The file and a rule both gave a factor, more than 0.1 % apart.
+    conflict*: bool
+      ## A file factor and a rule differ by more than 0.1%, their units differ,
+      ## or a rule applies to a trace the file declares already physical.
     mismatch*: bool
       ## The sensitivity's quantity does not fit the SEG-D sensor type or the
       ## unit the file's headers name.
@@ -306,7 +309,9 @@ func `$`*(s: CalibrationSummary): string =
 
 func initCalibration*(rules: openArray[CalibrationRule] = [], target = ctPhysical,
     fileFactors = ffFallback, scaleAuxiliary = true): Calibration =
-  ## A calibration with `rules`; see the module documentation.
+  ## Copies `rules` into an editable calibration with the desired target and
+  ## factor precedence. When enabled, auxiliary rows are converted to volts
+  ## if their factors permit it. `initCalibrationPlan` validates the rules.
   Calibration(rules: @rules, target: target, fileFactors: fileFactors,
     scaleAuxiliary: scaleAuxiliary)
 
@@ -316,10 +321,10 @@ proc badRule(i: int, msg: string) {.noinline, noreturn.} =
 proc initCalibrationPlan*(cal: Calibration): CalibrationPlan =
   ## Validates `cal` and indexes its rules. Raises `ValueError`, naming the
   ## rule, for a rule that gives no factor, a gain that is not finite (or
-  ## whose linear factor, `10^(gainDb/20)`, is not), a criterion out of
-  ## range (sensor type or component above 255, a channel set below -1, a
-  ## channel or station that is not finite), or two rules with the same
-  ## criteria and values.
+  ## whose linear factor, `10^(gainDb/20)`, is nonfinite or zero), an
+  ## out-of-range criterion, duplicate criteria and values, or two catch-alls.
+  ## Sensor type and component must be −1 or 0..255, channel set at least −1,
+  ## channel finite or NaN, and a specified station must have finite line and point.
   result = CalibrationPlan(target: cal.target, fileFactors: cal.fileFactors,
     scaleAux: cal.scaleAuxiliary, catchAll: -1)
   let n = cal.rules.len
@@ -366,7 +371,7 @@ proc initCalibrationPlan*(cal: Calibration): CalibrationPlan =
     if mask in masks: result.classes.add mask
 
 func target*(p: CalibrationPlan): CalibrationTarget {.inline, raises: [].} =
-  ## The plan's target.
+  ## Whether the plan targets physical units or volts.
   p.target
 
 # ---------------------------------------------------------------- resolve --
@@ -518,7 +523,12 @@ proc resolveInto*(p: CalibrationPlan, meta: ChunkMeta,
   ## amplitude readout from `rows[r].unit`, shows the summary's unresolved
   ## rows and conflicts, or applies `rows[r].factor` itself (a GPU uniform,
   ## `scaleRows`). Raises `ValueError` when `rows.len != meta.len`.
-  ## Allocates nothing.
+  ## Allocates nothing. Each factor uses the most specific matching rule
+  ## (station, channel, channel set, component, sensor type, then catch-all),
+  ## subject to the plan's file-factor precedence. A live row is unresolved
+  ## if a required factor is missing or the multiplier or its reciprocal
+  ## exceeds the finite float32 range. Failed rows are kept. Dead rows and
+  ## enabled auxiliary rows are converted when possible, or kept otherwise.
   if rows.len != meta.len:
     raise newException(ValueError, "need one RowCalibration per row: " & $meta.len &
       " rows, " & $rows.len & " given")
