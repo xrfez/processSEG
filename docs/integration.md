@@ -769,11 +769,13 @@ processSEG's QC modules score this automatically (experimental for land data):
   refractor bends them smoothly, a misplaced receiver jumps); with samples, the odd ones
   out by cross-correlation with the neighbours; `fit.suspect[row]` and `asymmetryMs` (a
   misplaced source).
-- `trimmedModel(offset, picks, confidence, fit)` (`qc/breakfit`): which picks a
-  model is fitted to. It starts from the closer half of a robust line and drops
-  those farther than `max(12 ms, 3 σ)`, up to five rounds. `keepSecond` is the
-  test a second segment must pass. The fit itself stays the caller's (`lineFit`,
-  or `fitShot`).
+- `fitBreakLine(meta, picks, mask)` (`qc/breakline`) returns the trimmed first-break
+  model and its one- or two-segment fit. The mask selects which picks can influence the fit.
+  Check `tr.trusted` before using the trimmed model.
+- `trimmedModel(offset, picks, confidence, fit)` (`qc/breakfit`) trims picks against a
+  caller-supplied fit. It starts from the closer half of a robust line and drops picks farther
+  than `max(12 ms, 3 σ)` from the fit, up to five rounds. `keepSecond` checks whether retained
+  picks provide enough support for a second segment.
 - [`qc/breakrule`](../src/processSEG/qc/breakrule.nim) compares a record's first-break picks
   with model times. See the module documentation for the rule and its inputs.
 

@@ -62,11 +62,10 @@
 ## - the shoulder's excuse cannot tell a drift from far-off noise that happens to lean the same
 ##   way: a wrong station beside two such noise picks is not off its neighbours.
 ##
-## Before that, `trimmedModel` (`qc/breakfit`) makes the model the picks are
-## compared with: it starts from the closer half of the picks to a robust line, then keeps the
-## picks within `TrimSigmas` sigmas (not less than `TrimFloorMs`) of the fit and refits, up to
-## `TrimRounds` times, so a noise pick at a long offset does not set the model. A second segment
-## stays only when `keepSecond` says it is the better fit.
+## To build the model for comparison, use `fitBreakLine` (`qc/breakline`).
+## For a custom fit, `trimmedModel` (`qc/breakfit`) starts from the closer
+## half of the picks to a robust line, keeps picks within `TrimSigmas` sigmas
+## (at least `TrimFloorMs`) of the fit, and refits up to `TrimRounds` times.
 
 import std/[algorithm, fenv, math]
 import ./breakfit

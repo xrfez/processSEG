@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `fitBreakLine` trims a record's first-break picks and fits one or two segments.
+- `centresAround` fills missing times between nearby positions and counts the positions filled.
+
 - `lowOutlierLimit` computes a lower cutoff from the median and median absolute deviation
   of caller-supplied values.
 - `positionUnitMismatch` and `commonShift` compare paired station positions for a feet/metres
