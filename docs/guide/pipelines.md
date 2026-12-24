@@ -77,7 +77,7 @@ flow.delete(0)
 
 Use `geophoneOp` ahead of mutes, filters and gain. Supply the natural frequency and
 fractional critical damping as wired, and an index for each source trace. In the example,
-trace 0 uses the 15 Hz geophone, trace 1 is skipped, and trace 2 uses the 10 Hz geophone.
+trace 0 uses the 15 Hz geophone, trace 1 is left alone, and trace 2 uses the 10 Hz geophone.
 The same table works when chunks select the traces in a different order.
 
 ```nim
@@ -91,9 +91,11 @@ doAssert plan.requiredMargin == 600
 ```
 
 The index is keyed by `meta.rows.traceOf(row)`. Use zero for any trace with an unknown
-or inapplicable response. Missing entries also skip correction. Identified hydrophones,
-accelerometers, dead, auxiliary and failed rows are skipped even when assigned a sensor.
-The operation preserves samples past each trace's live length.
+or inapplicable response. The list must reach every row the plan is applied to: `apply`
+raises `ValueError`, before any row changes, for a row whose trace lies past its end. A
+longer list is fine, so one list for the whole file serves every chunk. Identified
+hydrophones, accelerometers, dead, auxiliary and failed rows are left alone even when
+assigned a sensor. The operation preserves samples past each trace's live length.
 
 Use the lowest useful frequency of the signal. For a generated pilot this is the lower
 of its two sweep endpoints. With a recorded pilot or no known lower bound, supply the

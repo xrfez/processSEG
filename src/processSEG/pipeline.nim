@@ -53,8 +53,10 @@
 ## `plan.amplitudeUnits` says how to label the output.
 ##
 ## **Geophone correction.** `geophoneOp` selects a geophone by source trace
-## index. Use it before other filters and mutes. It skips unselected rows
-## and identified hydrophones, accelerometers and auxiliary traces.
+## index. Use it before other filters and mutes. Its list has an entry for
+## every row, 0 to leave one alone; `apply` refuses a list that ends before
+## a row's trace. Identified hydrophones, accelerometers and auxiliary
+## traces are left alone whatever their entry.
 ##
 ## **Order and cache.** `apply` runs the ops on tiles of rows (about 256 KB
 ## of samples, a multiple of 8 rows): every op runs on one tile while it is
@@ -162,7 +164,7 @@ type
   GeophoneParams* = object
     ## A table of sensors, indexed from 1 by the trace's correction choice.
     geophones*: seq[Geophone]
-    rowRules*: seq[uint8] ## By `meta.rows.traceOf(row)`. Zero or missing skips correction.
+    rowRules*: seq[uint8] ## By `meta.rows.traceOf(row)`. 0 leaves the trace alone.
     lowestHz*, limitDb*: float64
 
   Op* = object
@@ -356,9 +358,11 @@ func geophoneOp*(geophones: openArray[Geophone], rowRules: openArray[uint8],
     lowestHz: float64, limitDb = 40.0): Op =
   ## Corrects the selected geophone traces. Each entry in `rowRules` selects
   ## a sensor from 1 to `geophones.len`, or 0 to leave the trace alone.
-  ## Entries are in source trace order (`TraceRows.traceOf`). Missing entries
-  ## are treated as 0. Auxiliary, dead, failed, identified hydrophone and
-  ## identified accelerometer rows are skipped.
+  ## Entries are in source trace order (`TraceRows.traceOf`) and must reach
+  ## every row the plan is applied to: `checkApply` and `apply` raise
+  ## `ValueError` for a row whose trace lies past the end of the list. A
+  ## longer list is fine. Auxiliary, dead, failed, identified hydrophone and
+  ## identified accelerometer rows are left alone whatever their entry.
   Op(tag: opGeophone, geophoneParams: GeophoneParams(geophones: @geophones,
     rowRules: @rowRules, lowestHz: lowestHz, limitDb: limitDb))
 
@@ -674,8 +678,9 @@ proc checkApply*[T](plan: PipelinePlan[T], src, dst: RowBlock[T],
     meta: ChunkMeta) =
   ## Checks that `plan` can be applied from `src` (no rows: in place) into
   ## `dst` with `meta`, as `apply` does before touching a sample: the shapes,
-  ## `dtMs`, the width, and that `src` and `dst` are the same block or do
-  ## not overlap. Raises `ValueError` otherwise.
+  ## `dtMs`, the width, that `src` and `dst` are the same block or do not
+  ## overlap, and that the rules of a `geophoneOp` reach every row's trace.
+  ## Raises `ValueError` otherwise.
   if plan.parts.len == 0:
     badApply("a PipelinePlan must come from compile")
   meta.checkShape(dst)
@@ -693,6 +698,13 @@ proc checkApply*[T](plan: PipelinePlan[T], src, dst: RowBlock[T],
   if dst.cols > plan.samples:
     badApply("the block has " & $dst.cols & " columns, the plan takes " &
       $plan.samples & " samples")
+  for s in plan.steps:
+    if s.kind == stGeophone:
+      for row in 0 ..< dst.len:
+        let trace = meta.rows.traceOf(row)
+        if trace >= s.geophone.rowRules.len:
+          badApply("row " & $row & " is trace " & $trace & ", past the end of the geophone " &
+            "op's list of " & $s.geophone.rowRules.len & " rules (0 leaves a trace alone)")
 
 func partCount*[T](plan: PipelinePlan[T]): int {.inline, raises: [].} =
   ## The parts `apply` runs one after the other: 1, plus 1 per per-panel
@@ -743,13 +755,13 @@ proc runStep[T](s: Step[T], b: RowBlock[T], meta: ChunkMeta,
   of stGeophone:
     for row in 0 ..< b.len:
       let trace = meta.rows.traceOf(row)
-      if trace < s.geophone.rowRules.len:
-        let rule = int(s.geophone.rowRules[trace])
-        if rule != 0:
-          let keys = meta.keys(row)
-          if meta.isLive(row) and keys.sensorType notin 6'u8 .. 9'u8 and
-              keys.sensorClass != scHydrophone:
-            s.geophone.plans[rule - 1].applyGeophone(b.row(row, meta.liveSamples(row, b.cols)), ws)
+      doAssert trace < s.geophone.rowRules.len, "a row without a geophone rule: use checkApply"
+      let rule = int(s.geophone.rowRules[trace])
+      if rule != 0:
+        let keys = meta.keys(row)
+        if meta.isLive(row) and keys.sensorType notin 6'u8 .. 9'u8 and
+            keys.sensorClass != scHydrophone:
+          s.geophone.plans[rule - 1].applyGeophone(b.row(row, meta.liveSamples(row, b.cols)), ws)
 
 proc runPart*[T](plan: PipelinePlan[T], src, dst: RowBlock[T], meta: ChunkMeta, part: int,
     factor: float64, ws: var Workspace) {.raises: [].} =
@@ -802,8 +814,9 @@ proc apply*[T: SampleType](plan: PipelinePlan[T], b: RowBlock[T],
   ## Runs `plan` on the block `b` in place. `ws` must hold
   ## `plan.workspaceSize` (`ws.reserve(plan)`; an `AssertionDefect`
   ## otherwise). Raises `ValueError`, before any sample changes, when `b`
-  ## does not match `meta`, is wider than `plan.samples`, or the rows'
-  ## `dtMs` is not the plan's. Allocates nothing.
+  ## does not match `meta`, is wider than `plan.samples`, the rows' `dtMs` is
+  ## not the plan's, or a `geophoneOp` has no rule for a row's trace.
+  ## Allocates nothing.
   plan.applyBlocks(RowBlock[T](), b, meta, ws)
 
 proc apply*[T: SampleType](plan: PipelinePlan[T], src, dst: RowBlock[T],
@@ -919,8 +932,9 @@ proc appliedResponseInto*(flow: Pipeline, T: typedesc[SampleType],
   ## scales: a calibration uses the table alone, a mute sees offset 0, a gain
   ## curve sees time from 0. A geophone correction uses trace 0's rule and
   ## removes the fitted line. Raises `ValueError` when the flow will not
-  ## compile (`dtMs`, `samples`, or an op). `hz` and `gain` have the same
-  ## length (an `AssertionDefect` otherwise).
+  ## compile (`dtMs`, `samples`, or an op) or a `geophoneOp` has an empty list
+  ## of rules. `hz` and `gain` have the same length (an `AssertionDefect`
+  ## otherwise).
   ##
   ## This compiles a plan on every call, so it allocates the plan and the
   ## impulse trace. The rotation state stays in registers. `ws` is grown to the

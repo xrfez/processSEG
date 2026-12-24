@@ -16,7 +16,9 @@
   are already in use in the base image.
 - `GeophonePlan` restores a velocity geophone's low-frequency gain and phase with a
   configurable lift limit, a smooth low cut, and a margin in milliseconds.
-  `geophoneOp` applies the correction to selected traces in a processing pipeline.
+  `geophoneOp` applies the correction to selected traces in a processing pipeline. Its
+  list has a rule for every row's trace, 0 to leave one alone; `apply` refuses a list that
+  ends sooner.
 
 ## 0.20.0
 
