@@ -200,5 +200,4 @@ proc main*() =
   surveyExtent()
   invalidInputs()
 
-when isMainModule:
-  main()
+when isMainModule: main()
