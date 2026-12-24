@@ -97,23 +97,30 @@ type
     startMs*: float64 = -Inf ## Window start on the trace axis, ms.
     endMs*: float64 = Inf ## Window end, ms (both ends included).
     clipRun*: int = 3 ## Shortest run at the maximum that is a clip (≥ 2).
-    clipTolerance*: float64 = 0 ## Relative: `|x| ≥ (1 − tol)·max` is at the maximum.
-    spikeFactor*: float64 = 10 ## A spike: deviation > factor × the neighbours' RMS.
-    spikeHalfWindowMs*: float64 = 20 ## The neighbours: those within this many ms, each side.
+    clipTolerance*: float64 = 0
+      ## Relative drop allowed below a clipping rail. A polarity counts only if
+      ## its extreme is within the greater of this tolerance and 1% of the peak
+      ## magnitude. Clip flags require two runs or one of at least twice `clipRun`.
+    spikeFactor*: float64 = 10 ## Deviation threshold in multiples of neighbouring RMS deviation.
+                                 ## Inf disables spikes.
+    spikeHalfWindowMs*: float64 = 20
+      ## Neighbour window to each side, in ms, with at least one sample when available.
     dcRatio*: float64 = 0.2 ## DC offset: `|mean| > dcRatio × σ` (Inf: off).
     outlierZ*: float64 = 3.5 ## Weak / noisy: `|robustZ| > outlierZ` (Inf: off).
 
   TraceAmplitude* = object
-    ## The amplitude statistics of one trace (module documentation).
-    samples*: int           ## Samples examined: live, in the window.
-    rmsDb*: float64         ## `20·log₁₀ RMS` of the finite samples; NaN without any.
-    maxDb*: float64         ## `20·log₁₀ max |x|`; NaN without finite samples.
-    mean*: float64          ## The mean (DC level); NaN without finite samples.
-    nonFinite*: int         ## NaN and Inf samples.
-    clipped*: int           ## Samples in runs of `clipRun` and more at the maximum.
-    spikes*: int            ## Spike samples.
+    ## Statistics of one trace window. `samples` includes NaN and Inf, counted
+    ## separately in `nonFinite`. RMS, peak and mean use the finite samples.
+    samples*: int ## Samples examined: live, in the window.
+    rmsDb*: float64 ## `20·log₁₀ RMS` of the finite samples; NaN without any.
+    maxDb*: float64 ## `20·log₁₀ max |x|`; NaN without finite samples.
+    mean*: float64 ## The mean (DC level); NaN without finite samples.
+    nonFinite*: int ## NaN and Inf samples.
+    clipped*: int ## Samples in runs of `clipRun` and more at the maximum.
+    spikes*: int ## Spike samples.
     robustZ*: float64 = NaN ## Of `rmsDb` in its record (`recordAmplitude`).
-    flags*: set[AmplitudeFlag]
+    flags*: set[AmplitudeFlag] ## Conditions detected on this trace. Record-level outliers are
+                                 ## assigned separately.
 
   RecordAmplitude* = object
     ## The amplitude statistics of one record.
@@ -127,10 +134,10 @@ proc badAmplitude(msg: string) {.noinline, noreturn.} =
   raise newException(ValueError, msg)
 
 proc validate*(p: AmplitudeParams) =
-  ## Raises `ValueError` when `p` is not valid: a NaN or reversed window,
-  ## `clipRun < 1`, `clipTolerance` outside `0 ..< 1`, a `spikeFactor`,
-  ## `dcRatio` or `outlierZ` not above 0, or a `spikeHalfWindowMs` not positive
-  ## and finite. Every proc taking `AmplitudeParams` checks it.
+  ## Raises `ValueError` for NaN or reversed window bounds, `clipRun < 2`, or
+  ## `clipTolerance` outside `0 ..< 1`. The spike factor, DC ratio and outlier
+  ## threshold must be positive (Inf disables the corresponding check). The
+  ## spike half-window must be finite and positive.
   if p.startMs.isNaN or p.endMs.isNaN or not (p.startMs <= p.endMs):
     badAmplitude("the window must have startMs ≤ endMs, got " & $p.startMs &
       " .. " & $p.endMs)
@@ -455,12 +462,13 @@ func traceAmplitudeWorkspace*(cols: int): WorkspaceSize {.raises: [].} =
 
 proc traceAmplitudeInto*[T: SampleType](b: RowBlock[T], meta: ChunkMeta,
     params: AmplitudeParams, dst: var openArray[TraceAmplitude], ws: var Workspace) =
-  ## The amplitude statistics of every row of `b` into `dst[row]` (module
-  ## documentation); `robustZ` stays NaN and `afWeak`/`afNoisy` unset until
-  ## `recordAmplitude`. `ws` must hold `traceAmplitudeWorkspace(b.cols)`.
-  ## Raises `ValueError` for invalid `params`, when `b` does not match
-  ## `meta`, `dst.len != b.len`, or a workspace too small. Allocates
-  ## nothing.
+  ## Writes stats from each live row's finite samples within the requested
+  ## window. A window other than the whole trace needs a known sample origin.
+  ## For a non-live row or empty window, sample count is zero and RMS, maximum
+  ## and mean are NaN. Reserve `traceAmplitudeWorkspace(b.cols)` in `ws`.
+  ## Raises `ValueError` for invalid parameters, a block that does not match
+  ## `meta`, an incorrect destination length or insufficient scratch.
+  ## Allocates nothing. Use `recordAmplitude` to assign record-level outliers.
   meta.checkShape(b)
   validate(params)
   if dst.len != b.len:
@@ -497,11 +505,13 @@ func usable(a: TraceAmplitude): bool {.inline.} =
 
 proc recordAmplitude*(traces: var openArray[TraceAmplitude], params: AmplitudeParams,
     ws: var Workspace): RecordAmplitude =
-  ## The statistics of one record's `traces` (from `traceAmplitudeInto`):
-  ## median and MAD of `rmsDb`, each trace's `robustZ`, `afWeak` and
-  ## `afNoisy` (set or cleared), and the flag counts. `ws` must hold
-  ## `recordAmplitudeWorkspace(traces.len)`. Raises `ValueError` for invalid
-  ## `params` or a workspace too small. Allocates nothing.
+  ## Computes median and MAD from traces with samples, finite RMS in dB, and
+  ## neither the dead nor constant flag. Sets their `robustZ` to the deviation
+  ## from median divided by `1.4826 * MAD`. With zero MAD, equal values score
+  ## zero and other values signed Inf. Clears prior weak and noisy flags and
+  ## assigns them using the new scores. Returns counts across all input traces.
+  ## Requires `recordAmplitudeWorkspace(traces.len)`. Raises `ValueError` for
+  ## invalid parameters or insufficient scratch. Allocates nothing.
   validate(params)
   if not ws.fits(recordAmplitudeWorkspace(traces.len)):
     badAmplitude("the workspace holds " & $ws.capacity & "; reserve " &

@@ -68,10 +68,13 @@ import ../survey/relwalk
 
 type
   RecordMatch* = enum
-    ## How a record's traces find their X record.
-    rmAuto = "auto"            ## By source station when it has an X record, else FFID.
+    ## Selects the X record by source station or header field record number (FFID).
+    ## A station needs finite line and point values with at least one nonzero.
+    ## For repeated records at a source, the FFID selects a candidate. Auto also
+    ## tries the FFID when no candidate exists at the source.
+    rmAuto = "auto" ## By source station when it has an X record, else FFID.
     rmSourceStation = "source" ## By the header source station (`recordsAt`).
-    rmFieldRecord = "FFID"     ## By the header field record number.
+    rmFieldRecord = "FFID" ## By the header field record number.
 
   TraceMatch* = enum
     ## How traces find their X channels.
@@ -80,31 +83,38 @@ type
     tmChannel = "channel" ## By the header channel number.
 
   StationRange* = object
-    ## Consecutive X stations of one receiver line (in run order).
+    ## A run of consecutive missing X stations on one receiver line, in X order.
     line*, firstPoint*, lastPoint*: float64
-    count*: int
+      ## Receiver line number and first and last missing points, in X order.
+    count*: int ## Number of missing stations in the run.
 
   LineCompleteness* = object
-    ## One receiver line of an X record.
-    line*: float64
+    ## Counts on one receiver line. `live` counts expected stations or channels
+    ## with at least one live trace. `missing` counts expected entries with no trace.
+    line*: float64 ## Receiver line number.
     expected*, live*, missing*: int
+      ## Expected stations or channels, those with a live trace, and those with no trace.
 
   RecordCompleteness* = object
     ## One field record against its X record (see the module documentation).
-    fieldRecord*: float64             ## Header FFID (NaN: none).
-    source*: StationKey               ## Header source station (`hasSource`).
+    fieldRecord*: float64                     ## Header FFID (NaN: none).
+    source*: StationKey                       ## Header source station (`hasSource`).
     hasSource*: bool
-    recordMatch*: RecordMatch         ## How the X record was found (never `rmAuto`).
-    traceMatch*: TraceMatch           ## How traces were matched (never `tmAuto`).
-    xpsRecord*: int64                 ## The X record; −1 for none (no match, or ambiguous).
-    candidates*: seq[int64]           ## The source station's X records (`rmSourceStation`).
-    xpsSource*: StationKey            ## The X record's source.
-    recordMismatch*: bool             ## The X record's number is not the header FFID.
-    sourceMismatch*: bool             ## The X record's source is not the header source.
-    traces*, live*, dead*, aux*, failed*: int
+      ## Whether the header supplied a usable source station.
+    recordMatch*: RecordMatch                 ## How the X record was found (never `rmAuto`).
+    traceMatch*: TraceMatch                   ## How traces were matched (never `tmAuto`).
+    xpsRecord*: int64                         ## The X record; −1 for none (no match, or ambiguous).
+    candidates*: seq[int64]                   ## The source station's X records (`rmSourceStation`).
+    xpsSource*: StationKey                    ## The X record's source.
+    recordMismatch*: bool                     ## The X record's number is not the header FFID.
+    sourceMismatch*: bool                     ## The X record's source is not the header source.
+    traces*, live*, dead*, aux*, failed*: int ## Total rows and counts by status. Failed rows count
+                                              ## in `failed`, including failed auxiliary rows.
     expected*, present*, presentLive*, missing*, unlisted*, duplicates*: int
       ## Stations (channels with `tmChannel`); `missing` is `expected − present`.
     channelMismatch*, noStation*: int
+      ## Station matches with a differing header channel, and rows
+        ## with no usable matching key.
     missingStations*: seq[StationKey]
       ## The expected stations not in the data, as the X record names them, in
       ## X order: `missing` entries.
@@ -113,11 +123,12 @@ type
 
   CompletenessSummary* = object
     ## Many records against the X records of a survey.
-    records*: int               ## Records checked.
-    matched*: int               ## With an X record.
-    unmatched*, ambiguous*: int ## No X record; several candidates, none chosen.
-    recordMismatches*, sourceMismatches*: int
-    xpsWithoutData*: seq[int64] ## X records no checked record matched, ascending.
+    records*: int                             ## Records checked.
+    matched*: int                             ## With an X record.
+    unmatched*, ambiguous*: int               ## No X record; several candidates, none chosen.
+    recordMismatches*, sourceMismatches*: int ## Numbers of records with a differing X record number
+                                              ## or X source, respectively.
+    xpsWithoutData*: seq[int64]               ## X records no checked record matched, ascending.
     expected*, present*, presentLive*, missing*, unlisted*, duplicates*: int
       ## Totals over the records.
 
@@ -130,6 +141,7 @@ func stationText(s: StationKey): string =
   fmt(s.line) & "/" & fmt(s.point) & (if s.index > 1: "." & $s.index else: "")
 
 func `$`*(c: RecordCompleteness): string =
+  ## Formats the X match, mismatches, and station and trace counts for one field record.
   result = if c.xpsRecord < 0:
              (if c.candidates.len > 1: "ambiguous: X records " & c.candidates.join(", ")
               else: "no X record")
@@ -311,9 +323,10 @@ proc check[S: ChunkMeta | TraceRows](g: SurveyGeometry, src: S, recordMatch: Rec
 
 proc recordCompleteness*(g: SurveyGeometry, meta: ChunkMeta, recordMatch = rmAuto,
     traceMatch = tmAuto): RecordCompleteness =
-  ## Checks the rows of `meta`, one field record, against their X record
-  ## (see the module documentation). Failed rows count as `failed` and,
-  ## like dead traces, are present but not live.
+  ## Checks one field record against its X record. Indexes the data's stations
+  ## (or channels) once, then walks the X record once. Failed seismic rows count
+  ## as present with no live contribution. Auxiliary rows contribute to row
+  ## status totals and take no part in X matching or station counts.
   check(g, meta, recordMatch, traceMatch)
 
 proc recordCompleteness*(g: SurveyGeometry, rows: TraceRows, recordMatch = rmAuto,

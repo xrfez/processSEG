@@ -51,8 +51,8 @@
 ## sum of the two. That is O(stations), not O(pairs), and on a regular
 ## survey it puts every midpoint at a bin centre. A station set whose
 ## angles show no preference (the Rayleigh test: `n·R² ≤ ln 1000`, for `n`
-## stations and a mean vector of length `R`; uniform angles pass one time in
-## 1000) has none, and then the grid keeps the minimum corner as its first
+## stations and a mean vector of length `R`; uniform angles pass once in
+## a thousand trials) has none, and then the grid keeps the minimum corner as its first
 ## centre: midpoints of irregular source points scatter over the bins
 ## whatever their phase. Either way the first centre is within half a bin
 ## of the corner, and the grid covers every midpoint. `centre = false`
@@ -211,22 +211,22 @@ func countText(bins: float64): string =
 
 proc surveyGrid*(g: SurveyGeometry, binInline = NaN, binCrossline = NaN,
     azimuthDeg = NaN, centre = true, trimStrays = true, maxBins = 1 shl 26): Binning =
-  ## The bin grid covering every source–receiver midpoint of `g` (see the
-  ## module documentation): inlines along `azimuthDeg`, bins `binInline`
-  ## along them (`gridBinning`'s `crosslineSpacing`) by `binCrossline`
-  ## across (its `inlineSpacing`). NaN arguments take their defaults: the
-  ## receiver-line azimuth, half the receiver interval, half the source
-  ## interval. `centre` places the bin centres on the midpoints' dominant
-  ## positions (module documentation); `false` starts the grid at the
-  ## minimum corner. `trimStrays` leaves stations far outside the survey out
-  ## of the extent (module documentation). `maxBins` is the most bins the
-  ## grid may have: a bin size mistyped by a factor of 1000 asks for a
-  ## million times the bins, and a fold map of them for more memory than
-  ## there is. Raises `ValueError` for a given value that is not finite (or
-  ## not positive, for the bins), when there are no receivers or no sources
-  ## with coordinates, when a default cannot be measured (no line with two
-  ## stations at distinct positions), or when the grid would have more than
-  ## `maxBins` bins (the message gives the bin sizes and the extent).
+  ## Returns a midpoint grid with inlines along `azimuthDeg` (degrees clockwise
+  ## from north), spaced `binInline` along and `binCrossline` across in survey
+  ## coordinate units. These are `gridBinning`'s crossline and inline spacings,
+  ## respectively. NaN defaults to the median receiver-line bearing and half the
+  ## median receiver and source intervals, respectively. Measurements use
+  ## consecutive stations on each line.
+  ## Each axis spans half the sum of the source and receiver extents, with bin
+  ## numbers starting at 1. With `centre`, the origin is within half a bin of
+  ## the minimum corner, aligned to the dominant midpoint phase on each axis
+  ## when the receiver and source phases support one. Otherwise use the corner.
+  ## With `trimStrays`, extent measurements skip stations beyond the quartile
+  ## fences, extended by three times the larger of the IQR and ten bins.
+  ## Pair counting still uses the original station coordinates.
+  ## Raises `ValueError` for invalid arguments, missing coordinates, an
+  ## unmeasurable default or a grid exceeding `maxBins`. The size error reports
+  ## the bin sizes and midpoint extent.
   if maxBins < 1: badGrid("maxBins must be ≥ 1, got " & $maxBins)
   for (v, name) in [(binInline, "binInline"), (binCrossline, "binCrossline")]:
     if not v.isNaN and not (v > 0 and v < Inf):
@@ -285,10 +285,13 @@ type
   FoldOptions* = object
     ## What a `FoldMap` counts besides the fold.
     offsetBounds*: seq[float64]
-      ## Ascending offset class edges; n edges make n − 1 classes (none: no classes).
-    azimuthSectors*: int     ## Sectors of the source → receiver bearing (0: none).
-    sectorStartDeg*: float64 ## Start of sector 0, degrees clockwise from north.
-    offsetRange*: bool       ## Keep each bin's minimum and maximum offset.
+      ## Offset edges in survey coordinate units. Each class includes its lower edge
+      ## and excludes its upper edge. Empty disables offset classes.
+    azimuthSectors*: int ## Equal sectors of the source-to-receiver bearing. Zero disables sector
+                           ## counts.
+    sectorStartDeg*: float64 ## Sector k starts at this angle plus k times 360 degrees divided by
+                               ## the sector count.
+    offsetRange*: bool ## Keep each bin's minimum and maximum offset.
 
   FoldMap* = object
     ## Source–receiver pairs per bin; build it with `initFoldMap` or
@@ -303,7 +306,9 @@ type
 # A copied tensor shares its storage: a copied map would keep its own totals
 # (`binned`, ...) over counts that the other map goes on changing.
 proc `=copy`*(dst: var FoldMap, src: FoldMap) {.error.}
+  ## Copying a fold map would share its count storage. Use `clone` for a snapshot.
 proc `=dup`*(src: FoldMap): FoldMap {.error.}
+  ## Duplicating a fold map would share its count storage. Use `clone` for a snapshot.
 
 proc checkBinBudget(binning: Binning, maxBins: int) =
   # Before any count is allocated: out of memory cannot be caught.
@@ -533,11 +538,11 @@ proc find(ix: StationIndex, c: var Cursor, s: StationKey): int {.raises: [].} =
 
 proc preplotFold*(g: SurveyGeometry, binning: Binning, opts = FoldOptions(),
     domain = rdSource, maxBins = 1 shl 26): FoldMap =
-  ## The pre-plot fold of `g`'s relations (X; O with `rdReceiver`) over
-  ## `binning` (see the module documentation). Raises `ValueError` for bad
-  ## options or more than `maxBins` bins (`initFoldMap`), or a binning
-  ## without positions (`bnCdp`, `bnInlineCrossline`: pairs have midpoints,
-  ## not header numbers).
+  ## Counts each channel in the X relations, or O relations with `rdReceiver`.
+  ## Uses station coordinates and bins the midpoint with `binAt`. A sorted
+  ## station index and a cursor per end avoid hashing every pair.
+  ## Raises `ValueError` for a header binning, invalid fold options or a binning
+  ## larger than the `maxBins` budget.
   if binning.kind notin {bnLine, bnGrid}:
     raise newException(ValueError, "preplotFold: the binning must be a line or grid " &
       "binning (midpoint positions), got " & $binning.kind)
@@ -581,15 +586,19 @@ proc addTrace(m: var FoldMap, k: TraceKeys) {.raises: [].} =
   m.addToBin(bin, offset, bearing)
 
 proc addFold*(m: var FoldMap, meta: ChunkMeta) {.raises: [].} =
-  ## Adds the live rows of `meta` (see the module documentation). Allocates
-  ## nothing.
+  ## Adds live and unknown-status rows, skipping failed rows, in any order or
+  ## chunking. Position bins use CMP coordinates, falling back to the midpoint
+  ## of the source and receiver coordinates. Header bins use `binOf`. Offset
+  ## comes from the coordinates or the absolute header offset. Bearings require
+  ## coordinates. Allocates nothing.
   for row in 0 ..< meta.len:
     if meta.isLive(row): m.addTrace(meta.keys(row))
     else: inc m.notLive
 
 proc addFold*(m: var FoldMap, rows: TraceRows) =
-  ## Adds the live rows of `rows` (status live or unknown). Raises
-  ## `ValueError` when the view has no keys. Allocates nothing.
+  ## Adds live and unknown-status rows using the same bin, offset and bearing
+  ## rules as the `ChunkMeta` overload. Allocates nothing. Raises `ValueError`
+  ## when the view has no keys.
   if not rows.hasKeys:
     raise newException(ValueError, "the rows have no keys: open the file with " &
       "keys = true (or call ensureKeys) before making the view")
@@ -610,9 +619,10 @@ func sameBins(a, b: Binning): bool =
   true
 
 proc foldDifference*(preplot, actual: FoldMap): Tensor[int32] =
-  ## Pre-plot − actual fold per bin, `[inlines, crosslines]`. Raises
-  ## `ValueError` when the two maps are not over the same bins (kind,
-  ## counts, first and last bin).
+  ## Returns pre-plot minus actual fold as an int32 tensor shaped
+  ## `[inlines, crosslines]`. Positive counts indicate missing traces.
+  ## Negative counts indicate more traces than listed. Raises `ValueError`
+  ## when the maps have different bin definitions.
   if not sameBins(preplot.binning, actual.binning):
     raise newException(ValueError, "foldDifference: the maps have different binnings")
   result = newTensor[int32](preplot.fold.shape[0], preplot.fold.shape[1])
