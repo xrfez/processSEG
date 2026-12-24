@@ -6,6 +6,14 @@
   places. Outside the hull use the nearest edge or corner.
 - Build a velocity field from those places on a line or an inline ×
   crossline grid by blending V² at each node and sample time.
+- Velocity picks can be read and written at map positions with `x,y,tMs,vrms`
+  CSV. `writeVelocities` also writes CDP and inline/crossline picks in the
+  formats that support them: every digit in CSV, whole numbers in 8-character
+  columns in HANDVEL and VELF.
+- Some velocity files that were read before are now refused: HANDVEL that mixes
+  CDP and inline/crossline blocks, and CSV headers that mix kinds of place or
+  name `x` or `y` other than as the first two of four columns. An `x,y` header
+  gives map positions, no longer inline and crossline.
 
 ## 0.21.0
 

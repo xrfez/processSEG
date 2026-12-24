@@ -362,6 +362,7 @@ auxiliary rows go to volts (`scaleAuxiliary`); failed rows are not touched. Guid
 | `field.kind`, `field.len`, `field.dtMs`, `field.samples`, `field.tMaxMs`, `field.locations`, `field.crosslines` | Its nodes and grid (`locations`: 2D nodes, or the 3D inline axis; `tMaxMs`: the last grid time, after which the velocities stay constant). |
 | `field.vrmsAt(location, tMs)`, `field.vrmsAt(inline, crossline, tMs)`, `field.vrmsInto(location \| inline, crossline, startMs, dtMs, vrms)` | Interpolated RMS velocity (NaN for the other dimensionality or a NaN location). |
 | `VelocityPick` (`cdp`, `inline`, `crossline`, `velocity`) | A function at one place, as a velocity file holds it. |
+| `pick.x`, `pick.y` | Map coordinates in the file's coordinate units. Both default to NaN. Set unused location fields to NaN when constructing a pick. |
 
 ## velocity/places
 
@@ -380,6 +381,9 @@ auxiliary rows go to volts (`scaleAuxiliary`); failed rows are not touched. Guid
 | `parseVelf(text)`, `parseHandvel(text)`, `parseVelocityCsv(text)` | Picks from Western VELF cards, ProMAX HANDVEL blocks, or `cdp,tMs,vrms` / `inline,crossline,tMs,vrms` CSV. `ValueError` naming the line: a bad number, times that do not increase, a NaN or infinite location, a velocity below `MinPickVelocity`. |
 | `MinPickVelocity` (100) | The least velocity a pick file may hold, in distance units per second: a smaller one is a misread file (a decimal comma in a CSV, a time and a velocity swapped, km/s). |
 | `parseVelocities(text)`, `readVelocities(path)` | The format detected (HANDVEL, VELF, else CSV); from a file (`IOError` when unreadable). |
+| Map-position CSV | The header `x,y,tMs,vrms` puts the two location columns in `VelocityPick.x` and `y`. A unit in brackets may follow each (`x (m),y (m)`). A header that names `x` or `y` in another way is refused; four columns under names that are not known are inline and crossline. Each file uses one place kind. |
+| `VelocityFormat` (`vfHandvel`, `vfVelf`, `vfCsv`) | HANDVEL writes CDP or inline/crossline, VELF writes CDP, and CSV writes any of the three place kinds. |
+| `writeVelocities(picks, format)`, `writeVelocities(path, picks, format)` | Return text, or replace a file once the new one is complete (the old permissions are kept, and a symbolic link's target is written, on Windows the link itself). CSV writes the shortest digits that read back as the same number. HANDVEL and VELF write whole numbers in 8-character columns: times are rounded to the ms and velocities to the unit (at most 0.5 off). VELF sorts by CDP. `ValueError` for invalid picks, and in HANDVEL and VELF for a location that is not whole, two times that round to the same ms, or a number too wide for its column; `IOError` or `OSError` when the file cannot be written. |
 
 ## velocity/moveout: overlays and LMO
 

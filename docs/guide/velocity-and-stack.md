@@ -69,6 +69,44 @@ doAssertRaises ValueError:              # errors name the line
   discard parseVelocities("HANDVEL 1\n0 1500 500\n")
 ```
 
+Use the `x,y,tMs,vrms` CSV header for map positions in the file's coordinate
+units (`x (m),y (m),tMs,vrms` reads as well). A header that names `x` or `y` in
+another way is refused, but four columns under other names, such as
+`Easting,Northing`, are read as inline and crossline. Each file uses one kind of place. The field constructor above takes CDP
+or inline/crossline picks.
+
+```nim
+import processSEG
+
+let picks = parseVelocityCsv("x,y,tMs,vrms\n450000.25,5500000,0,1500\n" &
+  "450000.25,5500000,1000,2100\n")
+let csv = writeVelocities(picks, vfCsv)
+doAssert parseVelocities(csv)[0].x == 450000.25
+```
+
+`writeVelocities(path, picks, vfCsv)` writes a new file next to `path` and gives it
+that name once it is complete, so an old file survives a full disk. For CDP picks,
+choose CSV, HANDVEL or VELF. For inline/crossline picks, choose CSV or HANDVEL.
+Times are in ms and velocities are in distance units per second.
+
+The CSV keeps every digit. HANDVEL and VELF hold whole numbers in 8-character columns,
+as other programs read them: a time is rounded to the nearest ms and a velocity to the
+nearest unit, so each is at most 0.5 off. They refuse a CDP, inline or crossline that
+is not whole, two times of one function that round to the same ms, and a number too
+wide for its column:
+
+```nim
+import processSEG
+
+let picks = parseVelocityCsv("cdp,tMs,vrms\n1001,0,1500\n1001,500.4,1800.5\n")
+doAssert writeVelocities(picks, vfHandvel) ==
+  "HANDVEL     1001\n       0    1500     500    1801\n"
+doAssert writeVelocities(picks, vfCsv) == "cdp,tMs,vrms\n1001,0,1500\n1001,500.4,1800.5\n"
+```
+
+The writer uses the same minimum velocity of 100 as the reader. Build a knot
+function with `rmsVelocity` or use `constantVelocity` for a single knot at 0 ms.
+
 ## Fields from scattered places
 
 Use `initVelocityPlaces` to prepare the picked RMS functions in map coordinates.

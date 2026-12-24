@@ -580,10 +580,12 @@ proc vrmsInto*(field: VelocityField, inline, crossline, startMs, dtMs: float64,
 type
   VelocityPick* = object
     ## A velocity function at one place, as read from a velocity file
-    ## (`velocity/formats`): a 2D pick has a `cdp` and NaN `inline` and
-    ## `crossline`; a 3D pick the reverse.
+    ## (`velocity/formats`). Give its location as `cdp`, `inline` and
+    ## `crossline`, or `x` and `y`. Set unused coordinates to NaN.
     cdp*: float64
     inline*, crossline*: float64
+    x*: float64 = NaN ## Map x in the file's coordinate units, NaN when absent.
+    y*: float64 = NaN ## Map y in the file's coordinate units, NaN when absent.
     velocity*: VelocityFunction
 
 func is3D(p: VelocityPick): bool {.inline.} =
