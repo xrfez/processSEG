@@ -32,5 +32,7 @@ Run these commands in a Unix shell (WSL on Windows).
     nim parseSEGTest            # parseSEG's own suite, in deps/parseSEG
     nim docs                    # the HTML documentation
 
+The image is built and tested on x86-64; it has not been tried on arm64.
+
 Set `--build-arg NIM_VERSION=2.4.2` to build with a different Nim version. Not included: zig (the
 `zig*` build tasks need it) and clang's compiler-rt (`nim fuzz` needs it).

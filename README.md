@@ -145,6 +145,7 @@ edit the Atlas section of `nim.cfg` by hand: Atlas rewrites it.
   `tests/fuzz/` the fuzz targets.
 - `bench/`: benchmarks and their recorded results.
 - `docs/`: guides, API reference and the integration contract.
+- `contrib/devcontainer/`: a container with what building and testing need.
 - `tools/`: build helper wrappers (`tools/zigcc` for Zig CC invocations).
 - `deps/`: Atlas dependency checkouts (only `deps/atlas.config` is committed).
 - `bin/`: compiled binaries.

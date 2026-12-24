@@ -9,9 +9,6 @@
 ## `apt-get install` line in ci.yml (also with CRLF line endings, a package on a continuation
 ## line); "Nim 2.4.0" taken out of contrib/devcontainer/README.md; "contrib/devcontainer" taken
 ## out of README.md; the `docker build` line taken out of ci.yml.
-## The previous parser missed apt options and counted comments as packages. The previous build
-## check missed a continued command and accepted `contrib/devcontainer-old`, as did the root
-## README check. The container README check accepted `Nim 2.4.0-rc1` for `Nim 2.4.0`.
 
 import std/[os, strutils]
 
@@ -124,5 +121,4 @@ proc main*() =
   doAssert unixLines(root / "README.md").names("contrib/devcontainer"),
     "README.md does not tell of contrib/devcontainer"
 
-when isMainModule:
-  main()
+when isMainModule: main()
