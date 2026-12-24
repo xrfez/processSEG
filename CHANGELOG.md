@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Velocity picks can be read and written at map positions with `x,y,tMs,vrms`
+  CSV. `writeVelocities` also writes CDP and inline/crossline picks in the
+  formats that support them.
+
 ## 0.21.0
 
 - Built and tested against parseSEG 0.28.0 (the lock moved from 0.27.0).

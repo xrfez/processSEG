@@ -69,6 +69,26 @@ doAssertRaises ValueError:              # errors name the line
   discard parseVelocities("HANDVEL 1\n0 1500 500\n")
 ```
 
+Use the `x,y,tMs,vrms` CSV header for map positions in the file's coordinate
+units. Each file uses one kind of place. The field constructor above takes CDP
+or inline/crossline picks.
+
+```nim
+import processSEG
+
+let picks = parseVelocityCsv("x,y,tMs,vrms\n450000.25,5500000,0,1500\n" &
+  "450000.25,5500000,1000,2100\n")
+let csv = writeVelocities(picks, vfCsv)
+doAssert parseVelocities(csv)[0].x == 450000.25
+```
+
+`writeVelocities(path, picks, vfCsv)` writes to a sibling part file and renames
+it to `path`. For CDP picks, choose CSV, HANDVEL or VELF. For inline/crossline
+picks, choose CSV or HANDVEL. All three formats write 17 significant decimal
+digits. Times are in ms and velocities are in distance units per second.
+The writer uses the same minimum velocity of 100 as the reader. Build a knot
+function with `rmsVelocity` or use `constantVelocity` for a single knot at 0 ms.
+
 ## Moveout overlays
 
 The viewer draws ticks over a gather to check geometry and velocities. A `Moveout` is a

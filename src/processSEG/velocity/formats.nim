@@ -1,5 +1,5 @@
-## Reading velocity picks: Western VELF cards, HANDVEL blocks and CSV, into
-## `VelocityPick`s (`velocity/model`), ready for `initVelocityField`.
+## Reading and writing `VelocityPick`s in Western VELF cards, HANDVEL blocks
+## and CSV.
 ##
 ## ```nim
 ## let picks = readVelocities("line12.velf")     # detects the format
@@ -11,8 +11,8 @@
 ## Errors raise `ValueError` naming the line (1-based). Lines starting with
 ## `*` or `#`, and blank lines, are comments everywhere.
 ##
-## **Refused values.** A location (CDP, inline, crossline) that is NaN or
-## infinite is refused in every format. So is a velocity below
+## **Refused values.** A file uses one kind of location. A location value
+## that is NaN or infinite is refused in every format. So is a velocity below
 ## `MinPickVelocity` (100 distance units per second, under any medium's in
 ## m/s or ft/s): it means a misread file, not a slow rock. The usual cause
 ## is a CSV written with decimal commas (`100,0,1500,5` is CDP 100, 0 ms,
@@ -45,18 +45,30 @@
 ##     VELF       101       0   1500    500   1800   1000   2100
 ##     VELF                2000   2500
 ##
-## **CSV**: comma-separated `cdp,tMs,vrms` (2D) or
-## `inline,crossline,tMs,vrms` (3D), one knot per line, with an optional
-## header line (a first line with a field that is a word: `cdp`, not `nan`
-## or an empty field). Rows of one location may
-## be anywhere in the file; their times must increase in file order.
+## **CSV** files use `cdp,tMs,vrms`, `inline,crossline,tMs,vrms` or
+## `x,y,tMs,vrms`, with one knot per line. Map positions require the
+## `x,y` header. For CDP and inline/crossline, the header is optional
+## and other header names are accepted. Rows of one location may be anywhere
+## in the file, and their times must increase in file order.
 
-import std/[math, strutils, tables]
+import std/[algorithm, math, os, sets, strutils, tables, tempfiles]
 import model
 
+type
+  VelocityFormat* = enum
+    ## The text format used to write velocity picks.
+    vfHandvel ## HANDVEL blocks by CDP or inline/crossline.
+    vfVelf    ## VELF cards by CDP.
+    vfCsv     ## CSV by CDP, inline/crossline or map position.
+
+  PlaceKind = enum
+    pkCdp = "CDP"
+    pkGrid = "inline/crossline"
+    pkMap = "x/y"
+
 const MinPickVelocity* = 100.0
-  ## The least velocity a pick file may hold, in distance units per second:
-  ## the parsers refuse a smaller one as a misread file (see the module
+  ## The least velocity a pick file may hold, in distance units per second.
+  ## Readers and writers refuse smaller velocities (see the module
   ## documentation).
 
 proc parseError(line: int, msg: string) {.noinline, noreturn.} =
@@ -88,20 +100,22 @@ func num(x: float64): string =
   ## `x` as written in a velocity file: 1001, not 1001.0.
   if x == floor(x) and abs(x) < 1e15: $int64(x) else: $x
 
-func where(cdp, il, xl: float64): string =
-  if il.isNaN: "cdp " & num(cdp) else: "inline " & num(il) & ", crossline " & num(xl)
-
 type Builder = object
   ## The pick being read: its location, its knots and its first line.
-  cdp, il, xl: float64
+  cdp, il, xl, x, y: float64
   line: int
   knots: seq[VelocityKnot]
   open: bool
   csv: bool ## From a CSV: a too small velocity is most likely a decimal comma.
 
+func where(b: Builder): string =
+  if not b.x.isNaN: "x " & num(b.x) & ", y " & num(b.y)
+  elif b.il.isNaN: "cdp " & num(b.cdp)
+  else: "inline " & num(b.il) & ", crossline " & num(b.xl)
+
 proc addKnot(b: var Builder, tMs, vrms: float64, line: int) =
   ## Checks the knot here, so that an error names its own line.
-  let at = where(b.cdp, b.il, b.xl)
+  let at = b.where
   if tMs.classify in {fcNan, fcInf, fcNegInf} or tMs < 0:
     parseError(line, at & ": a time must be finite and ≥ 0, got " & $tMs)
   if b.knots.len > 0 and not (tMs > b.knots[^1].tMs):
@@ -128,17 +142,17 @@ proc addPairs(b: var Builder, xs: openArray[float64], line: int) =
 proc finish(b: var Builder, picks: var seq[VelocityPick]) =
   if not b.open: return
   b.open = false
-  let at = where(b.cdp, b.il, b.xl)
+  let at = b.where
   if b.knots.len == 0:
     parseError(b.line, at & " has no time-velocity pairs")
   try:
-    picks.add VelocityPick(cdp: b.cdp, inline: b.il, crossline: b.xl,
+    picks.add VelocityPick(cdp: b.cdp, inline: b.il, crossline: b.xl, x: b.x, y: b.y,
       velocity: rmsVelocity(b.knots))
   except ValueError as e:
     parseError(b.line, at & ": " & e.msg)
   b.knots.setLen 0
 
-proc start(b: var Builder, loc: openArray[float64], line: int) =
+proc start(b: var Builder, loc: openArray[float64], line: int, mapPosition = false) =
   # A NaN or infinite location is not a place: `nan` and `1e400` parse as
   # numbers, and would only fail later, in the field, without a line.
   for x in loc:
@@ -149,9 +163,17 @@ proc start(b: var Builder, loc: openArray[float64], line: int) =
   b.cdp = NaN
   b.il = NaN
   b.xl = NaN
+  b.x = NaN
+  b.y = NaN
   case loc.len
   of 1: b.cdp = loc[0]
-  of 2: (b.il = loc[0]; b.xl = loc[1])
+  of 2:
+    if mapPosition:
+      b.x = loc[0]
+      b.y = loc[1]
+    else:
+      b.il = loc[0]
+      b.xl = loc[1]
   else: parseError(line, "a location is one number (cdp) or two (inline, " &
       "crossline), got " & $loc.len)
 
@@ -163,9 +185,10 @@ func withoutBom(text: string): string =
 proc parseHandvel*(text: string): seq[VelocityPick] =
   ## HANDVEL blocks (see the module documentation). Raises `ValueError` for
   ## a bad number, odd pairs, a block without pairs, numbers before the first
-  ## `HANDVEL` card, or an invalid function.
+  ## `HANDVEL` card, an invalid function, or a mix of CDP and inline/crossline.
   let text = text.withoutBom
   var b: Builder
+  var locationColumns = 0
   var lineNo = 0
   for raw in text.splitLines:
     inc lineNo
@@ -175,6 +198,9 @@ proc parseHandvel*(text: string): seq[VelocityPick] =
     if tokens[0].cmpIgnoreCase("HANDVEL") == 0:
       b.finish(result)
       b.start(numbers(tokens.toOpenArray(1, tokens.high), lineNo), lineNo)
+      if locationColumns notin [0, tokens.len - 1]:
+        parseError(lineNo, "HANDVEL uses one place kind per file (CDP or inline/crossline)")
+      locationColumns = tokens.len - 1
     elif tokens[0].isCard:
       b.finish(result)
     elif not b.open:
@@ -214,14 +240,15 @@ proc parseVelf*(text: string): seq[VelocityPick] =
   b.finish(result)
 
 proc parseVelocityCsv*(text: string): seq[VelocityPick] =
-  ## CSV knots (see the module documentation). Raises `ValueError` for a
-  ## line with another column count, a bad number, or an invalid function
-  ## (times not increasing within one location).
+  ## CSV knots by CDP, inline/crossline, or map position with an `x,y` header.
+  ## Raises `ValueError` for mixed location kinds, inconsistent column counts,
+  ## bad numbers or an invalid function (e.g. times that do not increase).
   let text = text.withoutBom
   var builders: seq[Builder]
   var index = initTable[(float64, float64), int]()
   var cols = 0
   var lineNo = 0
+  var mapPosition = false
   for raw in text.splitLines:
     inc lineNo
     let s = raw.strip
@@ -231,14 +258,28 @@ proc parseVelocityCsv*(text: string): seq[VelocityPick] =
     if cols == 0:
       if fields.len notin [3, 4]:
         parseError(lineNo, "a velocity CSV has 3 columns (cdp,tMs,vrms) or 4 " &
-          "(inline,crossline,tMs,vrms), got " & $fields.len)
+          "(inline,crossline,tMs,vrms or x,y,tMs,vrms), got " & $fields.len &
+          ". Use one place kind per file")
       cols = fields.len
       var header = false
       for f in fields:
         if f.isCard: header = true # a name, not a number or an empty field
-      if header: continue
+      if header:
+        var kinds: set[PlaceKind]
+        for f in fields:
+          case f.toLowerAscii
+          of "cdp": kinds.incl pkCdp
+          of "inline", "crossline": kinds.incl pkGrid
+          of "x", "y": kinds.incl pkMap
+          else: discard
+        if kinds.card > 1:
+          parseError(lineNo, "CSV uses one place kind per file (CDP, inline/crossline or x/y)")
+        mapPosition = cols == 4 and fields[0].cmpIgnoreCase("x") == 0 and
+          fields[1].cmpIgnoreCase("y") == 0
+        continue
     if fields.len != cols:
-      parseError(lineNo, $fields.len & " columns, the file has " & $cols)
+      parseError(lineNo, $fields.len & " columns, the file has " & $cols &
+        ". Use one place kind per file")
     let xs = numbers(fields, lineNo)
     let key = if cols == 3: (xs[0], 0.0) else: (xs[0], xs[1])
     var i = -1
@@ -247,7 +288,7 @@ proc parseVelocityCsv*(text: string): seq[VelocityPick] =
     if i < 0:
       i = builders.len
       builders.add Builder(csv: true)
-      builders[i].start(xs.toOpenArray(0, cols - 3), lineNo)
+      builders[i].start(xs.toOpenArray(0, cols - 3), lineNo, mapPosition)
       index[key] = i
     builders[i].addKnot(xs[cols - 2], xs[cols - 1], lineNo)
   for b in builders.mitems:
@@ -272,3 +313,98 @@ proc readVelocities*(path: string): seq[VelocityPick] =
   ## `parseVelocities` on the file at `path`. Raises `IOError` when it
   ## cannot be read, and `ValueError` as the parsers.
   parseVelocities(readFile(path))
+
+proc placeKind(p: VelocityPick, pickNo: int): PlaceKind =
+  let cdp = not p.cdp.isNaN
+  let grid = not (p.inline.isNaN and p.crossline.isNaN)
+  let mapPosition = not (p.x.isNaN and p.y.isNaN)
+  if ord(cdp) + ord(grid) + ord(mapPosition) != 1:
+    raise newException(ValueError, "pick " & $pickNo &
+      " needs one place kind (CDP, inline/crossline or x/y)")
+  if cdp: result = pkCdp
+  elif grid: result = pkGrid
+  else: result = pkMap
+
+func fileNumber(value: float64): string =
+  formatFloat(value, ffDefault, 17)
+
+proc writeVelocities*(picks: openArray[VelocityPick], format: VelocityFormat): string =
+  ## Writes picks as text, using 17 significant decimal digits for locations,
+  ## times in ms and velocities in distance units per second in each format.
+  ## HANDVEL uses CDP or inline/crossline. VELF uses whitespace-separated cards
+  ## in increasing CDP order. CSV also supports map positions with an `x,y`
+  ## header. An empty list gives empty text. Constants give one knot at 0 ms.
+  ## Raises `ValueError` for a gradient, a velocity below `MinPickVelocity`,
+  ## or a missing, non-finite, mixed, unsupported or duplicate location
+  ## (HANDVEL permits repeated blocks at the same location).
+  var kind = pkCdp
+  var seen: HashSet[(float64, float64)]
+  var cards: seq[(float64, string)] = @[]
+  for i, p in picks:
+    let pickNo = i + 1
+    let here = p.placeKind(pickNo)
+    if i == 0: kind = here
+    elif here != kind:
+      raise newException(ValueError, "pick " & $pickNo & " uses " & $here &
+        ". Use one place kind per file (" & $kind & ")")
+    if (format == vfVelf and here != pkCdp) or (format == vfHandvel and here == pkMap):
+      let name = if format == vfVelf: "VELF" else: "HANDVEL"
+      raise newException(ValueError, name & " cannot write " & $here & " locations")
+    let (first, second) = case here
+      of pkCdp: (p.cdp, 0.0)
+      of pkGrid: (p.inline, p.crossline)
+      of pkMap: (p.x, p.y)
+    if first.classify in {fcNan, fcInf, fcNegInf} or
+        second.classify in {fcNan, fcInf, fcNegInf}:
+      raise newException(ValueError, "pick " & $pickNo & " needs finite " &
+        $here & " coordinates")
+    if format != vfHandvel and seen.containsOrIncl((first, second)):
+      raise newException(ValueError, "pick " & $pickNo & " repeats a " & $here & " location")
+    let knots = case p.velocity.kind
+      of vkKnots: p.velocity.knots
+      of vkConstant: @[VelocityKnot(tMs: 0, vrms: p.velocity.vrmsAt(0))]
+      of vkGradient:
+        raise newException(ValueError, "pick " & $pickNo & " is a gradient. A file needs RMS knots")
+    let separator = if format == vfCsv: "," else: " "
+    var location = fileNumber(first)
+    if here != pkCdp: location.add separator & fileNumber(second)
+    if i == 0 and format == vfCsv:
+      result = case here
+        of pkCdp: "cdp,tMs,vrms\n"
+        of pkGrid: "inline,crossline,tMs,vrms\n"
+        of pkMap: "x,y,tMs,vrms\n"
+    var lines = ""
+    if format == vfHandvel: lines = "HANDVEL " & location & "\n"
+    for j, k in knots:
+      if not (k.vrms >= MinPickVelocity):
+        raise newException(ValueError, "pick " & $pickNo & " needs a finite velocity of at least " &
+          num(MinPickVelocity) & " distance units per second, got " & num(k.vrms))
+      case format
+      of vfHandvel: discard
+      of vfVelf:
+        lines.add "VELF "
+        if j == 0: lines.add location & " "
+      of vfCsv: lines.add location & ","
+      lines.add fileNumber(k.tMs) & separator & fileNumber(k.vrms) & "\n"
+    if format == vfVelf: cards.add (p.cdp, lines)
+    else: result.add lines
+  if format == vfVelf:
+    cards.sort()
+    for (_, lines) in cards: result.add lines
+
+proc writeVelocities*(path: string, picks: openArray[VelocityPick], format: VelocityFormat) =
+  ## Writes the same text as the string overload, then renames a sibling
+  ## `.part` file to `path`. Raises `ValueError` for invalid picks and
+  ## propagates I/O errors.
+  let text = writeVelocities(picks, format)
+  let (file, part) = createTempFile(".velocity-", ".part", path.absolutePath.parentDir)
+  try:
+    try:
+      file.write(text)
+      # Seeking flushes buffered writes and reports errors before the rename.
+      file.setFilePos(0)
+    finally:
+      file.close()
+    moveFile(part, path)
+  finally:
+    discard tryRemoveFile(part)
