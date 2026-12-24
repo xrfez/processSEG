@@ -1,5 +1,6 @@
 ## Smoke test: the umbrella module compiles and imports cleanly.
 ## Seen fail: removing the breakrule export made RuleGeometry undeclared.
+## Without the measuregrid export, LonLat was undeclared.
 
 import std/assertions
 {.warning[UnusedImport]: off.}
@@ -13,5 +14,15 @@ proc main*() =
     let geometry = RuleGeometry(guideWindowMs: guideWindowMs(2.0))
     let rule: BreakRule = applyRule([100.0], [1.0], [100.0], geometry)
     doAssert rule.comparable == @[true] and rule.guideWindowMs == GuideMinMs
+
+  block measuring_grid:
+    let p = LonLat(lon: 12.0, lat: 32.0)
+    let d: GridDef = centredOn([p], 6378137.0, 298.257223563)
+    let g: MeasureGrid = initMeasureGrid(d)
+    var x, y: array[1, float64]
+    g.toGridInto([p.lon], [p.lat], x, y)
+    doAssert (x[0], y[0]) == (0.0, 0.0) and g.toGrid(p) == (x[0], y[0])
+    doAssert g.convergence(p) == 0.0
+    doAssert abs(g.toLonLat(x[0], y[0]).lat - p.lat) < 1e-10
 
 when isMainModule: main()

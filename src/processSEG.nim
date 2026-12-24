@@ -81,6 +81,8 @@
 ##   `recordedPct`); recorded against formed ground force (`forceAgreement`);
 ## - `processSEG/continuous/slice`: continuous recordings cut into records at shot times
 ##   (`planSlices`, `extractInto`);
+## - `processSEG/survey/measuregrid`: local transverse Mercator in metres
+##   (`initMeasureGrid`, `toGridInto`, `toLonLat`, `convergence`);
 ## - `processSEG/survey/patch`: receiver patches of an X survey, template and distance box
 ##   (`describePatches`, `receiverLayout`);
 ## - `processSEG/qc/fold`: fold maps of a survey: its bin grid (`surveyGrid`), pre-plot and actual fold (`preplotFold`, `addFold`, `foldDifference`);
@@ -107,13 +109,14 @@ import processSEG/qc/[amplitude, exclusion, signalend]
 import processSEG/vibroseis/[taper, sweep, pilot, correlate, vstack, sweeptrack, sweepedge]
 import processSEG/vibroseis/[crosscorrelate, matchpeak, vibqc, recfilter, sweepshape]
 import processSEG/continuous/slice
-import processSEG/survey/patch
+import processSEG/survey/[measuregrid, patch]
 import processSEG/synth
 export types, rows, workspace, basic, mute, plan, spectrum, hilbert, spectrogram, fk,
     timeshift, design,
     apply, iir, gain, curves, stats, pipeline, adapters, pool, shift, model,
     formats, moveout, elevation, nmo, binning, stack, batch, geometry, firstbreak, snr,
     shotfit, breakfit, breakrule, stationfit, filescales
-export taper, sweep, pilot, correlate, vstack, slice, patch, fold, record, amplitude, units,
+export taper, sweep, pilot, correlate, vstack, slice, measuregrid, patch, fold, record,
+    amplitude, units,
     calibrate, sweeptrack, sweepedge, crosscorrelate, matchpeak, vibqc, recfilter, synth,
     exclusion, signalend, leaptime, sweepshape
