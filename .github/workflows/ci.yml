@@ -3,14 +3,10 @@ name: CI
 on:
   push:
     branches: [ main, devel ]
-    paths:
-      - '**'
-      - '!**.md'
+    paths: ['**', '!CHANGELOG.md']
   pull_request:
     branches: [ main, devel ]
-    paths:
-      - '**'
-      - '!**.md'
+    paths: ['**', '!CHANGELOG.md']
   workflow_dispatch:     # the "Run workflow" button
 
 # One run per branch or pull request at a time: a newer push waits, so every run finishes.

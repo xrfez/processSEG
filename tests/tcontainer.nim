@@ -4,11 +4,15 @@
 ## `# container: not needed` is left out: a job the container does not do), when a README no
 ## longer names what is there, or when ci.yml no longer builds the image. CI's job `container`
 ## proves that the image builds and that the suite passes in it.
+## CI also tests documentation changes. The image sets Git's system trust before switching
+## users so that Git can use repositories mounted from a Windows drive.
 ##
 ## Seen to fail, one at a time: another `NIM_VERSION` in the Dockerfile; an added
 ## `apt-get install` line in ci.yml (also with CRLF line endings, a package on a continuation
 ## line); "Nim 2.4.0" taken out of contrib/devcontainer/README.md; "contrib/devcontainer" taken
-## out of README.md; the `docker build` line taken out of ci.yml.
+## out of README.md; the `docker build` line taken out of ci.yml. The checks also failed with
+## the old CI path filters, without the Git configuration, and with the container link pointing
+## to its directory instead of its README.
 
 import std/[os, strutils]
 
@@ -95,6 +99,13 @@ proc main*() =
   let dockerfile = unixLines(folder / "Dockerfile")
   let ci = unixLines(root / ".github" / "workflows" / "ci.yml")
 
+  let triggers = ci.split("\njobs:", 1)[0]
+  doAssert triggers.count("paths: ['**', '!CHANGELOG.md']") == 2,
+    "push and pull request must both test changes to documentation pages"
+  let trust = dockerfile.find("\nRUN git config --system --add safe.directory '*'\n")
+  doAssert trust >= 0 and trust < dockerfile.find("\nUSER "),
+    "the image must set Git's system trust before switching users"
+
   var nim = ""
   for line in dockerfile.splitLines:
     if line.startsWith("ARG NIM_VERSION="):
@@ -118,7 +129,10 @@ proc main*() =
 
   doAssert unixLines(folder / "README.md").names("Nim " & nim),
     "contrib/devcontainer/README.md does not name Nim " & nim
-  doAssert unixLines(root / "README.md").names("contrib/devcontainer"),
+  let readme = unixLines(root / "README.md")
+  doAssert "](contrib/devcontainer/README.md)" in readme,
+    "README.md does not link to contrib/devcontainer/README.md"
+  doAssert readme.names("contrib/devcontainer"),
     "README.md does not tell of contrib/devcontainer"
 
 when isMainModule: main()
