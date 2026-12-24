@@ -217,15 +217,16 @@ func seg2Scale(df, stack: float64): FileScale =
 # ------------------------------------------------------------------ public --
 
 proc fileScalesInto*(f: SeismicFile, traces: openArray[int], dst: var openArray[FileScale]) =
-  ## What the headers of each trace of `traces` say about its scale, into
-  ## `dst` (one per trace; see the module documentation for what is read).
-  ## A SEG-Y trace with contradictory headers gets an unset scale.
-  ## See `scaleReport` for the reason.
-  ## Call it once per chunk into a reused buffer and pass the buffer to the
-  ## meta (`chunkMeta(..., scales = dst)`). Allocates a few columns of
-  ## scratch (and, for SEG-D Rev 3 traces with extension blocks, a header
-  ## listing per trace). Raises `ValueError` when `dst.len != traces.len`,
-  ## for a trace outside the file or a closed file.
+  ## Writes one `FileScale` per trace from the file headers. SEG-D uses the MP
+  ## factor, Rev 3 descale and Sensor Info STY (assumed mV per physical unit).
+  ## SEG-Y uses bytes 169–170 and 203–212. A count is 2 to the power of minus
+  ## the trace weighting factor in the stated unit. When the trace value unit
+  ## is Pa, m/s, m/s² or N, a finite nonzero transduction constant in another of
+  ## those units, or in the same unit with a value other than 1, gives an unset
+  ## scale. `scaleReport` explains the contradiction. All-zero SEG-Y headers
+  ## also yield an unknown scale. SEG-2 uses DESCALING_FACTOR and STACK.
+  ## Allocates scratch for the headers. Raises `ValueError` for a destination
+  ## length different from the trace list, or a trace index outside the file.
   if dst.len != traces.len:
     raise newException(ValueError, "need one FileScale per trace: " & $traces.len &
       " traces, " & $dst.len & " given")
@@ -267,8 +268,9 @@ proc scaleReport*(f: SeismicFile, traces: Slice[int]): seq[ScaleGroup] =
   ## `ScaleGroup` per distinct combination of channel set, header values and
   ## resulting `FileScale`, in order of first appearance, with the raw
   ## values (`fields`) to check against a recorder's documentation or a
-  ## sensor's spec sheet before calibrating. `reason` explains conflicting
-  ## SEG-Y headers. Costs a header read per trace:
+  ## sensor's spec sheet before calibrating. Includes gain fields for SEG-Y
+  ## (bytes 119–124) and SEG-2 (FIXED_GAIN), and the SEG-D format code.
+  ## `reason` explains conflicting SEG-Y headers. Costs a header read per trace:
   ## ask about a record, not a whole survey. Raises `ValueError` for traces
   ## outside the file or a closed file.
   if traces.b >= traces.a and (traces.a < 0 or traces.b >= f.len):
@@ -332,12 +334,12 @@ func `$`*(g: ScaleGroup): string =
     result.add " (" & g.reason & ")"
 
 proc segyUnitOverrides*(unit: AmplitudeUnit): seq[HeaderOverride] =
-  ## The SEG-Y trace header values that state samples written in `unit`
-  ## (D14: pass them to parseSEG's `writeTrace`): the trace value unit
-  ## (bytes 203-204: Pa 1, V 2, m/s 6, m/s² 7, N 8; 0 for `auRecorded`), the trace
-  ## weighting factor 0 and no transduction constant (205-212 zero). A file
-  ## written so reads back through `fileScalesInto` as physical (or as
-  ## volts), so a calibration does not scale it again.
+  ## Returns SEG-Y trace header overrides for parseSEG's `writeTrace`.
+  ## Sets the trace value unit (bytes 203–204) to Pa 1, V 2, m/s 6, m/s² 7,
+  ## N 8 or `auRecorded` 0, and zeros the weighting factor (169–170) and
+  ## transduction fields (205–212). `fileScalesInto` interprets the resulting
+  ## pressure, velocity, acceleration and force traces as physical at scale
+  ## one, voltage traces as volts at scale one, and `auRecorded` as unknown.
   let code = case unit
     of auRecorded: 0
     of auVolt: 2
