@@ -144,7 +144,7 @@ type
   FirstBreakParams* = object
     ## What `initFirstBreakPlan` builds a plan from. Times in ms, velocities
     ## in offset units per second.
-    pickMethod*: PickMethod = pmEnergyRatio
+    pickMethod*: PickMethod = pmEnergyRatio ## Attribute whose peak selects the pick.
     windowMs*: float64 = 20 ## STA, energy-ratio and Coppens window.
     ltaMs*: float64 = 100 ## `pmStaLta`: the long window.
     stabilization*: float64 = 0.2 ## `pmCoppens`: β, relative to the mean window energy.
@@ -180,7 +180,7 @@ type
     before, after: int ## What a pick reads around its search window, in samples.
 
 func noPick*(): FirstBreakPick {.inline, raises: [].} =
-  ## A trace without a pick.
+  ## Returns `FirstBreakPick()`: column −1, time and SNR NaN, and confidence 0.
   FirstBreakPick(timeMs: NaN, col: -1, snrDb: NaN, confidence: 0)
 
 proc badParams(msg: string) {.noinline, noreturn.} =
@@ -196,7 +196,8 @@ func samplesIn(ms, dtMs: float64, samples: int): int {.inline.} =
 proc initFirstBreakPlan*(T: typedesc[SampleType], params: FirstBreakParams,
     dtMs: float64, samples: int): FirstBreakPlan[T] =
   ## A plan picking with `params` on traces of up to `samples` samples at
-  ## `dtMs`. Raises `ValueError` for windows that are not finite and
+  ## `dtMs`. Supports fixed or LMO-guided search windows and optional
+  ## minimum-phase filtering. Raises `ValueError` for windows that are not finite and
   ## positive, `ltaMs < windowMs`, a negative or NaN stabilization, `lowDb ≥
   ## highDb`, a search window with `searchEndMs < searchStartMs`, a guide
   ## velocity that is not positive, negative or NaN guide margins, cuts or
@@ -268,9 +269,9 @@ func samples*[T](plan: FirstBreakPlan[T]): int {.inline, raises: [].} =
 
 func requiredMargin*[T](plan: FirstBreakPlan[T]): int {.raises: [].} =
   ## The samples a block must hold on each side of a row's search window
-  ## for the row to pick as the whole trace does, bit for bit (see "What a
-  ## pick reads" in the module documentation; fewer are needed after the
-  ## window than before it, and the trace's own ends cut the margin):
+  ## for the row to pick as the whole trace does, bit for bit. Uses the
+  ## larger of the attribute and confidence lookbacks plus any filter margin.
+  ## The trace’s own ends clip the margins:
   ## `decodeWindow(searchColumns, plan.requiredMargin, traceLen)` is such a
   ## zoom window. `plan.samples` for a plan that reads whole traces (no
   ## search window, or `pmCoppens`): no window of the trace picks as all of
@@ -457,7 +458,9 @@ proc pick*[T: SampleType](plan: FirstBreakPlan[T], x: openArray[T],
   ## The pick on one trace `x` (its live samples, at most `plan.samples`;
   ## an `AssertionDefect` otherwise) whose sample 0 is at `t0Ms`, with
   ## source–receiver `offset` for a guided window. `ws` must hold
-  ## `plan.workspaceSize`. `x` is not changed.
+  ## `plan.workspaceSize`. Leaves `x` unchanged and ignores leading and
+  ## trailing zeros. With a search window, STA/LTA and energy ratio evaluate
+  ## and filter only the window and its margins.
   doAssert x.len <= plan.samples, "a trace longer than the plan's samples"
   if x.len == 0: return noPick()
   let src = cast[ptr UncheckedArray[T]](addr x[0])
@@ -492,7 +495,9 @@ proc pickInto*[T: SampleType](plan: FirstBreakPlan[T], b: RowBlock[T], meta: Chu
     dst: var openArray[FirstBreakPick], ws: var Workspace) =
   ## The pick of every live row of `b` into `dst[row]` (each row to its live
   ## length, on `meta`'s time axis; non-live rows get `noPick`). `ws` must
-  ## hold `plan.workspaceSize`. Raises `ValueError` as `checkPick`.
+  ## hold `plan.workspaceSize`. Leaves samples unchanged and applies the
+  ## same live-span and search-window rules as `pick`. Raises `ValueError`
+  ## as `checkPick`.
   plan.checkPick(b, meta, dst.len)
   template stretchOfRow(row: int): Stretch =
     let k = meta.keys(row)

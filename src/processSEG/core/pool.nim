@@ -437,7 +437,10 @@ proc pickInto*[T: SampleType](p: ProcessPool, plan: FirstBreakPlan[T],
 
 proc pickInto*[T: SampleType](p: ProcessPool, plan: FirstBreakPlan[T],
     samples: Tensor[T], meta: ChunkMeta, dst: var openArray[FirstBreakPick]) =
-  ## The tensor form of the pooled first-break picking.
+  ## Picks each row of a C-contiguous `[rows, samples]` tensor using the
+  ## pool, with the same results as `FirstBreakPlan.pickInto`. Blocks until
+  ## all picks are ready. Raises `ValueError` for a shape mismatch or as
+  ## `checkPick`.
   meta.checkShape(samples)
   p.pickInto(plan, rowBlock(samples), meta, dst)
 

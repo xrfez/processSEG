@@ -24,12 +24,15 @@ type
     ## Limits for fitting and reporting a receiver position.
     minPicks*: int = LeanMinTraces           ## Minimum usable picks (at least five).
     minSpanDeg*: float64 = LeanMinSpanDeg    ## Minimum azimuth span in degrees (0 to 360).
-    minAzimuthEigen*: float64 = MinLeanEigen ## Minimum azimuth scatter eigenvalue (0 to 0.5).
-    minMoveM*: float64 = 5.0                 ## Displacement tolerance in metres.
-    guideHalfWindowMs*: float64 = GuideMaxMs ## Half-window used to pick the gather, in ms.
-    outlierFloorMs*: float64 = LimitFloorMs  ## Minimum absolute residual trim limit in ms.
-    outlierSigmas*: float64 = LimitSigmas    ## Residual MAD sigmas used for the trim limit.
-    maxBendSigmas*: float64 = 4.5            ## Bend limit in standard errors. Inf disables it.
+    minAzimuthEigen*: float64 = MinLeanEigen ## Minimum smaller azimuth scatter eigenvalue (0 to 0.5).
+    minMoveM*: float64 = 5.0                 ## Finite nonnegative movement tolerance, in metres.
+    guideHalfWindowMs*: float64 = GuideMaxMs ## Picking half-window in ms, finite and positive.
+    outlierFloorMs*: float64 = LimitFloorMs  ## Finite nonnegative minimum trim limit in ms.
+    outlierSigmas*: float64 = LimitSigmas    ## Finite positive multiple of MAD-scaled scatter.
+                                             ## Trim beyond the larger limit, measured from
+                                             ## the median residual.
+    maxBendSigmas*: float64 = 4.5            ## Positive bend limit in standard errors.
+                                             ## Inf disables bend refusal.
 
   StationFit* = object
     ## Fit and evidence. On refusal, the verdict, bend flag, counts, available span and reach hold.
@@ -40,10 +43,11 @@ type
     semiMajorM*, semiMinorM*: float64 = NaN      ## Semi-axes of the joint 95% ellipse in metres.
     ellipseBearing*: float64 = NaN               ## Major axis clockwise from north, [0, 180).
     used*, leftOut*: int                         ## Retained picks, and all the other rows.
-    sigmaBeforeMs*, sigmaAfterMs*: float64 = NaN ## RMS residuals on the same retained picks.
+    sigmaBeforeMs*, sigmaAfterMs*: float64 = NaN ## RMS residuals in ms on the same retained picks.
+                                                 ## Both fits allow velocity and intercept to vary.
     velocity*: float64 = NaN                     ## Fitted apparent velocity in metres per second.
     constantMs*: float64 = NaN                   ## Fitted zero-distance intercept in ms.
-    spanDeg*: float64 = NaN                      ## Azimuth span of retained picks in degrees.
+    spanDeg*: float64 = NaN                      ## 360° minus the widest gap in retained azimuths.
     reachM*: float64 = NaN                       ## Guided half-window times velocity, in metres.
     bent*: bool                                  ## True only on refusal for a detected bend.
 
@@ -363,6 +367,10 @@ func fitStation*(farX, farY, pickMs: openArray[float64]; use: openArray[bool];
     x, y: float64; params = StationFitParams()): StationFit =
   ## Fits receiver x/y (metres), zero-distance time (ms) and apparent velocity (m/s) on one
   ## arrival branch. The positions use a projected grid with eastings in x and northings in y.
+  ## Assumes fixed shots and one apparent velocity. A common shift in shot positions or delays
+  ## that vary with azimuth can appear as receiver displacement. Reweighted least squares
+  ## refines the four best grid starts. The retained fit keeps the most picks, with residual
+  ## sum of squares breaking ties.
   ##
   ## To select the last branch, set `use` for picks whose recorded offsets exceed an upper
   ## estimate of the last crossover plus a bound on the receiver's position error, in metres.
@@ -373,7 +381,8 @@ func fitStation*(farX, farY, pickMs: openArray[float64]; use: openArray[bool];
   ## recorded coordinates to the final fitted position. If the second fit refuses, discard
   ## the suggestion.
   ##
-  ## The 95% ellipse reflects pick scatter, assuming independent, approximately normal errors
+  ## The 95% ellipse is centred on the fitted position with velocity and intercept free.
+  ## It reflects pick scatter, assuming independent, approximately normal errors
   ## about the selected branch. Shot delays that slope across the spread can mimic a move
   ## outside the ellipse. At 20 ms/km, synthetic gathers with a receiver in place gave apparent
   ## moves of about 24 to 44 m across two setups, a ring of shots 200 to 2000 m away at 1800 m/s
@@ -383,6 +392,8 @@ func fitStation*(farX, farY, pickMs: openArray[float64]; use: openArray[bool];
   ##
   ## The bend check is a backstop and can miss mixed branches. A bend detected above
   ## `maxBendSigmas` gives `sfNoBetter` with `bent` true. Inf disables bend refusal.
+  ## The bend term flattens with distance and uses all usable picks. Residuals are clipped
+  ## to the trim limit and the scatter has a 0.1 ms floor.
   ##
   ## Pass equal-length arrays. Masked rows and nonfinite times or shot coordinates are left
   ## out. Invalid options and mismatched lengths raise ValueError.

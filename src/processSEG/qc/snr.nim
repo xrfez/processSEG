@@ -136,14 +136,15 @@ type
     noiseEndMs*: float64 = -20
     estimator*: SnrEstimator = seRatio
     floorDb*: float64 = -40 ## Returned for no signal; results are clamped up to it.
-    minSamples*: int = 4 ## Minimum live samples in each clipped window.
+    minSamples*: int = 4 ## Minimum live samples in each clipped window (at least 1).
 
   WindowPowers* = object     ## Mean squared amplitude in the two windows of a row.
     signal*, noise*: float64 ## NaN for a window with no measurement.
 
 const
   DefaultSnrFloorDb* = -40.0
-    ## The default floor of the SNRs, in dB.
+    ## Default SNR floor in dB, also returned for a nonpositive signal ratio.
+    ## Pass `floorDb = -Inf` to disable clamping.
 
 proc badSnr(msg: string) {.noinline, noreturn.} =
   raise newException(ValueError, msg)
@@ -305,8 +306,8 @@ proc windowSnrImpl[T: SampleType; D: float64 | WindowPowers](b: RowBlock[T],
 proc windowSnrInto*[T: SampleType](b: RowBlock[T], meta: ChunkMeta,
     params: WindowSnrParams, dst: var openArray[float64], removeMean = false) =
   ## The windowed SNR of every row of `b` into `dst[row]`, in dB, with the
-  ## windows at fixed times on the trace axis (`t0Ms` based); NaN for
-  ## non-live rows and as the module documentation lists. Raises
+  ## windows at fixed times on the trace axis (`t0Ms` based). Returns NaN
+  ## for non-live rows, missing times, short windows or zero noise power. Raises
   ## `ValueError` when a window is not finite or ends before it starts,
   ## `floorDb` is NaN or +Inf, `minSamples` is below 1, `b` does not match
   ## `meta`, or `dst` is not `meta.len` long. `removeMean` centers each
@@ -349,8 +350,9 @@ proc windowPowersInto*[T: SampleType](b: RowBlock[T], meta: ChunkMeta,
     params: WindowSnrParams, dst: var openArray[WindowPowers], removeMean = true) =
   ## Writes the signal and noise powers of each row into `dst`, one entry
   ## per row. Uses the same window and shape rules as `windowSnrInto`. Each
-  ## unmeasurable window gives NaN. The estimator and floor apply when the
-  ## powers are converted to dB. Allocates nothing.
+  ## unmeasurable window gives NaN. With `removeMean`, a measurable constant
+  ## window has zero power. The estimator and floor apply when the powers
+  ## are converted to dB. Allocates nothing.
   windowSnrImpl(b, meta, params, rkFixed, [], Moveout(), dst, removeMean)
 
 proc windowPowersInto*[T: SampleType](b: RowBlock[T], meta: ChunkMeta,
@@ -498,8 +500,9 @@ proc coherenceSnrInto*[T: SampleType](b: RowBlock[T], meta: ChunkMeta,
   ## The coherence SNR of the gather `b` (flattened: NMO or LMO corrected)
   ## at each column, into `dst[col]`, in dB: the signal power over the
   ## noise power per trace, estimated over `windowMs` centred on the column
-  ## from the live rows (see the module documentation for the estimator,
-  ## the floor and NaN). `ws` must hold `coherenceSnrWorkspace(b.cols)`.
+  ## from the mean trace and its residuals, with each live row contributing
+  ## over its `liveSpan`. For a nonempty block, `ws` must hold
+  ## `coherenceSnrWorkspace(b.cols)`.
   ## Raises `ValueError` when `windowMs` is not finite and positive,
   ## `floorDb` is NaN or +Inf, `b` does not match `meta`, `dst` is not
   ## `b.cols` long, or the workspace is too small. Allocates nothing; the
