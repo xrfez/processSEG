@@ -7808,6 +7808,48 @@ GeometryCheck = object
 
 One trace's findings.
 
+### `StationPosition`
+
+```nim fragment
+StationPosition = object
+  x*, y*: float64            ## Coordinates in the caller's chosen planar units.
+```
+
+Planar coordinates of one station.
+
+### `PositionUnitMismatch`
+
+```nim fragment
+PositionUnitMismatch = enum
+  pumNone,                  ## Neither conversion met the agreement rule.
+  pumHeaderFeet,            ## Headers look like feet and the survey like metres.
+  pumHeaderMetres            ## Headers look like metres and the survey like feet.
+```
+
+Evidence of a scale difference between header and survey positions.
+
+### `PositionUnitResult`
+
+```nim fragment
+PositionUnitResult = object
+  kind*: PositionUnitMismatch ## The conversion that met the agreement rule, if any.
+  count*: int                ## Number of pairs agreeing with `kind`, zero for `pumNone`.
+  compared*: int             ## Number of usable pairs, even for `pumNone`.
+```
+
+The unit mismatch and its evidence from paired station positions.
+
+### `PositionShift`
+
+```nim fragment
+PositionShift = object
+  count*: int                ## Number of agreeing pairs, zero when there is no common shift.
+  dx*, dy*: float64          ## Shift in the positions' units, both zero when `count` is zero.
+  compared*: int             ## Number of usable pairs, even when there is no common shift.
+```
+
+The common displacement from the survey positions to the header positions.
+
 ### `badGeometry`
 
 ```nim fragment
@@ -7857,6 +7899,26 @@ func flaggedRows(checks: openArray[GeometryCheck]; flags = badGeometry): seq[int
 The rows whose findings include one of `flags`, ascending.
 
 Raises nothing.
+
+### `positionUnitMismatch`
+
+```nim fragment
+func positionUnitMismatch(header, survey: openArray[StationPosition]): PositionUnitResult
+```
+
+Checks for a feet/metres mismatch between corresponding stations. Tries 3.28084 times the survey position first, then 0.3048 times it. A pair agrees within 1% of the scaled position's distance from the origin. More than 80% must agree, which requires all pairs when there are fewer than five. A pair with NaN, infinity or `(0, 0)` in either position is excluded from both counts. Returns the agreeing pair count for the selected factor and the usable pair count. If neither factor meets the rule, `kind` is `pumNone` and `count` is zero. Raises `ValueError` for unequal list lengths.
+
+Raises ValueError.
+
+### `commonShift`
+
+```nim fragment
+func commonShift(header, survey: openArray[StationPosition]; tolerance: float64): PositionShift
+```
+
+Finds a common header-minus-survey shift between corresponding stations. With at least five usable pairs, takes the median difference on each axis, averaging the middle two values for an even number of pairs. Returns the shift and number of agreeing pairs if the shift is longer than `tolerance` and more than 80% are within `tolerance` of it. Otherwise `dx`, `dy` and `count` are zero. `compared` gives the number of usable pairs in either case. A pair with NaN, infinity or `(0, 0)` in either position is excluded from both counts. Positions, shift and tolerance use the same planar units. Raises `ValueError` for unequal list lengths or a tolerance that is negative, NaN or infinite.
+
+Raises ValueError.
 
 ## processSEG/qc/record
 

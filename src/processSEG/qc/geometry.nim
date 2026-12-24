@@ -43,6 +43,7 @@
 import std/math
 import parseSEG
 import ../core/types
+from ./breakfit import median
 
 type
   GeometryFlag* = enum
@@ -70,6 +71,35 @@ type
     offsetError*: float64 ## `|offset| − distance`; NaN when either is unknown.
     midpointError*: float64
       ## Distance of the header midpoint from the halfway point; NaN unknown.
+
+  StationPosition* = object
+    ## Planar coordinates of one station.
+    x*, y*: float64 ## Coordinates in the caller's chosen planar units.
+
+  PositionUnitMismatch* = enum
+    ## Evidence of a scale difference between header and survey positions.
+    pumNone         ## Neither conversion met the agreement rule.
+    pumHeaderFeet   ## Headers look like feet and the survey like metres.
+    pumHeaderMetres ## Headers look like metres and the survey like feet.
+
+  PositionUnitResult* = object
+    ## The unit mismatch and its evidence from paired station positions.
+    kind*: PositionUnitMismatch ## The conversion that met the agreement rule, if any.
+    count*: int                 ## Number of pairs agreeing with `kind`, zero for `pumNone`.
+    compared*: int              ## Number of usable pairs, even for `pumNone`.
+
+  PositionShift* = object
+    ## The common displacement from the survey positions to the header positions.
+    count*: int       ## Number of agreeing pairs, zero when there is no common shift.
+    dx*, dy*: float64 ## Shift in the positions' units, both zero when `count` is zero.
+    compared*: int    ## Number of usable pairs, even when there is no common shift.
+
+const
+  FeetPerMetre = 3.28084
+  MetresPerFoot = 0.3048
+  UnitRelativeTolerance = 0.01
+  AgreementShare = 0.8
+  MinShiftPairs = 5
 
 const badGeometry* = {gfNoOffset, gfZeroOffset, gfOffsetMismatch}
   ## The flags `flaggedRows` selects by default: geometry that is wrong or
@@ -145,3 +175,84 @@ func flaggedRows*(checks: openArray[GeometryCheck], flags = badGeometry): seq[in
   ## The rows whose findings include one of `flags`, ascending.
   for row, c in checks:
     if (c.flags * flags) != {}: result.add row
+
+func checkPositionLengths(header, survey: openArray[StationPosition]) =
+  if header.len != survey.len:
+    raise newException(ValueError, "station position lists must have equal lengths, got " &
+      $header.len & " header and " & $survey.len & " survey positions")
+
+func usable(p: StationPosition): bool {.inline, raises: [].} =
+  abs(p.x) < Inf and abs(p.y) < Inf and (p.x != 0 or p.y != 0)
+
+func scaleAgrees(header, survey: StationPosition; factor: float64): bool {.inline, raises: [].} =
+  # Scale both positions by a power of two near the float64 limit so the norm
+  # and its one-percent tolerance stay representable even for the larger factor.
+  let scale = if max(abs(survey.x), abs(survey.y)) > 1e307: 0.125 else: 1.0
+  let x = (survey.x * scale) * factor
+  let y = (survey.y * scale) * factor
+  hypot(header.x * scale - x, header.y * scale - y) <= UnitRelativeTolerance * hypot(x, y)
+
+func enoughAgreement(agree, total: int): bool {.inline, raises: [].} =
+  float64(agree) > AgreementShare * float64(total)
+
+func positionUnitMismatch*(header, survey: openArray[StationPosition]): PositionUnitResult =
+  ## Checks for a feet/metres mismatch between corresponding stations.
+  ## Tries 3.28084 times the survey position first, then 0.3048 times it.
+  ## A pair agrees within 1% of the scaled position's distance from the origin.
+  ## More than 80% must agree, which requires all pairs when there are fewer than five.
+  ## A pair with NaN, infinity or `(0, 0)` in either position is excluded from both counts.
+  ## Returns the agreeing pair count for the selected factor and the usable pair count.
+  ## If neither factor meets the rule, `kind` is `pumNone` and `count` is zero.
+  ## Raises `ValueError` for unequal list lengths.
+  checkPositionLengths(header, survey)
+  var used, feet, metres: int
+  {.push boundChecks: off, overflowChecks: off.}
+  for i in 0..<header.len:
+    if usable(header[i]) and usable(survey[i]):
+      inc used
+      feet += int(scaleAgrees(header[i], survey[i], FeetPerMetre))
+      metres += int(scaleAgrees(header[i], survey[i], MetresPerFoot))
+  {.pop.}
+  result = PositionUnitResult(compared: used)
+  if enoughAgreement(feet, used):
+    result.kind = pumHeaderFeet
+    result.count = feet
+  elif enoughAgreement(metres, used):
+    result.kind = pumHeaderMetres
+    result.count = metres
+
+func commonShift*(header, survey: openArray[StationPosition]; tolerance: float64): PositionShift =
+  ## Finds a common header-minus-survey shift between corresponding stations.
+  ## With at least five usable pairs, takes the median difference on each axis,
+  ## averaging the middle two values for an even number of pairs. Returns the shift
+  ## and number of agreeing pairs if the shift is longer than `tolerance` and more
+  ## than 80% are within `tolerance` of it. Otherwise `dx`, `dy` and `count` are zero.
+  ## `compared` gives the number of usable pairs in either case.
+  ## A pair with NaN, infinity or `(0, 0)` in either position is excluded from both counts.
+  ## Positions, shift and tolerance use the same planar units. Raises `ValueError`
+  ## for unequal list lengths or a tolerance that is negative, NaN or infinite.
+  checkPositionLengths(header, survey)
+  if not (tolerance >= 0 and tolerance < Inf):
+    raise newException(ValueError, "commonShift tolerance must be finite and at least zero, got " &
+      $tolerance)
+  var xs = newSeqOfCap[float64](header.len)
+  var ys = newSeqOfCap[float64](header.len)
+  {.push boundChecks: off.}
+  for i in 0..<header.len:
+    if usable(header[i]) and usable(survey[i]):
+      xs.add(header[i].x - survey[i].x)
+      ys.add(header[i].y - survey[i].y)
+  {.pop.}
+  result = PositionShift(compared: xs.len)
+  if xs.len >= MinShiftPairs:
+    let (dx, dy) = (median(xs), median(ys))
+    if hypot(dx, dy) > tolerance:
+      var count = 0
+      {.push boundChecks: off, overflowChecks: off.}
+      for i, x in xs:
+        count += int(hypot(x - dx, ys[i] - dy) <= tolerance)
+      {.pop.}
+      if enoughAgreement(count, xs.len):
+        result.count = count
+        result.dx = dx
+        result.dy = dy

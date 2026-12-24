@@ -1,6 +1,6 @@
 # Geometry QC and first breaks
 
-Three levels of geometry checking, from the cheapest: flags from the keys alone, first
+Three levels of trace geometry checking, from the cheapest: flags from the keys alone, first
 breaks picked on the samples, and a robust refraction fit per shot that flags traces
 whose header position does not match their arrival times. All three work on a
 `ChunkMeta` (and samples), so they run on a viewer's chunks or in a batch loop over a
@@ -49,6 +49,31 @@ doAssert flaggedRows(checks, {gfNegativeOffset}) == @[0, 1, 2, 3, 4, 5]
 
 Add `gfMidpointMismatch` to the flags when the file holds true midpoints (processed and
 3D SEG-Y often hold the bin centre as the CDP X/Y).
+
+## Comparing station positions
+
+Pass equally long lists of `StationPosition` values with each header position paired
+with the corresponding survey position. Both checks skip a pair if either position is
+`(0, 0)` or has a NaN or infinite coordinate. Both results report the number of usable
+pairs in `compared`, even when the check finds neither a mismatch nor a common shift.
+
+`positionUnitMismatch` first tries multiplying the survey coordinates by `3.28084`
+(`pumHeaderFeet`), then by `0.3048` (`pumHeaderMetres`). A pair agrees when the distance
+from the header position to the scaled survey position is at most 1% of the scaled
+position's distance from the origin. More than 80% of usable pairs must agree. With
+one to four usable pairs, all must agree. The `PositionUnitResult` gives the mismatch
+in `kind` and the number of pairs agreeing with that factor in `count`. When neither
+factor met the rule, `kind` is `pumNone` and `count` is zero.
+
+`commonShift` works on positions in the same planar coordinate units. It takes the
+median of the header-minus-survey differences on each axis, averaging the middle two
+values for an even number of pairs. The `PositionShift` gives that shift (`dx`, `dy`)
+and the number of pairs within `tolerance` of it (`count`) when at least five pairs
+are usable, the shift is longer than `tolerance`, and more than 80% of usable pairs
+agree. Otherwise `dx`, `dy` and `count` are zero. Use metres for the positions and
+tolerance to get a shift in metres. Both queries raise `ValueError` for unequal list
+lengths. `commonShift` also requires a finite, nonnegative tolerance and accepts zero
+for exact agreement.
 
 ## First breaks
 
