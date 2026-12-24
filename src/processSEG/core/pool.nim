@@ -87,8 +87,10 @@ type
     countsCap: int
 
   ProcessPool* = object
-    ## Persistent workers that apply plans; see the module documentation.
-    ## Build it with `newProcessPool`; it cannot be copied.
+    ## Persistent worker threads with a private workspace each. Construct with
+    ## `newProcessPool`. Calls using the same pool wait for any job already in
+    ## progress. Move the pool to transfer ownership. Destruction stops and joins
+    ## its workers when the pool is idle.
     state: ptr PoolState
 
 proc `=destroy`*(p: ProcessPool) =
@@ -276,17 +278,18 @@ proc applyBlocks[T](p: ProcessPool, plan: PipelinePlan[T], src,
 
 proc apply*[T: SampleType](p: ProcessPool, plan: PipelinePlan[T],
     b: RowBlock[T], meta: ChunkMeta) =
-  ## Runs `plan` on the block `b` in place, its rows split across the
-  ## workers; blocks until they are done. Raises `ValueError`, before any
-  ## sample changes, as `PipelinePlan.apply` does.
+  ## Applies the plan in place and blocks while the workers process its rows.
+  ## Produces the same samples as serial `PipelinePlan.apply`. Raises
+  ## `ValueError` on the caller's thread before changing samples, under the
+  ## same conditions as the serial form.
   p.applyBlocks(plan, RowBlock[T](), b, meta)
 
 proc apply*[T: SampleType](p: ProcessPool, plan: PipelinePlan[T], src,
     dst: RowBlock[T], meta: ChunkMeta) =
-  ## Runs `plan` on `src` into `dst` (the same shape, not overlapping unless
-  ## the same block), its rows split across the workers; blocks until they
-  ## are done. Raises `ValueError` as the in-place form, and for a shape
-  ## mismatch.
+  ## Applies the plan from `src` into `dst`, splitting rows across workers and
+  ## waiting for completion. Produces the same samples as serial `apply`.
+  ## Shapes must match. Exact aliasing runs in place. Shape errors and partial
+  ## overlap raise `ValueError` on the caller's thread before changing samples.
   if src.len != dst.len or src.cols != dst.cols:
     raise newException(ValueError, "src is " & $src.len & " × " & $src.cols &
       ", dst " & $dst.len & " × " & $dst.cols)
