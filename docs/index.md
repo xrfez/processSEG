@@ -42,3 +42,10 @@ is a complete program. The documentation tests compile and run those examples.
 
 See [parseSEG](https://github.com/xrfez/parseSEG) for opening, prefetching, reading sample
 windows, editing headers and writing seismic files.
+
+The [API reference](api.md) starts with a list of modules. To find a declaration by name
+and see its line number, run this command from the checkout root.
+
+```sh
+grep -n "^### " docs/api.md
+```

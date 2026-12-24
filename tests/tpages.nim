@@ -4,8 +4,12 @@
 ## Seen to fail with a missing file or heading, an unlinked page, an overlong README,
 ## an absent index link and a doc comment changed without regeneration. The original
 ## generator template also failed the transitive single-name export fixture.
+## The reference also goes stale when a module's opening sentence changes. The fixture checks
+## a wrapped lent signature without JSON documentation, a module description with two sentences,
+## and a heading with an uppercase accented letter.
 
 import std/[algorithm, os, sets, strutils, tables, uri]
+from std/unicode import Rune, `$`, runes, size, toLower
 import ../tools/apidoc
 
 const ReadmeLines = 150
@@ -47,11 +51,15 @@ proc anchors(page: string): HashSet[string] =
     if line.startsWith("#"):
       let heading = line.strip(chars = {'#', ' '})
       var slug = ""
-      for c in heading.toLowerAscii:
-        case c
-        of ' ': slug.add '-'
-        of 'a'..'z', '0'..'9', '-', '_', '\x80'..'\xFF': slug.add c
-        else: discard
+      for letter in heading.runes:
+        if letter.size > 1:
+          slug.add $letter.toLower
+        else:
+          let c = char(int(letter)).toLowerAscii
+          case c
+          of ' ': slug.add '-'
+          of 'a'..'z', '0'..'9', '-', '_': slug.add c
+          else: discard
       let n = counts[slug]
       result.incl (if n == 0: slug else: slug & "-" & $n)
       counts.inc slug
@@ -62,6 +70,9 @@ proc checkExports(root: string) =
   createDir(src)
   defer:
     removeDir(fixture)
+  let page = fixture / "headings.md"
+  writeFile(page, "# Échelle 2\n")
+  doAssert "échelle-2" in page.anchors, "a Unicode heading anchor must be lowercase"
   writeFile(src / "processSEG.nim", """
 import a as renamed, b
 export renamed except privateProc,
@@ -75,6 +86,8 @@ proc last*(): int =
   1
 """)
   writeFile(src / "a.nim", """
+## The first sentence belongs in the contents. The rest stays in the module.
+
 import c
 export transitive
 
@@ -88,6 +101,10 @@ proc alsoPrivate*(): int = 3
 proc single*(): int =
   ## The explicitly re-exported name.
   1
+proc single*(rows: seq[int];
+    row: int): lent int =
+  ## Borrows an element from the sequence.
+  rows[row]
 proc spare*(): int = 2
 """)
   writeFile(src / "c.nim", """
@@ -102,12 +119,17 @@ proc unused*(): int = 2
     "an export exclusion was ignored"
   doAssert "### `single`" in api and "### `spare`" notin api,
     "a qualified export must select only the requested name"
+  doAssert "Borrows an element from the sequence." in api,
+    "a lent return type hides its doc comment"
+  doAssert "- [a](#a) The first sentence belongs in the contents.\n" in api,
+    "a module's first sentence is missing from the contents"
   doAssert "### `last`" in api, "a name declared in the umbrella is missing"
   doAssert "### `transitive`" in api and "### `unused`" notin api,
     "a transitive single-name export must select only the requested name"
 
 proc main*() =
   let root = currentSourcePath().parentDir.parentDir
+  checkExports(root)
   let index = root / "docs" / "index.md"
   var pages = @[root / "README.md"]
   for page in walkDirRec(root / "docs"):
@@ -156,7 +178,6 @@ proc main*() =
   when not defined(windows): # the compiler words some effects by platform
     doAssert readFile(root / "docs" / "api.md").replace("\r\n", "\n") == apiText(root),
       "docs/api.md is out of date: run `nim apidoc`"
-  checkExports(root)
 
 when isMainModule:
   main()

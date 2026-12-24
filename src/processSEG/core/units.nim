@@ -1,7 +1,6 @@
-## Amplitude units: what a sample's value means after calibration
-## (`AmplitudeUnit`), and the two factors that get it there from a recorded
-## value, entered with their units so that a bare number cannot be read in
-## the wrong one (decision D15):
+## Defines the units of calibrated samples and the factors that convert recorded values.
+##
+## Enter each factor with its unit:
 ##
 ## - the **descale** (`Descale`): volts at the recorder's input per recorded
 ##   unit (count), as a recorder's documentation or a SEG-D channel set gives

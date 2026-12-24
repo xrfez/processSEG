@@ -1,4 +1,4 @@
-## Reading velocity picks: Western VELF cards, HANDVEL blocks and CSV, into
+## Reading velocity picks: VELF cards, HANDVEL blocks and CSV, into
 ## `VelocityPick`s (`velocity/model`), ready for `initVelocityField`.
 ##
 ## ```nim

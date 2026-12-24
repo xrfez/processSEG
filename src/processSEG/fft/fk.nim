@@ -147,6 +147,9 @@ func fftScratch[T](p: FkPlan[T]): WorkspaceSize {.inline.} =
   max(p.timeFft.workspaceSize, p.spaceFft.workspaceSize(batched = false))
 
 func fkPoolScratch*[T: SampleType](p: FkPlan[T]): WorkspaceSize {.raises: [].}
+  ## Scratch one worker of `ProcessPool.fkAmplitudeInto` reserves for the time lanes or
+  ## the spatial pass, plus the float64 modulus buffers. The serial `workspaceSize`
+  ## also reserves space for the shared spectrum.
 
 func workspaceSize*[T](p: FkPlan[T]): WorkspaceSize {.raises: [].} =
   ## The scratch `fkAmplitudeInto` needs: the piece scratch, the shared
@@ -257,9 +260,6 @@ proc liveIndices[T](p: FkPlan[T], ws: var Workspace): ptr UncheckedArray[int] =
     {.error: "int must be 4 or 8 bytes".}
 
 func fkPoolScratch*[T: SampleType](p: FkPlan[T]): WorkspaceSize {.raises: [].} =
-  ## Scratch one worker of `ProcessPool.fkAmplitudeInto` reserves: the time
-  ## lanes or the spatial pass, plus the float64 modulus buffers. Not the
-  ## shared spectrum. The serial `workspaceSize` adds that spectrum after this.
   let pass1 = timeLaneAt(p) + timeLaneElems(p)
   let pass2 = freqBufAt(p) + freqBufElems(p)
   let nK = p.spaceFft.len
