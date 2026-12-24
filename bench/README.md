@@ -1,9 +1,9 @@
 # Benchmarks
 
 `nim bench` builds and runs every `bench/b*.nim` with
-`-d:danger --opt:speed --debuginfo:on --linedir:on` (plus `-march=x86-64-v3` on x86-64), and
-each run prints the machine, compiler and flags above its numbers. `benchutil.nim` is the
-harness: warm-up, then 15 samples of at least 20 ms each (`-d:benchSamples`,
+`-d:danger --opt:speed --debuginfo:on --linedir:on` (plus `-march=x86-64-v3` on
+x86-64, except with MinGW's gcc on Windows, which builds the baseline), and each run prints the
+machine, compiler and flags above its numbers. `benchutil.nim` is the harness: warm-up, then 15 samples of at least 20 ms each (`-d:benchSamples`,
 `-d:benchWarmup`, `-d:benchMinSampleMs`), reporting the median and minimum per iteration
 and GB/s.
 

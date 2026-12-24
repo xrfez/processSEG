@@ -12,16 +12,32 @@ switch("outdir", "bin")
 # -d:release is passed per task: a global define would make `nim test` and
 # `nim nimDebug` release builds.
 # MinGW's gcc on Windows does not keep the stack aligned for AVX code (GCC bug
-# 54412): a build for x86-64-v3 with it can crash in unrelated places, so it
-# takes the baseline too. zig cc aligns the stack and keeps v3.
-const mingwGcc = defined(windows) and not defined(zigcc)
+# 54412): a build for x86-64-v3 or for the host with it can crash in unrelated
+# places, so it takes the baseline too, and nimRelease (-d:nativeCpu) only tunes
+# for the host. Every other compiler there (zig cc, clang, vcc) keeps v3.
+proc usesGcc(): bool =
+  ## Nim applies `--cc` from the command line after this file, so `defined(gcc)`
+  ## alone would only tell the configured default.
+  result = defined(gcc)
+  for i in 1 .. paramCount():
+    let option = paramStr(i).toLowerAscii
+    if option.startsWith("--cc:") or option.startsWith("--cc="):
+      result = option.substr("--cc:".len) == "gcc"
 
-when defined(amd64) and not defined(baselineCpu) and not mingwGcc:
-  when defined(zigcc):
+let mingwGcc = defined(windows) and usesGcc()
+
+if defined(nativeCpu):
+  if mingwGcc:
+    switch("passC", "-mtune=native")
+  else:
+    switch("passC", "-march=native -mtune=native")
+    switch("define", "cpuTarget=native") # printed by the benchmarks
+elif defined(amd64) and not defined(baselineCpu) and not mingwGcc:
+  if defined(zigcc):
     switch("passC", "-mcpu=x86_64_v3")
   else:
     switch("passC", "-march=x86-64-v3")
-  switch("define", "cpuTarget=x86-64-v3") # printed by the benchmarks
+  switch("define", "cpuTarget=x86-64-v3")
 
 const baseTarget = when defined(amd64): " --passC:-march=x86-64 " else: " "
 
@@ -34,8 +50,9 @@ let zigccExe =
     "./tools/zigcc"
 
 task nimRelease, "Build native host-optimized binary (aggressive speed, march=native)":
-  ## Compiles high-performance binary optimized strictly for the current host CPU.
-  selfExec "c -d:release -d:danger --opt:speed --passC:\"-march=native -mtune=native\" src/processSEG.nim"
+  ## Compiles high-performance binary optimized strictly for the current host CPU
+  ## (baseline instructions with MinGW's gcc, see above).
+  selfExec "c -d:release -d:danger --opt:speed -d:nativeCpu src/processSEG.nim"
 
 task nimPortable, "Build portable binary for generic CPUs (stripped, baseline instructions)":
   ## Compiles stripped, portable binary targeting generic CPU baseline compatibility.

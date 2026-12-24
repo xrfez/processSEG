@@ -48,7 +48,7 @@ Build modes are defined in `config.nims` and output to `./bin/`:
 
 | Task | Toolchain | Profile Description | Key Flags |
 |---|---|---|---|
-| `nim nimRelease` | GCC/Default | Native Host Optimized | `-d:release -d:danger --opt:speed -march=native` |
+| `nim nimRelease` | GCC/Default | Native Host Optimized | `-d:release -d:danger --opt:speed -march=native` (baseline with MinGW's gcc) |
 | `nim nimPortable` | GCC/Default | Generic Portable Size | `-d:release --opt:size -march=x86-64 -mtune=generic -s` |
 | `nim nimDebug` | GCC/Default | Full Debug & Diagnostics | `--debuginfo:on --assertions:on --stackTrace:on` |
 | `nim zigRelease` | Zig CC | Native Host Optimized | `-d:release -d:danger --opt:speed -O3 -march=native` |
@@ -58,9 +58,12 @@ Build modes are defined in `config.nims` and output to `./bin/`:
 **CPU target.** parseSEG is compiled into this program, so the build flags decide its decode
 speed. On x86-64, every build that does not choose its own CPU target (`nim test`, the debug
 builds) targets x86-64-v3 (AVX2: Intel 2013+ / AMD Zen 2017+), which runs parseSEG's sample
-decoders up to 2x faster than baseline x86-64. A v3 binary crashes on CPUs without AVX2: use
-the portable builds there (they pass `-d:baselineCpu`). Other CPUs (arm64) keep the compiler's
-default.
+decoders up to 2x faster than baseline x86-64. The exception is MinGW's gcc on Windows: it does
+not keep the stack aligned for AVX code
+([bug 54412](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=54412)), so its builds target the
+baseline, and `nim nimRelease` leaves out `-march=native`. Zig CC, clang and vcc keep v3. A v3
+binary crashes on CPUs without AVX2: use the portable builds there (they pass `-d:baselineCpu`).
+Other CPUs (arm64) keep the compiler's default.
 
 ## Development Commands
 
