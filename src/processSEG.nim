@@ -81,6 +81,8 @@
 ##   envelope, the lag window's spectrum and phase, comparisons (`CrossCorrelationPlan`);
 ## - `processSEG/vibroseis/matchpeak`: the correlation envelope's peak, its time shift and the
 ##   correlation's phase there (`matchOf`, `peakAt`, `rotationOf`);
+## - `processSEG/vibroseis/sweepmatch`: recorded sweep delay and overlap against a reference
+##   (`measureSweepMatch`);
 ## - `processSEG/vibroseis/vibqc`: vibrator QC of a record: roles, ground force from M and B, limits,
 ##   summaries (`VibUnit`, `analyzeVibrators`); a trace shorter than its reference (`shortEndMs`,
 ##   `recordedPct`); recorded against formed ground force (`forceAgreement`);
@@ -118,7 +120,7 @@ import processSEG/stack/[nmo, binning, stack]
 import processSEG/qc/[geometry, firstbreak, snr, shotfit, breakfit, breakrule, stationfit, fold, record]
 import processSEG/qc/[amplitude, breakline, exclusion, signalend]
 import processSEG/vibroseis/[taper, sweep, pilot, correlate, vstack, sweeptrack, sweepedge]
-import processSEG/vibroseis/[crosscorrelate, matchpeak, vibqc, recfilter, sweepshape]
+import processSEG/vibroseis/[crosscorrelate, matchpeak, sweepmatch, vibqc, recfilter, sweepshape]
 import processSEG/continuous/slice
 import processSEG/survey/[measuregrid, patch]
 import processSEG/survey/midpoints
@@ -130,6 +132,7 @@ export types, rows, workspace, basic, mute, plan, spectrum, hilbert, spectrogram
     shotfit, breakfit, breakline, breakrule, stationfit, filescales
 export taper, sweep, pilot, correlate, vstack, slice, measuregrid, patch, fold, record,
     amplitude, units,
-    calibrate, sweeptrack, sweepedge, crosscorrelate, matchpeak, vibqc, recfilter, synth,
+    calibrate, sweeptrack, sweepedge, crosscorrelate, matchpeak,
+    sweepmatch, vibqc, recfilter, synth,
     exclusion, signalend, leaptime, sweepshape
 export midpoints, geophone

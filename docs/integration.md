@@ -525,6 +525,19 @@ keeps the assignment with the file). processSEG fills each plot's buffers, value
   change (cycles, minimum window, step, harmonics, THD's harmonics, lag window, frame
   length) is a new plan. The limits and the judged part are not in the plan: a change of
   them is `summarize`, `limitFlagsInto` and `judgedInto` on the kept tracks, no tracking.
+- **Recorded versus reference sweep.** Validate the rate and select the common time range in
+  the caller, then pass equal-length windows to `measureSweepMatch(reference, recorded, dtMs, ws)`.
+  Use `outcome` before reading the results. `smMeasured` supplies delay, count left out,
+  RMS difference, polarity and phase. `smTooLittleOverlap` supplies delay and count.
+  `smNoClearMatch` is a finished search without a usable peak: another sweep, or a delay past
+  the search. `smCannotJudge` is not a verdict on the sweep: under eight samples, a NaN or
+  infinite sample (a row that calibration filled with NaN), or amplitudes outside what float32
+  carries. Say that the row cannot be judged, not that it is the wrong sweep. `smSilent` is
+  zero amplitude on one side. When only the aligned overlap is silent or unreadable, the last
+  two also supply the delay and count. Do not show a `phaseDeg` above 180: noise causes it.
+  `envelopePeak` is the search evidence; `correlationPeak` is the signed coefficient over the
+  aligned overlap before RMS matching. The caller supplies wording and decides pass or fail.
+  Reuse a separate `Workspace` on each calling thread.
 - **Units:** the rows as the caller says they are (`VibUnit.units`; calibrated rows from
   `resolveInto`), and per role an optional `Sensitivity` from volts. Roles do not depend on
   a row's trace status, but a calibration does (auxiliary rows to volts only, the

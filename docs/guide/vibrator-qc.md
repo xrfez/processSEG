@@ -323,6 +323,41 @@ for k in 0 ..< cp.bins:
     doAssert abs(ratioDb[k] - 20 * log10(0.5)) < 0.1
 ```
 
+## Recorded sweep against its reference
+
+Use `measureSweepMatch(reference, recorded, dtMs, ws)` after selecting equal-length
+windows on the same sample grid. The function searches 2000 ms either way by default.
+A positive delay means the recorded sweep starts later. Delays below 0.01 sample are
+reported as zero. Read `outcome` first:
+
+| `outcome` | What it means | What is set |
+|---|---|---|
+| `smMeasured` | The overlap was compared. | Everything (`phaseDeg` can still be NaN) |
+| `smNoClearMatch` | The search finished and found no usable peak: the envelope's peak is at the edge of the search or below `NoClearMatch`. It is another sweep, or its delay is past the search. | `envelopePeak` |
+| `smTooLittleOverlap` | The delay was found, but too few samples are left to compare. | Delay, `leftOut`, `envelopePeak` |
+| `smSilent` | One side has zero amplitude, over the whole window or over the aligned overlap. | Nothing; for a silent overlap the delay, `leftOut` and `envelopePeak` |
+| `smCannotJudge` | The input says nothing about the sweep, so do not report it as the wrong one: fewer than eight samples, a NaN or infinite sample, or amplitudes too small or too large for the float32 correlation or RMS match. | Nothing; for an unreadable overlap the delay, `leftOut` and `envelopePeak` |
+
+Input that cannot be judged is reported before a silent side.
+
+The shift is applied with a Kaiser-windowed sinc. The comparison leaves out the samples
+shifted in at the edge, rounding that count up. By default at least half the samples must
+remain.
+
+With `smMeasured`, `differencePct` is the RMS of the aligned difference divided by the
+reference's RMS, as a percentage. The amplitudes are RMS-matched with their original
+polarity. `reversed` is set when the signed peak of the unscaled overlap,
+`correlationPeak`, is at or below `SweepReversedPeak` (−0.99). Noise can keep a reversed
+sweep above that limit: its peak is still negative and its difference near 200 %.
+`phaseDeg` averages the absolute unwrapped phase difference over bins within 60 dB of
+each side's spectral peak. It is NaN when no bin qualifies. Noise can make `phaseDeg`
+exceed 180, because one bad bin moves every unwrapped phase after it; do not show such a
+value as a phase difference. Choose acceptance limits for delay and difference in the
+calling application.
+
+Each call builds up to three FFT plans and allocates its buffers. Only the workspace is
+reused from one call to the next.
+
 ## Time-variant spectrum
 
 `SpectrogramPlan` is a short-time Fourier transform: Hann frames of `windowLen` samples

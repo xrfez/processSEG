@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `measureSweepMatch` measures the delay, RMS difference, polarity and phase of a recorded
+  sweep against its reference. Its outcome keeps input that cannot be judged
+  (`smCannotJudge`) apart from a search without a usable peak (`smNoClearMatch`).
+
 ## 0.23.0
 
 - Built and tested with Nim 2.4.4 (2.4.0 or later is still enough) and against parseSEG
