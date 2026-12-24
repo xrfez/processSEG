@@ -1,4 +1,5 @@
 ## Fits a one- or two-segment line to a record's first-break picks.
+## Interpolates missing times by position.
 
 import std/[math, tables]
 import ../core/types
@@ -84,3 +85,27 @@ proc fitBreakLine*(meta: ChunkMeta; picks: openArray[FirstBreakPick];
     result = fit.modelMs
   result.tr = trimmedModel(offs, times, confidence, fitMask)
   result.fit = last
+
+func centresAround*(own: openArray[float64]; maxGap: Natural = 5):
+    tuple[centres: seq[float64]; interpolated: int] {.raises: [].} =
+  ## Copies finite times and fills non-finite positions by linear interpolation
+  ## between the nearest finite times on either side. Each neighbour must be
+  ## at most `maxGap` positions away. Other positions are NaN. Returns the
+  ## times and the number of positions filled.
+  result = (newSeq[float64](own.len), 0)
+  var previous = -1
+  for i, time in own:
+    if time.classify in {fcNan, fcInf, fcNegInf}:
+      result.centres[i] = NaN
+    else:
+      result.centres[i] = time
+      if previous >= 0:
+        let left = own[previous]
+        {.push boundChecks: off.}
+        for k in previous + 1..<i:
+          if k - previous <= maxGap and i - k <= maxGap:
+            result.centres[k] = left + (time - left) *
+              float64(k - previous) / float64(i - previous)
+            inc result.interpolated
+        {.pop.}
+      previous = i

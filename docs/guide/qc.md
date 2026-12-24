@@ -256,6 +256,11 @@ bend's trim cutoff and the bend's sigma is at most `BendSigmaShare` (1.1)
 times the straight line's. The support count includes confident picks the
 trim dropped. Use `trimmedModel` directly to supply a different fit.
 
+`centresAround` fills missing times by linear interpolation between the
+nearest finite time on each side. Both neighbours must be within `maxGap`
+positions (five by default). It returns the times and the number filled.
+Positions without two neighbours in range stay NaN.
+
 ## Signal-to-noise ratios
 
 `qc/snr` measures the SNR two ways, in dB. Per trace, `windowSnrInto` compares the mean

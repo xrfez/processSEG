@@ -6768,6 +6768,17 @@ Trims first-break picks in ms against absolute header offsets. Only picks marked
 
 Raises ValueError, Exception.
 
+### `centresAround`
+
+```nim fragment
+func centresAround(own: openArray[float64]; maxGap: Natural = 5): tuple[
+    centres: seq[float64], interpolated: int]
+```
+
+Copies finite times and fills non-finite positions by linear interpolation between the nearest finite times on either side. Each neighbour must be at most `maxGap` positions away. Other positions are NaN. Returns the times and the number of positions filled.
+
+Raises nothing.
+
 ## processSEG/qc/breakrule
 
 [Module doc comments](../src/processSEG/qc/breakrule.nim)

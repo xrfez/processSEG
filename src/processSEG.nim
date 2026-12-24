@@ -52,7 +52,8 @@
 ##   (`coherenceSnrInto`);
 ## - `processSEG/qc/shotfit`: robust per-shot refraction fit, swapped-geometry flags (`fitShot`);
 ## - `processSEG/qc/breakfit`: robust start and trimmed model of first-break picks (`trimmedModel`);
-## - `processSEG/qc/breakline`: trimmed first-break line with optional bend (`fitBreakLine`);
+## - `processSEG/qc/breakline`: trimmed first-break line with optional bend (`fitBreakLine`)
+##   and interpolation of missing times (`centresAround`);
 ## - `processSEG/qc/breakrule`: per-trace first-break verdicts and model checks (`applyRule`);
 ## - `processSEG/qc/stationfit`: receiver position from gather first breaks (`fitStation`);
 ## - `processSEG/pipeline`: `Op`, `Pipeline`, `compile` → `PipelinePlan`, `apply`;

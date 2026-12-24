@@ -3,6 +3,8 @@
 ## Bypassing the fit cache repeated work on a rejected restart. Removing the
 ## bend support checks changed the choice between one and two segments.
 ## Allowing an invalid fit to replace the last successful fit lost its model.
+## An empty `centresAround` result lost unbracketed positions. Dropping either
+## distance check filled positions beyond the corresponding neighbour limit.
 
 import std/[assertions, math, random]
 import parseSEG, processSEG
@@ -249,5 +251,39 @@ proc main*() =
           if j < n * noise div 100: d.picks[i].timeMs += 300 + rand(rng, 200.0)
           d.mask[i] = rand(rng, 10) > 0
         discard check(meta, d.picks, d.mask, "seeded noise " & $noise & " trial " & $trial)
+
+  block no_brackets:
+    let empty = centresAround([])
+    doAssert empty.centres.len == 0 and empty.interpolated == 0
+    let ends = centresAround([NaN, Inf, -0.0, -Inf, NaN])
+    doAssert ends.interpolated == 0 and ends.centres.len == 5,
+      "unbracketed positions still need one output each"
+    doAssert sameBits(ends.centres[2], -0.0)
+    for i in [0, 1, 3, 4]:
+      doAssert ends.centres[i].isNaN, "unbracketed position " & $i
+
+  block default_distance_limit:
+    var times = newSeq[float64](11)
+    for t in times.mitems: t = NaN
+    times[0] = 10.0
+    times[10] = 30.0
+    let atLimit = centresAround(times)
+    doAssert atLimit.interpolated == 1 and atLimit.centres[5] == 20.0,
+      "both neighbours at the distance limit must count"
+    for i in [1, 2, 3, 4, 6, 7, 8, 9]:
+      doAssert atLimit.centres[i].isNaN
+    times[10] = NaN
+    times.add 32.0
+    let tooFar = centresAround(times)
+    doAssert tooFar.interpolated == 0, "one neighbour beyond the distance limit must block filling"
+    doAssert tooFar.centres[5].isNaN and tooFar.centres[6].isNaN
+
+  block nearest_positions:
+    let times = [10.0, NaN, Inf, 22.0, NaN, 16.0]
+    let (values, count) = centresAround(times, maxGap = 2)
+    doAssert count == 3 and values == @[10.0, 14.0, 18.0, 22.0, 19.0, 16.0],
+      "only the nearest finite position on each side supplies a value"
+    let disabled = centresAround(times, maxGap = 0)
+    doAssert disabled.interpolated == 0 and disabled.centres[1].isNaN
 
 when isMainModule: main()
