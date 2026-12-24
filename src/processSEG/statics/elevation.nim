@@ -86,10 +86,10 @@ func staticMs*(d: DatumStatics, k: TraceKeys): float64 {.inline, raises: [].} =
 
 func staticMs*(d: DatumStatics, k: TraceKeys, st: TraceStatics): float64 {.
     raises: [].} =
-  ## The datum static of a trace with its header columns: the trace's own
-  ## `srcDatum` and `rcvDatum` where they are finite (else `d.datumZ`), and
-  ## the source at `srcZ − srcDepth` and the receiver at `rcvZ − rcvDepth`
-  ## where those depths are finite.
+  ## The datum static in ms using the trace’s own datum for each station.
+  ## A NaN datum uses `d.datumZ`. Subtracts each known depth from its station
+  ## elevation. A NaN depth leaves the elevation as supplied. A NaN source
+  ## or receiver elevation gives NaN.
   let srcDatum = if st.srcDatum.isNaN: d.datumZ else: st.srcDatum
   let rcvDatum = if st.rcvDatum.isNaN: d.datumZ else: st.rcvDatum
   let srcZ = if st.srcDepth.isNaN: k.srcZ else: k.srcZ - st.srcDepth
