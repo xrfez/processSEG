@@ -13,9 +13,14 @@ fuzzTarget:
     try:
       let picks = parse(text)
       for p in picks:
-        # A pick has a finite place, 2D or 3D, and plausible velocities.
-        let at = if p.cdp.isNaN: p.inline + p.crossline else: p.cdp
-        doAssert at.classify notin {fcNan, fcInf, fcNegInf}
+        # A pick has one finite place, by CDP, inline and crossline or map
+        # position, and plausible velocities.
+        let cdp = not p.cdp.isNaN
+        let grid = not (p.inline.isNaN and p.crossline.isNaN)
+        let map = not (p.x.isNaN and p.y.isNaN)
+        doAssert ord(cdp) + ord(grid) + ord(map) == 1
+        let place = if cdp: @[p.cdp] elif grid: @[p.inline, p.crossline] else: @[p.x, p.y]
+        for v in place: doAssert v.classify notin {fcNan, fcInf, fcNegInf}
         for k in p.velocity.knots:
           doAssert not k.tMs.isNaN and k.vrms >= MinPickVelocity
         discard p.velocity.vrmsAt(1000)
