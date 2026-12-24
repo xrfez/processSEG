@@ -1,4 +1,4 @@
-## Per-thread scratch memory for the kernels (`Workspace`, decision D11).
+## Per-thread scratch memory for the kernels (`Workspace`).
 ##
 ## Kernels that need temporary buffers (FFT work arrays, padded traces,
 ## running sums) take them from a `Workspace` instead of allocating. A
@@ -37,7 +37,8 @@ type
     first, len: int
 
   Workspace* = object
-    ## Grow-only scratch; see the module documentation.
+    ## Grow-only scratch owned by one thread. Move it into its owning thread
+    ## or create it there. Copying a workspace is a compile-time error.
     f32: Region[float32]
     f64: Region[float64]
     u32: Region[uint32]
@@ -61,7 +62,7 @@ func max*(a, b: WorkspaceSize): WorkspaceSize =
     u32: max(a.u32, b.u32))
 
 func capacity*(ws: Workspace): WorkspaceSize {.raises: [].} =
-  ## What `ws` holds.
+  ## Reserved element counts by sample type.
   WorkspaceSize(f32: ws.f32.len, f64: ws.f64.len, u32: ws.u32.len)
 
 proc grow[T](r: var Region[T], n: int) =

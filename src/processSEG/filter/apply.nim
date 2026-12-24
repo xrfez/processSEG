@@ -1,4 +1,4 @@
-## Frequency-domain filtering (`FilterPlan`, decisions D3 and D4): a zero-phase
+## Frequency-domain filtering (`FilterPlan`): a zero-phase
 ## `FilterSpec` applied to traces in place, with the edge handling that keeps
 ## the ends of a trace from swinging after a low-cut.
 ##
@@ -10,7 +10,7 @@
 ## let m = plan.requiredMargin              # samples to decode on each side of a zoom window
 ## ```
 ##
-## **Edge handling** (D4), per trace, on its live samples only:
+## **Edge handling**, per trace, on its live samples only:
 ## 1. remove the mean or the least-squares line (`trendRemoval`, default
 ##    `trLinear`);
 ## 2. pad each end for `L` samples, the impulse length of the response
@@ -117,10 +117,13 @@ proc badPlan(msg: string) {.noinline, noreturn.} =
 
 proc initFilterPlan*(T: typedesc[SampleType], spec: FilterSpec, dtMs: float64,
     samples: int, trend = trLinear): FilterPlan[T] =
-  ## A plan applying `spec` to traces of up to `samples` samples at `dtMs`.
-  ## Raises `ValueError` for a `spec` that `validate` rejects at `dtMs`, for
-  ## `samples < 1`, or for a response too narrow to design
-  ## (`impulseLength`).
+  ## A plan applying `spec` to traces of up to `samples` samples at `dtMs` ms.
+  ## With `trLinear` and a response below 0.5 at DC before explicit DC
+  ## suppression, uses zero padding of `min(L, samples)` per side. Otherwise
+  ## uses tapered odd reflections of `L` samples, with zero space between
+  ## the wrapped ends. Here `L` is `requiredMargin`. Raises `ValueError` for
+  ## an invalid response or sample interval (see `validate`), `samples < 1`,
+  ## or a response too narrow to design (see `impulseLength`).
   if samples < 1: badPlan("a filter plan needs samples ≥ 1, got " & $samples)
   spec.validate(dtMs)
   let margin = spec.impulseLength(dtMs)
@@ -159,8 +162,8 @@ func samples*[T](plan: FilterPlan[T]): int {.inline, raises: [].} =
   plan.samples
 
 func nfft*[T](plan: FilterPlan[T]): int {.inline, raises: [].} =
-  ## The FFT length: at least `samples` plus the two pads and the zeros
-  ## between them (module documentation, step 3).
+  ## FFT length. At least `samples + 2 * min(L, samples)` with zero padding,
+  ## or `samples + 4 * L` with reflection, for `L = requiredMargin`.
   plan.fft.len
 
 func spec*[T](plan: FilterPlan[T]): lent FilterSpec {.inline, raises: [].} =
@@ -168,7 +171,7 @@ func spec*[T](plan: FilterPlan[T]): lent FilterSpec {.inline, raises: [].} =
   plan.spec
 
 func dtMs*[T](plan: FilterPlan[T]): float64 {.inline, raises: [].} =
-  ## The sample interval the plan was built for.
+  ## The plan's sample interval in ms.
   plan.dtMs
 
 func binHz*[T](plan: FilterPlan[T]): float64 {.inline, raises: [].} =
@@ -405,9 +408,9 @@ proc applyWidth[T; L: static int](plan: FilterPlan[T], b: RowBlock[T],
 
 proc applyFilter*[T: SampleType](plan: FilterPlan[T], b: RowBlock[T],
     meta: ChunkMeta, ws: var Workspace) =
-  ## Filters the live rows of `b` in place, each to its live length (module
-  ## documentation), `lanesFor` rows at a time. `ws` must hold
-  ## `plan.workspaceSize`. Raises `ValueError`, before any sample changes,
+  ## Filters live samples in place, batching `lanesFor` rows at a time.
+  ## Padding beyond the live samples stays intact. Reserve
+  ## `plan.workspaceSize` in `ws`. Raises `ValueError`, before any sample changes,
   ## when `b` does not match `meta`, has more columns than `plan.samples`, or
   ## its rows' interval (`meta.dtMs`) is not the plan's.
   meta.checkShape(b)

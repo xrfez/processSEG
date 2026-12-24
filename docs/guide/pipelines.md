@@ -233,3 +233,44 @@ for r in 0 ..< 64:
 A plan holds seqs: share it by pointer (or keep it where every thread can reach it),
 never copy it into a thread, since a copy allocates there. Metas and blocks can be copied
 freely.
+
+## A complete processing flow
+
+```nim
+import parseSEG, processSEG
+
+# A file opened with keys gives the rows' geometry; here, 48 synthetic traces.
+var keys = newSeq[TraceKeys](48)
+var counts = newSeq[int](48)
+for i in 0 ..< 48:
+  keys[i] = initTraceKeys()
+  keys[i].offset = 25.0 * float64(i)
+  keys[i].t0Ms = 0
+  counts[i] = 2001
+let meta = initChunkMeta(rowsOf(keys, counts), dtMs = 2)
+var raw = zeros[float32](48, 2001)          # decoded samples, [traces, samples]
+
+let flow = initPipeline([demeanOp(),
+                         bandPassOp(Corners(f1: 4, f2: 8, f3: 60, f4: 80)),
+                         agcOp(windowMs = 500)])
+let plan = flow.compile(float32, dtMs = 2, samples = 2001)
+
+# One thread: a Workspace per thread, reserved once.
+var ws = initWorkspace()
+ws.reserve(plan)
+var processed = zeros[float32](48, 2001)
+plan.apply(raw, processed, meta, ws)        # src → dst, no allocation
+
+# Or every core: a persistent pool, created once.
+let pool = newProcessPool(workers = 4)
+pool.apply(plan, raw, processed, meta)
+
+# A zoom on samples 500 .. 899 decodes a margin on each side.
+let window = decodeWindow(500 .. 899, plan.requiredMargin, traceLen = 2001)
+echo "decode ", window, ", tag the result with generation ", plan.generation
+```
+
+With a real file, the meta comes from parseSEG's prefetcher (`chunkMeta(chunk)`) or a
+trace read (`chunkMeta(f, traces, failed)`); see the guide.
+For float32 traces, `demeanOp()` subtracts both the rounded mean and its rounding
+remainder.

@@ -267,7 +267,8 @@ proc binsInto*(rows: TraceRows, b: Binning, bins: var openArray[int]) =
     bins[i] = b.binOf(rows.keysAt(i))
 
 proc binsInto*(meta: ChunkMeta, b: Binning, bins: var openArray[int]) =
-  ## `binsInto(meta.rows, b, bins)`.
+  ## Writes a bin index for every metadata row, with −1 for rows outside
+  ## the binning. Raises `ValueError` when `bins.len != meta.len`.
   binsInto(meta.rows, b, bins)
 
 func locationAt(b: Binning, bin: int): BinLocation {.raises: [].} =

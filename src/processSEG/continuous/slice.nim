@@ -13,7 +13,7 @@
 ## not hold the whole row: `pieceSource`, `addPiece` and `finishSliceTrace`
 ## cut one trace from the columns the plan names. Data in, no files: the
 ## caller reads the segments with parseSEG, and writes the records with
-## `sliceKeys` (decision D14).
+## `sliceKeys`.
 ##
 ## ```nim
 ## # keys and samples of the segments, read with parseSEG
@@ -181,11 +181,13 @@ type
     soShotRecords     ## Trace `s · receiverCount + r`: one shot, all receivers.
 
   SliceAlign* = enum
-    ## What happens to the sub-sample part of a window start.
+    ## Controls fractional-sample alignment. Interpolation uses zero for margin
+    ## samples outside coverage. A sinc-aligned trace can therefore include
+    ## contributions from those zeros near the start and end.
     saNearest ## Start at the nearest stream sample; no interpolation.
-    saLinear  ## Shift it out by linear interpolation (one sample margin).
-    saCubic   ## Shift it out by cubic (Catmull-Rom) interpolation (two samples).
-    saSinc    ## Shift it out with a Kaiser-windowed sinc (`SincHalf` taps each side).
+    saLinear ## Shift it out by linear interpolation (one sample margin).
+    saCubic ## Shift it out by cubic (Catmull-Rom) interpolation (two samples).
+    saSinc ## Shift it out with a Kaiser-windowed sinc (`SincHalf` taps each side).
 
   SliceShot* = object
     ## A source event. Build it with `initSliceShot` or `initSliceShotGps`
@@ -195,7 +197,9 @@ type
     timeUsKnown*: bool ## Set by `initSliceShotGps`. A float shot has no exact microseconds.
     id*: float64 ## Its record (FFID) number: the output `record`.
     srcLine*, srcPoint*: float64
+      ## Source station line and point numbers. NaN marks an unknown number.
     srcX*, srcY*, srcZ*: float64
+      ## Source coordinates in the survey grid. NaN marks an unknown coordinate.
     srcIndex*: int16 ## The source point index; 0: unknown.
 
   SliceWindow* = object
@@ -207,7 +211,7 @@ type
   SlicePiece* = object
     ## A run of output columns of one trace and where it comes from.
     row*: int   ## The input row (of the planning meta); −1 for a gap.
-    first*: int ## The row's first column read (0 for a gap).
+    first*: int ## The source row's first column read. Zero for a gap.
     dst*: int   ## The first output column; with interpolation the pieces
                 ## reach `margin` columns before 0 and after `samples`.
     count*: int ## The number of columns.
@@ -221,7 +225,8 @@ type
   SliceTimingIssue* = object
     ## A segment whose start is off the previous segment's sample grid.
     earlier*, later*: int ## The rows, consecutive in time on one receiver.
-    residual*: float64    ## The misfit in samples, between −0.5 and 0.5.
+    residual*: float64    ## Misfit in samples, between −0.5 and 0.5. Reported above the larger of
+                          ## 0.01 sample and the sample fraction corresponding to 1 microsecond.
 
   SlicePlan* = object
     ## Which rows and columns make up every output trace; see the module
@@ -248,7 +253,7 @@ type
 
   SliceGap* = object
     ## A run of zero-filled output columns.
-    first*, count*: int
+    first*, count*: int ## First zero-filled output column and run length.
 
   OverlapStatus* = enum
     ## The outcome of comparing an overlap's samples.
@@ -259,9 +264,9 @@ type
 
   SliceOverlapCheck* = object
     ## The comparison of one overlap (`plan.overlaps[i]`).
-    status*: OverlapStatus
-    differing*: int      ## The samples that differ.
-    maxAbsDiff*: float64 ## The largest difference.
+    status*: OverlapStatus ## Whether the overlap was compared and whether the samples matched.
+    differing*: int        ## The samples that differ.
+    maxAbsDiff*: float64   ## The largest difference.
 
   SliceReport* = object
     ## What `extractInto` found: gaps and failed reads per trace, and overlap
@@ -522,20 +527,14 @@ proc keyTimes(meta: ChunkMeta): seq[float64] =
 
 proc initSliceStreams*(meta: ChunkMeta, times: openArray[float64],
     receivers: openArray[int]): SliceStreams =
-  ## The streams of the segments of `meta` (rows of continuous data), once
-  ## per dataset: `times[row]` is the row's time zero in UTC POSIX seconds
-  ## (as `TraceKeys.time` of a time-zero origin, or the instant of sample 0
-  ## less `t0Ms / 1000`; used as given, not corrected; NaN: not used) and
-  ## `receivers[row]` its receiver
-  ## (any id; equal ids are one stream). `planSlices(streams, shots, ...)`
-  ## then lays out any shots at the cost of their traces alone. Make it
-  ## again when the rows or their keys change.
-  ##
-  ## Raises `ValueError` when `times` or `receivers` does not have one entry
-  ## per row, `meta.dtMs` is under 1e-4 ms, or a used row has more than 2⁴⁸
-  ## samples (no file holds such a trace). Data problems (overlaps, off-grid
-  ## segments, rows without a time or of another sample interval) are
-  ## reported in the streams.
+  ## Builds receiver sample grids once for the dataset. Each input array has
+  ## one entry per row. `times` supplies time zero in UTC POSIX seconds and
+  ## equal `receivers` IDs group segments. Copies the information needed for
+  ## later planning and retains no view into `meta`. The streams can be used
+  ## for planning on another thread with normal Nim ownership rules.
+  ## Raises `ValueError` for wrong lengths, an interval below 1e-4 ms or a
+  ## used row exceeding 2⁴⁸ samples. Reports overlaps, off-grid segments,
+  ## untimed rows and rows at other intervals through the returned streams.
   checkPerRow(times.len, meta.len, "times")
   checkPerRow(receivers.len, meta.len, "receivers")
   streamsOf(meta, times, receivers)
@@ -863,7 +862,8 @@ func dtMs*(plan: SlicePlan): float64 {.inline, raises: [].} =
   plan.dtMs
 
 func margin*(plan: SlicePlan): int {.inline, raises: [].} =
-  ## The extra samples read on each side for the interpolation: 0, 1 or 2.
+  ## Extra samples on each side for alignment. Zero for nearest, one for
+  ## linear, two for cubic, and `SincHalf` for sinc interpolation.
   plan.margin
 
 func order*(plan: SlicePlan): SliceOrder {.inline, raises: [].} =
@@ -961,7 +961,7 @@ func otherInterval*(plan: SlicePlan): lent seq[int] {.inline, raises: [].} =
   plan.otherInterval
 
 func sliceKeys*(plan: SlicePlan, trace: int): TraceKeys =
-  ## The keys of output trace `trace` (decision D14), for parseSEG's writer:
+  ## The keys of output trace `trace` for parseSEG's writer:
   ## the receiver's keys; `record`, source line, point, point index and
   ## coordinates from the shot, whatever the segments' headers hold; offset
   ## and midpoint from the coordinates (NaN without them);
@@ -1309,12 +1309,13 @@ proc finishSliceTrace*[T: SampleType](plan: SlicePlan, trace: int,
 
 proc checkSliceOverlap*[T: SampleType](plan: SlicePlan, i: int, earlier,
     later: openArray[T], report: var SliceReport) =
-  ## Compares the two runs of overlap `i` (each `plan.overlaps[i].samples`
-  ## long: the earlier row from its `first`, the later row from column 0) and
-  ## writes `osMatch` or `osMismatch`. A NaN equals a NaN. The earlier row's
-  ## trimmed tail is in no piece, so this stays `osNotRead` until both runs
-  ## are given. Raises `ValueError` for an overlap outside the plan, a run
-  ## shorter than the overlap, or a report not sized for the plan. Allocates
+  ## Compares the first `plan.overlaps[i].samples` entries of each run and
+  ## writes `osMatch` or `osMismatch`. Pass the earlier row's run starting at
+  ## the overlap's `first` and the later row's run starting at column zero.
+  ## NaNs at the same position compare equal. The earlier row's trimmed tail
+  ## belongs to no piece, so the status stays `osNotRead` until this check.
+  ## Raises `ValueError` for an invalid overlap index, a run shorter than the
+  ## overlap, or a report that has not been sized for the plan. Allocates
   ## nothing.
   if i < 0 or i >= plan.overlaps.len:
     badSlice("overlap " & $i & " is outside 0 ..< " & $plan.overlaps.len)
@@ -1335,23 +1336,17 @@ proc checkSliceOverlap*[T: SampleType](plan: SlicePlan, i: int, earlier,
 
 proc extractInto*[T: SampleType](plan: SlicePlan, data, dst: RowBlock[T], meta: ChunkMeta,
     report: var SliceReport, ws: var Workspace) =
-  ## Cuts the traces of `plan` from the segments `data` into `dst`
-  ## (`plan.len` rows of `plan.samples`), zero-filling and reporting gaps, and
-  ## compares overlaps (see the module documentation). The same bits as
-  ## `addPiece` and `finishSliceTrace`, through the shared templates rather
-  ## than by calling them: on this machine that call added about 3–7%
-  ## (2000 × 3000 float32, `-d:danger`; nearest 1.87 → 1.90–2.01 ms, linear
-  ## 4.45 → 4.56–4.66, cubic 5.58 → 5.73–5.86). `data`
-  ## and `meta` hold either every row of the planning meta, or only the rows
-  ## `plan.rowsNeeded`, in that order: read from a file, those are the traces
-  ## `plan.tracesNeeded` (`chunkMeta(f, plan.tracesNeeded)`). A row not live
-  ## in `meta` is a failed piece, not a gap. `ws` must hold `sliceWorkspace(T, plan)`
-  ## (an `AssertionDefect` otherwise). Allocates nothing.
-  ##
-  ## Raises `ValueError` when `meta` and `data` disagree, `meta` has neither
-  ## row count, another `dtMs` or `firstSample` than the planning meta,
-  ## `data` is narrower than `plan.maxColumn`, `dst` is not `plan.len ×
-  ## plan.samples`, or `report` was not sized for the plan.
+  ## Cuts planned traces into a destination of `plan.len` rows by
+  ## `plan.samples` columns. Input data and metadata hold all planning rows
+  ## or just `rowsNeeded`, in order. File reads for the latter use
+  ## `tracesNeeded`. Zero-fills coverage gaps and reports non-live rows as
+  ## failed pieces. Compares overlaps when both runs are available. Produces
+  ## the same samples as `addPiece` and `finishSliceTrace`.
+  ## Raises `ValueError` for mismatched data and metadata, the wrong number
+  ## of input rows, a different interval or first sample, input narrower than
+  ## `maxColumn`, an incorrect destination shape or an incompatible report.
+  ## Requires `sliceWorkspace(T, plan)`.
+  ## Allocates nothing.
   if data.len != meta.len:
     badSlice("the block has " & $data.len & " rows, the meta " & $meta.len)
   let compact = meta.len != plan.rowCount

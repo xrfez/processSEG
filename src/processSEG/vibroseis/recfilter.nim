@@ -59,27 +59,32 @@ import pilot
 
 type
   RecFilterKind* = enum
+    ## Selects bypass, a linear-phase FIR or a minimum-phase FIR or cascade.
     rfkNone         ## no filter: the pilot is unchanged
     rfkLinearPhase  ## a symmetric FIR designed from cutoffs and roll-offs
     rfkMinimumPhase ## typed coefficients, or a Butterworth/Chebyshev family
 
   RecFilterFamily* = enum
+    ## Selects the response of a designed minimum-phase cascade.
     rffButterworth ## maximally flat, −3 dB at the cutoff
     rffChebyshev   ## `rippleDb` of ripple in the passband, edge at the cutoff
 
   RecordingFilter* = object
     ## The recorder's filter and its bulk delay, all typed by the caller.
-    kind*: RecFilterKind
+    kind*: RecFilterKind           ## Filter implementation. Bypass leaves the pilot as supplied.
     taps*: int                     ## linear phase: the number of coefficients, 3 .. `maxDesignTaps`
     highCutHz*: float64            ## 0 = no high-cut
     highSlopeDbPerOctave*: float64 ## linear phase: the roll-off, above 0
     lowCutHz*: float64             ## 0 = no low-cut
     lowSlopeDbPerOctave*: float64  ## linear phase: the roll-off, above 0
-    coefficients*: seq[float64]    ## minimum phase: the FIR taps; empty = use `family`
+    coefficients*: seq[float64]
+      ## Explicit FIR taps for either filter kind. Empty selects a designed filter.
     family*: RecFilterFamily
+      ## Response family when designing a minimum-phase cascade without explicit taps.
     highOrder*: int                ## minimum phase family: poles of the high-cut, 1 .. 32
     lowOrder*: int                 ## minimum phase family: poles of the low-cut, 1 .. 32
-    rippleDb*: float64             ## Chebyshev: passband ripple, above 0 up to 12
+    rippleDb*: float64
+      ## Chebyshev passband ripple in dB, from `minRippleDb` through `maxRippleDb`.
     shiftSamples*: int             ## whole samples moved earlier after filtering (negative: later)
 
   Section = object
@@ -90,8 +95,9 @@ const
   maxDesignTaps* = 2047    ## the longest linear-phase filter designed from cutoffs
   maxCoefficients* = 16384 ## the most typed coefficients
   maxOrder* = 32           ## the most poles of one cut
-  maxRippleDb* = 12.0
+  maxRippleDb* = 12.0      ## Maximum Chebyshev passband ripple in dB.
   maxSlopeDbPerOctave* = 1000.0
+    ## Maximum roll-off for a designed linear-phase cut, in dB per octave.
 
 proc badFilter(msg: string) {.noinline, noreturn.} =
   raise newException(ValueError, msg)
@@ -175,9 +181,10 @@ proc checkFilter*(f: RecordingFilter, dtMs: float64, samples = 0) =
         badFilter("the ripple must be " & $minRippleDb & " to " & $int(maxRippleDb) & " dB")
 
 proc linearPhaseTaps*(f: RecordingFilter, dtMs: float64): seq[float64] =
-  ## The coefficients of a linear-phase filter `f` (see the module
-  ## documentation): symmetric, delay `(taps − 1)/2`. `ValueError` as
-  ## `checkFilter`.
+  ## Designs symmetric FIR coefficients with delay `(taps - 1) / 2` samples.
+  ## Requires the linear-phase kind and empty explicit coefficients.
+  ## Raises `ValueError` as `checkFilter`. A low cut below about twice the
+  ## sample rate divided by the tap count cannot be resolved well.
   doAssert f.kind == rfkLinearPhase and f.coefficients.len == 0
   checkFilter(f, dtMs)
   let n = f.taps
@@ -386,11 +393,12 @@ proc shiftResidualDeg*(f: RecordingFilter, dtMs, fromHz, toHz: float64,
 # -------------------------------------------------------------------- apply --
 
 proc applyRecordingFilter*[T: SampleType](p: Pilot[T], f: RecordingFilter): Pilot[T] =
-  ## `p` through the filter `f` from rest, then its output moved by
-  ## `f.shiftSamples` (see the module documentation for what is kept, filled
-  ## and cut). `rfkNone` returns `p` itself, bit for bit. The result has
-  ## `p`'s length, `dtMs`, `t0Ms` and sweep description. `ValueError` as
-  ## `checkFilter`, with a shift of `p.len` or more.
+  ## Filters a pilot from rest, then moves the output earlier by
+  ## `shiftSamples`. A positive shift can bring the filter tail into the
+  ## result. A negative shift fills the beginning with zeros. Keeps the
+  ## length, interval, start time and sweep description. Bypass returns the
+  ## pilot as supplied. Raises `ValueError` as `checkFilter` or for non-finite
+  ## output.
   if f.kind == rfkNone: return p
   p.validate
   checkFilter(f, p.dtMs, p.len)

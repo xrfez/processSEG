@@ -118,9 +118,10 @@ func guideWindowMs*(sigmaMs: float64): float64 =
 type
   RuleGeometry* = object
     ## Where each trace of a record is, and what the record's own fit says, as far as the rule
-    ## needs.
+    ## needs. Empty arrays omit optional geometry or evidence.
     eligible*: seq[bool] ## the traces the model is about (the fitted sensor's)
-    lines*: seq[seq[int]] ## per receiver line, its traces in station order
+    lines*: seq[seq[int]] ## Receiver lines in station order from `stationLines`.
+                            ## An empty list uses record order.
     azimuth*: seq[float64] ## source to receiver, radians counter-clockwise from +x; NaN unknown
     offsetAbs*: seq[float64] ## |offset| per trace; NaN unknown (empty: every trace is in range)
     rangeMax*: float64 = NaN
@@ -167,10 +168,12 @@ type
     stationLimitMs*, stationSigmaMs*: float64
       ## the neighbours' limit (ms) and the scatter of the differences it comes from; NaN for none
     medianMs*: float64 ## median of the comparable residuals; NaN for none
-    constantMs*: float64 ## c0 (NaN when not found)
-    leanMs*: float64 ## fitted sqrt(a² + b²) (NaN when not fitted)
+    constantMs*: float64 ## Estimated constant timing shift in ms. NaN when unavailable.
+    leanMs*: float64 ## Amplitude of the fitted directional timing variation, in ms.
+                       ## NaN when unavailable.
     earlyTowardDeg*: float64 ## the angle (degrees from +x towards +y) the picks are earliest at
-    statement*: set[LeanKind] ## what is said of the source (nothing with `mismatch`)
+    statement*: set[LeanKind] ## Constant shift, directional lean, or both.
+                                ## Empty on mismatch or when neither is found.
     mismatch*: bool ## a given model that does not match the record's breaks
     guideWindowMs*: float64 = GuideMaxMs
       ## the guided search half-window (ms) this rule applied
@@ -193,8 +196,10 @@ func isSupported*(pickMs, confidence, modelMs: float64; kept: bool;
 
 func stationLines*(line, point: openArray[float64]; eligible: openArray[bool]):
     seq[seq[int]] =
-  ## The eligible traces grouped by receiver line (an unknown line is one group), each in
-  ## order of receiver point; a group whose points are not all known keeps the file order.
+  ## Groups eligible traces by receiver line in ascending order, with unknown lines
+  ## grouped first. Orders each group by receiver point. If any point in a group is
+  ## unknown, keeps that group in file order. Use NaN for unknown lines or points.
+  ## The three arrays must have equal lengths.
   let n = line.len
   var groups: seq[(float64, seq[int])]
   for i in 0 ..< n:
@@ -231,7 +236,8 @@ func expectedRange*(offsetAbs: openArray[float64]; eligible, seen, supported: op
   ## misses does not end it when such bins lie beyond), and never beyond
   ## `RangeSupportedPercentile` of the offsets of the `supported` picks (those both passes agree
   ## on: a guided pick alone may be noise its window held). NaN when no trace has a supported
-  ## pick at a usable offset. If the bin width rounds to zero, use the supported percentile.
+  ## pick at a usable offset. Uses the supported percentile if the bin width rounds to zero
+  ## or no bin reaches `RangeShare`. The four arrays must have equal lengths.
   template usable(i: int): bool =
     eligible[i] and offsetAbs[i] >= 0.0 and offsetAbs[i] <= maximumPositiveValue(float64)
 
@@ -366,7 +372,8 @@ func driftSide(line: openArray[int]; p, dir: int; side: float64; comparable, far
 func applyRule*(pickMs, confidence, modelMs: openArray[float64]; g: RuleGeometry;
     given = false; interceptMs = NaN): BreakRule {.raises: [].} =
   ## The rule over one record: per trace, its pick, the pick's confidence and the model's time
-  ## (NaN where it has none). The traces `g.eligible` says are not part of it are not counted;
+  ## in ms (NaN where it has none). The three arrays must have equal lengths.
+  ## Prefers a comparable guided pick, then a comparable first-pass pick. The traces `g.eligible` says are not part of it are not counted;
   ## those beyond `g.rangeMax` are counted apart and never judged. `given`: the model is one the
   ## user gave, which may not match the record (`mismatch`). `interceptMs` is the model time at
   ## offset 0. The inclusive lower bound for a far-off first-pass pick is `interceptMs - limitMs`,

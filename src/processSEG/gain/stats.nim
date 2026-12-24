@@ -256,7 +256,8 @@ proc panelStats*[T: SampleType](b: RowBlock[T], meta: ChunkMeta,
   ## The statistics of the live rows of `b` in `rows` (clipped to the block),
   ## over their live samples, leaving out rows with a NaN or Inf (module
   ## documentation). `clip` is the `clipPercentile` of `|x|`, from a
-  ## histogram in `ws` (which must hold `panelStatsWorkspace`); pass
+  ## histogram in `ws` (which must hold `panelStatsWorkspace`). The histogram
+  ## has 0.4% relative resolution over the normal float32 range. Pass
   ## `clipPercentile = NaN` to skip it (then one pass over the rows instead of
   ## two, and `ws` is not used). Raises `ValueError` when `b` does not match
   ## `meta`, or for a percentile outside `0 .. 100`.

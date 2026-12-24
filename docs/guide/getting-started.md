@@ -1,6 +1,6 @@
 # Getting started
 
-This page covers the three types every processSEG call takes (`ChunkMeta`, `RowBlock`,
+This page introduces the types used for block processing (`ChunkMeta`, `RowBlock`,
 `Workspace`) and a first kernel call, on synthetic data and on a file.
 
 ## Build and import
@@ -21,12 +21,15 @@ nim docs          # the doc comments as HTML, into htmldocs/
 
 parseSEG is compiled into your program, so your flags set its decode speed and
 processSEG's: build with `-d:release` (or `-d:danger`) and, on x86-64, `-march=x86-64-v3`
-or `-march=native` (the project's `config.nims` does this for its own builds).
+or `-march=native`. See [build tasks](development.md#build-tasks) for the project's own builds.
+On Windows use these flags with zig cc or clang, not with MinGW's gcc: a gcc with
+[bug 54412](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=54412) does not keep the stack aligned for
+AVX code, and the program can crash in unrelated places.
 
 ## The model
 
-processSEG never opens a file. It processes a block of samples that you (or parseSEG's
-prefetcher) decoded, described by a `ChunkMeta`:
+For block processing, decode samples with parseSEG or supply your own. Describe the block
+with a `ChunkMeta`:
 
 - **samples**: a `Tensor[float32]` (or `float64`) shaped `[rows, cols]`, row-major and
   C-contiguous, as `readTraces`, `readTracesInto` and the prefetcher deliver it. Rows past
@@ -35,19 +38,19 @@ prefetcher) decoded, described by a `ChunkMeta`:
   sample interval `dtMs`, the window origin `firstSample` and the rows that failed to
   decode. It copies no header value: `meta.keys(row)` reads the view;
 - **`RowBlock[T]`**: a raw view of the tensor's rows; `b.row(r)` is a row as an
-  `openArray`, in place. Every kernel exists for one row (`var openArray[T]`) and for a
+  `openArray`, in place. Many kernels have a form for one row (`var openArray[T]`) and a form for a
   whole block (a tensor or a `RowBlock`, with the meta);
 - **`Workspace`**: grow-only scratch for kernels that need temporary buffers. Reserve it
   once per plan; applying then allocates nothing.
 
-The rules that every kernel follows are on one list in
-[api.md, Conventions](../api.md#conventions): live rows, the time axis, NaN for unknown
-keys, units, errors.
+See [calling conventions](conventions.md) for live rows, the time axis, unknown keys,
+units and argument checks.
 
 ## A first kernel call
 
-Synthetic data needs only keys: `initTraceKeys()` gives a trace with every key unknown
-(NaN), and you fill in what the processing reads. `rowsOf(keys, numSamples)` is the view.
+Synthetic data needs only keys: `initTraceKeys()` gives a trace with every key unknown (NaN for
+the floating-point keys, `tsUnknown` for the status), and you fill in what the processing reads.
+`rowsOf(keys, numSamples)` is the view.
 
 ```nim
 import parseSEG, processSEG

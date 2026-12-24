@@ -115,7 +115,8 @@ func lineFit*(x, t: openArray[float64]; use: openArray[bool]):
   ## The straight line `t = a + s x` through the points `use` marks, by least
   ## absolute deviations (iteratively reweighted least squares, 40 rounds).
   ## `ok` is false for fewer than two points, all at one `x`, or a line that
-  ## does not rise. Raises `ValueError` when `x`, `t` and `use` differ in length.
+  ## does not rise. Skips NaN coordinates or times. Raises `ValueError` when
+  ## `x`, `t` and `use` differ in length.
   if x.len != t.len or x.len != use.len:
     badParams("lineFit: " & $x.len & " x, " & $t.len & " t, " & $use.len & " use")
   result = (NaN, NaN, false)
@@ -196,12 +197,13 @@ func medianIfCloser*(dev: var openArray[float64]; best: float64): float64 =
 
 func medianLineStart*(offs, pickMs: openArray[float64]; confident: openArray[bool]):
     seq[(float64, int)] =
-  ## The confident picks with their distance from the straight line of least
-  ## median of squares (the best of `StartLines` lines through pairs of picks,
-  ## the pairs chosen by a fixed generator), sorted nearest first. That line
+  ## The confident picks with their distance from the sampled straight line
+  ## with the smallest median absolute residual. Tries `StartLines` pairs
+  ## from a fixed generator. Returns distances and row indices, nearest first. That line
   ## is not pulled by up to half of the picks being noise, which a fit of all
   ## of them is. Raises `ValueError` when `offs`, `pickMs` and `confident`
-  ## differ in length.
+  ## differ in length. Skips NaN offsets and returns an empty sequence for
+  ## fewer than two candidates or if no line can be scored.
   ##
   ## A line's median distance is looked for only when it can beat the best so
   ## far (`medianIfCloser`): at least half of the distances must lie below it,
@@ -237,14 +239,19 @@ func medianLineStart*(offs, pickMs: openArray[float64]; confident: openArray[boo
 proc trimmedModel*(offsetAbs, pickMs, confidence: openArray[float64]; fit: ModelFn): Trimmed =
   ## A model that noise picks do not set. It starts from the closer half of
   ## the confident picks to a robust straight line (`medianLineStart`); then,
-  ## up to `TrimRounds` times, `fit` on the picks kept, and the confident
+  ## performs up to `TrimRounds` updates to the selection. Each update fits
+  ## the picks kept, then keeps the confident
   ## picks within `max(TrimFloorMs, TrimSigmas * sigma)` of that model kept
   ## for the next round (sigma: the robust sigma of the picks it was fitted
   ## to), until the set no longer changes. Picks dropped may come back when
   ## the model moves to them. Not `trusted` when `fit` gives nothing or fewer
   ## than `MinTrimmedPicks` picks are left. A trim whose start lies on the
   ## record's second segment drops the first as gross: it is made again from
-  ## the picks kept and the nearest dropped ones (the end of this proc).
+  ## the picks kept and the nearest dropped ones when at least
+  ## `MinSecondPicks` were dropped. The restart must retain at least that
+  ## many extra picks with sigma at most `RestartSigmaShare` times the
+  ## larger of the first sigma and `RestartSigmaFloorMs`. A rejected restart
+  ## calls `fit` again on the first result’s mask to restore that fit.
   ## Raises `ValueError` when `offsetAbs`, `pickMs` and `confidence` differ
   ## in length.
   if offsetAbs.len != pickMs.len or offsetAbs.len != confidence.len:

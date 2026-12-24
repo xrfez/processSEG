@@ -366,8 +366,7 @@ let nearStack = bruteStack(f, float32, near, cdpBinning(firstCdp = 1, count = 20
   velocity, opts)
 doAssert nearStack.stacked == near.len and nearStack.fold[5, 700] == 3
 
-let log = writeStack("stack.sgy", res)  # SEG-Y Rev 2.1, trace sorting 4
-doAssert not log.isFatal
+discard writeStack("stack.sgy", res)    # SEG-Y Rev 2.1, trace sorting 4
 var s = openSeismic("stack.sgy", keys = true)
 doAssert s.len == 20 and s.traceKeys(4).ensemble == 5
 s.close()

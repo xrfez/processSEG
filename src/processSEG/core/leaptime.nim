@@ -24,14 +24,15 @@ proc useLeapTableNif*(nifText: string): seq[string] =
   result = parsed.problems
 
 proc utcUsOfGps*(gpsUs: int64): int64 {.gcsafe, raises: [].} =
-  ## UTC microseconds since 1970 of `gpsUs` (microseconds since the GPS
-  ## epoch, 1980-01-06). Integer arithmetic through `gpsUsToUtcUs` and the
-  ## current leap table, so the microsecond is exact. An input within one day
-  ## of either `int64` end saturates, as `gpsUsToUtcUs` does. An instant inside an inserted leap second maps to the following POSIX second, so `utcUsToGpsUs` of the result differs from the input by one second there.
+  ## Converts microseconds since the GPS epoch (1980-01-06) to UTC microseconds
+  ## since 1970 using the current process-wide leap table. Integer arithmetic
+  ## preserves microseconds. Input within one day of either int64 end
+  ## saturates. An inserted leap second maps to the following POSIX second,
+  ## so a conversion back to GPS then differs by one second.
   gpsUsToUtcUs(gpsUs)
 
 proc gpsUsToUtcSeconds*(gpsUs: int64): float64 {.gcsafe, raises: [].} =
-  ## UTC POSIX seconds of `gpsUs`. A float64 second near today is about a
-  ## quarter microsecond coarse (the unit in the last place of 1.7e9 is
-  ## 2⁻²² seconds); use `utcUsOfGps` when the microsecond matters. An instant inside an inserted leap second maps to the following POSIX second, so `utcUsToGpsUs` of the result differs from the input by one second there.
+  ## Converts GPS-epoch microseconds to UTC POSIX seconds with the same leap
+  ## and saturation rules as `utcUsOfGps`. A float64 second near the present
+  ## has roughly quarter-microsecond resolution.
   float64(utcUsOfGps(gpsUs)) / 1e6

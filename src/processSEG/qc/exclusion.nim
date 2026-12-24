@@ -57,7 +57,7 @@
 ##
 ## 1. `arModel`: the refraction model (`qc/shotfit`), when the picks and
 ##    header offsets allow it and the fit is physical (positive, finite
-##    velocities; finite times that do not fall as |offset| grows: a run of
+##    velocities; finite times that do not fall as `abs(offset)` grows: a run of
 ##    burst picks can tilt the L1 fit until the far end is earlier,
 ##    `rnBadModel`): its expected arrival time at each trace's offset.
 ## 2. `arRadius`: the offsets alone, from a survey, the header offsets or
@@ -65,8 +65,8 @@
 ## 3. `arSteps`: `steps` stations either side of the station nearest the
 ##    source, counted on each line separately, on the lines the shot reaches
 ##    (`stepsOnAllLines`: every line). A line all of whose traces are at one
-##    station has no steps; a record whose far ends are all at one station
-##    has no area (`rnOneStation`).
+##    station has no steps. When all far ends of the gather are at one
+##    station, the step rule is skipped (`rnOneStation`).
 ## 4. `arNone`: every trace is judged, as `recordAmplitude` does.
 ##
 ## **The trend (experimental, `acTrend`, never chosen automatically).**
@@ -165,15 +165,19 @@ import ./[amplitude, firstbreak, shotfit]
 
 type
   GatherDomain* = enum
+    ## Selects which end of the trace varies across a gather.
     gdCommonSource = "common source"     ## A shot gather: the far end is the receiver.
     gdCommonReceiver = "common receiver" ## A receiver gather: the far end is the source.
 
   SensorClass* = enum
+    ## Groups pressure and motion separately. Single identifies an unclassified sensor.
     scSingle = "single"
     scPressure = "pressure"
     scMotion = "motion"
 
   AreaChoice* = enum
+    ## Selects the exclusion-area policy. Auto tries model, radius and station steps
+    ## in order and can leave the gather with no area. The experimental trend is opt-in.
     acAuto = "automatic"
     acFixedTime = "fixed time"
     acFixedRadius = "fixed radius"
@@ -182,6 +186,7 @@ type
     acTrend = "first-break trend (experimental)" ## Never chosen by acAuto (module doc).
 
   AreaRule* = enum
+    ## Identifies the rule that set the exclusion area.
     arModel = "refraction model"
     arTrend = "first-break trend"
     arRadius = "radius"
@@ -208,6 +213,7 @@ type
     rnOneStation = "every far end at one station"
 
   OffsetOrigin* = enum
+    ## Indicates where offsets came from for reporting.
     ooUnknown = ""
     ooHeaders = "trace headers"
     ooSurvey = "survey"
@@ -219,6 +225,7 @@ type
     lsUnknown = "unknown (the record taken as one line)"
 
   NoiseState* = enum
+    ## Whether a trace entered the group noise comparison, or why it was left out.
     nsJudged = "judged"
     nsInArea = "not judged: inside the exclusion area"
     nsUnusable = "not judged: no usable samples"
@@ -226,6 +233,7 @@ type
     nsUngrouped = "not judged: sensor or station unknown"
 
   NeighbourState* = enum
+    ## Whether a trace entered the line-neighbour comparison, or why it was left out.
     nbJudged = "judged"
     nbInArea = "not judged: inside the exclusion area"
     nbUnusable = "not judged: no usable samples"
@@ -234,17 +242,18 @@ type
 
   TraceRole* = object
     ## Where a trace stands in the statistics (module documentation).
-    sensor*: SensorClass
-    rotated*: bool
-    group*: int32     ## Statistics group (`traceRolesInto` numbers them from 0); -1: none.
-    node*: int32      ## Motion rows of one node share it; -1 for none.
-    line*: int32      ## The far end's line, record-local; -1 unknown.
-    station*: float64 ## The far end's position along its line.
-    guessed*: bool    ## Sensor class unknown in a multi-component record: judged per station.
+    sensor*: SensorClass ## Sensor class used to compare like measurements.
+    rotated*: bool       ## Whether motion was rotated. Rotated components form separate groups.
+    group*: int32        ## Statistics group (`traceRolesInto` numbers them from 0); -1: none.
+    node*: int32         ## Motion rows of one node share it; -1 for none.
+    line*: int32         ## The far end's line, record-local; -1 unknown.
+    station*: float64    ## The far end's position along its line.
+    guessed*: bool       ## Sensor class unknown in a multi-component record: judged per station.
 
   ExclusionParams* = object
     ## What `noiseQc` does; times in ms, distances in offset units.
     choice*: AreaChoice = acAuto
+      ## Area-selection policy including fixed overrides and the experimental trend.
     minConfidence*: float64 = 0.5           ## Picks below it are not used.
     trendTraces*: int = 7                   ## Stations without a pick a line's trend bridges.
     levelDb*: float64 = 6                   ## The level drop that places the edge.
@@ -254,18 +263,25 @@ type
     stepsOnAllLines*: bool = false          ## Steps on every line, not only those reached.
     minArrivals*: int = 8                   ## Coherent picks needed (and `minFraction` of rows).
     minFraction*: float64 = 0.05
+      ## Minimum fraction of gather rows required as coherent arrivals.
     neighbours*: int = 7                    ## Units each side for the neighbour median.
     minNeighbours*: int = 4
-    neighbourZ*: float64 = 3.5              ## Inf: no neighbour finding.
+      ## Minimum number of usable neighbours required for a comparison.
+    neighbourZ*: float64 = 3.5
+      ## Robust z-score above which a unit is louder than its line neighbours. Must be > 0.
+      ## Inf: no neighbour finding.
     offsetOrigin*: OffsetOrigin = ooUnknown ## Echoed into the result's wording only.
 
   GroupNoise* = object
     ## One group's counts, in units (a node is one unit).
-    sensor*: SensorClass
-    component*: uint8          ## Rotated motion: the component; else 0.
-    units*, judged*, inArea*, noisy*, weak*, louder*: int
-    medianDb*, madDb*: float64 ## Of the judged units: the gather's level; NaN if none.
-    edge*: float64             ## This group's edge (time or distance); NaN: none.
+    sensor*: SensorClass                                  ## Sensor class represented by the group.
+    component*: uint8                                     ## Rotated motion: the component; else 0.
+    units*, judged*, inArea*, noisy*, weak*, louder*: int ## Counts statistical units. Unrotated
+                                                          ## motion traces of a node count together.
+    medianDb*, madDb*: float64
+      ## Of the judged units: the gather's level; NaN if none.
+    edge*: float64
+      ## This group's edge (time or distance); NaN: none.
 
   SortKey = object
     a: int32
@@ -292,29 +308,36 @@ type
     pieceAt, nextFit: seq[int32]
 
   NoiseResult* = object
-    ## What `noiseQc` found; per-row seqs are indexed by row.
-    domain*: GatherDomain
-    rule*: AreaRule
-    reasons*: set[AreaReason]
-    offsetOrigin*: OffsetOrigin
-    edgeMs*: float64                    ## Time rules: the first group's edge; NaN else.
-    radius*: float64                    ## Radius rules; NaN else.
-    steps*: int                         ## `arSteps`; 0 else.
-    lines*, linesReached*: int          ## Lines found; lines with a unit inside the area.
-    linesFromHeaders*: bool             ## False: from coordinates, station numbers or one line.
-    lineSource*: LineSource
-    agreement*: float64                 ## `acTrend` with a model: share agreeing; NaN else.
+    ## Exclusion-area and noise statistics from `noiseQc`. Per-row sequences
+    ## are resized as needed and reused. An experimental trend can follow a
+    ## late confident noise pick at a line end, pick a long burst as a flank,
+    ## or be misled by station numbering across lines.
+    domain*: GatherDomain ## Which end of the gather varies.
+    rule*: AreaRule ## Rule that set the area, or `arNone` when no area applies.
+    reasons*: set[AreaReason] ## Reasons for unavailable rules or limits on the judgement.
+    offsetOrigin*: OffsetOrigin ## Offset provenance supplied by the caller for reporting.
+    edgeMs*: float64 ## Time rules: the first group's edge; NaN else.
+    radius*: float64 ## Radius rules; NaN else.
+    steps*: int ## `arSteps`; 0 else.
+    lines*, linesReached*: int ## Lines found; lines with a unit inside the area.
+    linesFromHeaders*: bool ## False: from coordinates, station numbers or one line.
+    lineSource*: LineSource ## Source of the line assignments used for the neighbour comparison.
+    agreement*: float64
+      ## With a trend area and usable model, share of usable rows whose
+      ## inside/outside classification agrees. NaN when unavailable.
     excluded*, judged*, notJudged*: int ## Traces (rows).
-    arrival*: seq[float64]              ## Per row: the rule's arrival; NaN: none.
-    inside*: seq[bool]
-    state*: seq[NoiseState]
-    partial*: seq[bool]                 ## Its node was judged on 2 of 3 components.
-    neighbourDb*: seq[float64]          ## The residual against its line neighbours; NaN none.
-    neighbourZ*: seq[float64]
-    louder*: seq[bool]                  ## "Louder than its neighbours".
-    neighbourState*: seq[NeighbourState]
-    earlyBreak*: seq[bool]              ## Own pick earlier than the edge (inside: the arrival).
-    groups*: seq[GroupNoise]
+    arrival*: seq[float64] ## Per row: the rule's arrival; NaN: none.
+    inside*: seq[bool] ## Per row, whether it falls inside the exclusion area.
+    state*: seq[NoiseState] ## Per-row status of the group noise comparison.
+    partial*: seq[bool] ## Its node was judged on 2 of 3 components.
+    neighbourDb*: seq[float64] ## The residual against its line neighbours; NaN none.
+    neighbourZ*: seq[float64] ## Robust score against line neighbours. NaN when unavailable.
+    louder*: seq[bool] ## "Louder than its neighbours".
+    neighbourState*: seq[NeighbourState] ## Per-row status of the line-neighbour comparison.
+    earlyBreak*: seq[bool]
+      ## Confident pick before the edge outside a time-based area, or before
+      ## the expected arrival by more than pick noise inside it. Informational.
+    groups*: seq[GroupNoise] ## Group results in the order of the role group indices.
     sc: NoiseScratch
 
 proc badNoise(msg: string) {.noinline, noreturn.} =
@@ -596,11 +619,13 @@ proc linesFromStations(meta: ChunkMeta, domain: GatherDomain, dst: var openArray
 
 proc traceRolesInto*(meta: ChunkMeta, domain: GatherDomain, rotated: openArray[bool],
     dst: var openArray[TraceRole]) =
-  ## Each row's sensor class, group, node, line and station from the keys
-  ## (module documentation). `rotated` has one flag per row, or is empty
-  ## ("none rotated"; SEG-Y codes 15-17 are rotated always). A row that is
-  ## not live (auxiliary, dead by header, failed) gets group -1. Raises
-  ## `ValueError` when `dst.len != meta.len` or `rotated` has another length.
+  ## Assigns rows to statistical groups and nodes and records the far-end line
+  ## and station. Sensor classes use SEG-D `sensorType` or SEG-Y trace codes
+  ## 11 (pressure), 12–14 (motion) and 15–17 (rotated motion). Determines lines
+  ## from their header numbers, coordinates, station numbers or a single
+  ## fallback line, in that order. Non-live rows get group −1.
+  ## Raises `ValueError` unless `dst` has one value per row and `rotated`
+  ## has one flag per row or is empty.
   let n = meta.len
   if dst.len != n: badNoise("dst holds " & $dst.len & " roles for " & $n & " rows")
   if rotated.len != 0 and rotated.len != n:
@@ -1767,16 +1792,15 @@ proc noiseQc*(meta: ChunkMeta, amps: var openArray[TraceAmplitude],
     picks: openArray[FirstBreakPick], fit: ShotFit, roles: openArray[TraceRole],
     amp: AmplitudeParams, params: ExclusionParams, domain: GatherDomain, res: var NoiseResult,
     ws: var Workspace) =
-  ## The noisy and weak traces of one gather outside its exclusion area, and
-  ## the units louder than their neighbours (module documentation). `amps`
-  ## come from `traceAmplitudeInto`; this sets `robustZ`, `afNoisy` and
-  ## `afWeak` (replacing what `recordAmplitude` does for the record) and
-  ## fills `res`. `fit` is the shot's `fitShot` result (a viewer's
-  ## first-break overlay computes one: pass it, so a record is neither
-  ## picked nor fitted twice); `picks` may be empty (the rules that need
-  ## them are skipped). `ws` must hold `noiseWorkspace(meta.len)`. Raises
-  ## `ValueError` for mismatched lengths (`fit` too), invalid parameters or a
-  ## workspace too small.
+  ## Compares a gather's levels outside the exclusion area and against
+  ## neighbours on each line. Updates `robustZ`, `afNoisy` and `afWeak` in
+  ## `amps` and fills `res`. Supply the existing `fitShot` result and one
+  ## amplitude and role per row. Picks may be empty. Uses the model only when
+  ## its velocities are finite and positive and times do not fall by more
+  ## than 1 ms with increasing absolute offset. A one-station gather skips
+  ## the station-steps rule. After the first call for a gather size, reuses scratch and
+  ## result storage. Raises `ValueError` for mismatched input lengths,
+  ## invalid parameters or insufficient `noiseWorkspace(meta.len)`.
   checkInputs(meta, amps, picks, roles, amp, params, ws)
   if fit.modelMs.len != meta.len:
     badNoise("fit holds " & $fit.modelMs.len & " model times for " & $meta.len & " rows")

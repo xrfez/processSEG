@@ -14,7 +14,7 @@ in their usual order:
    times first.
 
 processSEG does the signal processing and returns values plus their header description;
-parseSEG reads and writes the files (decision D14). [qc.md](qc.md#signal-to-noise-ratios)
+parseSEG reads and writes the files. [qc.md](qc.md#signal-to-noise-ratios)
 covers the SNR measures, which help judge a stack or a correlation.
 
 ## Sweeps and pilots
@@ -60,7 +60,7 @@ doAssert pilot.len == 4000 and pilot.t0Ms == 0 and pilot.sweep.isSome
 let path = getTempDir() / "guide_pilot.sgy"
 var w = openSeismicWriter(path, SegyOutputOptions())
 w.writeTrace(pilot.pilotKeys, pilot.samples, overrides = spec.sweepOverrides)
-doAssert not w.close().isFatal
+discard w.close()
 
 # ... and read it back as a recorded pilot. SEG-Y names only linear and exponential
 # sweeps, so the dB/octave law comes back as samples without a sweep description.

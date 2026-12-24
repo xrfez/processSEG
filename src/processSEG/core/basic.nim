@@ -120,15 +120,15 @@ proc reversePolarity*[T: SampleType](x: var openArray[T]) {.raises: [].} =
 
 proc cosTaperInto*[T: SampleType](ramp: var openArray[T]) {.raises: [].} =
   ## Fills `ramp` with a rising cos² taper of `n = ramp.len` weights,
-  ## `ramp[i] = sin²(π/2 · (i + 1)/(n + 1))`: it starts just above 0 and ends
-  ## just below 1, so neither the outermost pad sample nor the data edge gets a
-  ## weight of exactly 0 or 1. Computed once per plan, for `taperPads`.
+  ## `ramp[i] = sin²(π/2 · (i + 1)/(n + 1))`. Its weights are sampled
+  ## between the endpoints of the curve, then rounded to the sample type.
+  ## Pass the completed ramp to `taperPads`.
   let n = ramp.len
   for i in 0..<n:
     ramp[i] = T(sin(PI / 2 * float64(i + 1) / float64(n + 1)) ^ 2)
 
 proc taperPads*[T: SampleType](x: var openArray[T], ramp: openArray[T]) =
-  ## Tapers the pads of a padded trace, never its data (decision D4): with
+  ## Tapers the pads of a padded trace: with
   ## `p = ramp.len`, multiplies `x[i]` by `ramp[i]` and `x[^(i + 1)]` by
   ## `ramp[i]` for `i < p`, so both ends fall towards 0 and the middle
   ## `x[p ..< len − p]` (the data) is untouched. `ramp` comes from

@@ -110,6 +110,7 @@ type
   ShotFitParams* = object
     ## What `fitShot` checks; times in ms, distances in offset units.
     model*: RefractionModel = rmTwoSegment
+      ## Arrival-time model to fit.
     minConfidence*: float64 = 0.5 ## Picks below it are not used.
     binWidth*: float64 = 100      ## `rmOffsetBinned`: the offset bin width.
     localTraces*: int = 3         ## Neighbours on each side for the local median.
@@ -122,21 +123,23 @@ type
     minCoherence*: float64 = 0.8  ## The neighbours' correlation that makes them agree.
 
   ShotFit* = object
-    ## One shot's fit and findings; per-trace seqs are indexed by row.
+    ## One shot's fit and findings. Per-trace sequences are indexed by row,
+    ## resized and reused by `fitShot`.
     model*: RefractionModel
-    interceptMs*: float64              ## The two-segment fit's `a` (fitted with either model).
-    v1*, v2*: float64                  ## Its segment velocities (offset units/s); `v2` NaN: one segment.
-    crossover*: float64                ## Its `xc` (Inf: one segment).
-    used*: int                         ## Picks the fit used.
-    asymmetryMs*: float64              ## Negative-side minus positive-side median residual.
-    threshold*: float64                ## The `|localMs|` above which a trace is suspect.
-    position*: seq[float64]            ## Signed position along the spread; NaN unknown.
-    modelMs*: seq[float64]             ## The model time at the header offset; NaN unknown.
-    residualMs*: seq[float64]          ## Pick − model; NaN without a used pick.
-    localMs*: seq[float64]             ## Residual − neighbours' median; NaN without one.
-    lagMs*: seq[float64]               ## Best neighbour lag (sign: module docs); NaN without.
-    coherence*: seq[float64]           ## Its correlation coefficient; NaN without.
-    suspect*: seq[bool]                ## Geometry suspect.
+      ## Model used for the per-row predictions.
+    interceptMs*: float64 ## The two-segment fit's `a` (fitted with either model).
+    v1*, v2*: float64 ## Its segment velocities (offset units/s); `v2` NaN: one segment.
+    crossover*: float64 ## Distance where the segments meet (Inf for one).
+    used*: int ## Picks the fit used.
+    asymmetryMs*: float64 ## Negative minus positive side median residual, in ms.
+    threshold*: float64 ## The `|localMs|` above which a trace is suspect.
+    position*: seq[float64] ## Signed position along the spread; NaN unknown.
+    modelMs*: seq[float64] ## The model time at the header offset; NaN unknown.
+    residualMs*: seq[float64] ## Pick − model; NaN without a used pick.
+    localMs*: seq[float64] ## Residual − neighbours' median; NaN without one.
+    lagMs*: seq[float64] ## Best neighbour lag (sign: module docs); NaN without.
+    coherence*: seq[float64] ## Its correlation coefficient; NaN without.
+    suspect*: seq[bool] ## Geometry suspect.
     # Scratch, kept for reuse.
     order, idx: seq[int]
     xs, ts, ws, tmp, sideA, sideB: seq[float64]
@@ -601,7 +604,8 @@ proc fitPicks(meta: ChunkMeta, picks: openArray[FirstBreakPick], p: ShotFitParam
 proc fitShot*(meta: ChunkMeta, picks: openArray[FirstBreakPick], params: ShotFitParams,
     fit: var ShotFit) =
   ## Fits one shot's rows (`meta`, with `picks[row]` from `qc/firstbreak`)
-  ## and flags suspect traces from the residuals (no cross-correlation).
+  ## and flags traces whose residuals jump relative to their neighbours.
+  ## Side-to-side residual asymmetry can indicate a displaced source.
   ## Fewer than 3 usable picks give NaN models and residuals and no flags.
   ## Raises `ValueError` for bad `params` or `picks.len != meta.len`.
   fitPicks(meta, picks, params, fit)

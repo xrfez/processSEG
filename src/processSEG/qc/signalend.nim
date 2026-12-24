@@ -9,7 +9,7 @@
 ## least 2 samples) and returns the largest `|sample|` of each. A NaN sample
 ## is left out of its block; a block of only NaN is 0, the same as silence.
 ##
-## **The end.** `lastLoudMs` sorts the finite levels and takes the one at
+## **The end.** `lastLoudMs` sorts the non-NaN levels and takes the one at
 ## index `int(n · 0.9)` (the largest when there are 10 or fewer). The signal's
 ## end is the time of the last level at least a tenth of that, plus `blockMs`.
 ## NaN when nothing was measured, or that level is not positive and
@@ -45,8 +45,10 @@ proc badParams(msg: string) {.noinline, noreturn.} =
 
 func blockLevels*[T: SampleType](x: openArray[T], dtMs: float64): (seq[float64],
     float64) {.raises: [].} =
-  ## The largest `|sample|` of each block of about 100 ms, and the block's
-  ## length in ms. A NaN sample is left out; a block of only NaN is 0.
+  ## Returns the largest absolute sample in each block and the nominal block
+  ## length in ms. Blocks have about 100 ms of samples, with at least two
+  ## samples per full block. The final block can be shorter. Skips NaN samples
+  ## and returns zero for an all-NaN block.
   let n = max(2, int(BlockMs / max(dtMs, 1e-9)))
   var levels: seq[float64] = @[]
   var i = 0
@@ -81,13 +83,12 @@ func lastLoud(levels, timesMs: openArray[float64], blockMs, peakFloor: float64):
 
 proc lastLoudMs*(levels, timesMs: openArray[float64], blockMs = 0.0,
     peakFloor = 0.0): float64 =
-  ## The time (ms) at which the signal ends: that of the last level at least
-  ## a tenth of the level at `int(n · 0.9)` of the finite levels, sorted, plus
-  ## `blockMs`. NaN when there is no such level. NaN levels are not measured.
-  ## With a `peakFloor`, the level must also reach that fraction of the
-  ## loudest, and the blocks that follow while they stay at least half of the
-  ## level belong to the signal. Raises `ValueError` when `levels` and
-  ## `timesMs` differ in length.
+  ## Returns the last qualifying block time plus `blockMs`, in milliseconds.
+  ## Sorts the non-NaN levels and uses a tenth of the value at index
+  ## `int(n * 0.9)` as the threshold. A positive `peakFloor` also requires
+  ## that fraction of the maximum and includes consecutive following blocks at
+  ## or above half the combined threshold. Returns NaN for an empty pair or
+  ## when no signal level qualifies. Raises `ValueError` for different lengths.
   if levels.len != timesMs.len:
     badParams("lastLoudMs: " & $levels.len & " levels, " & $timesMs.len & " timesMs")
   lastLoud(levels, timesMs, blockMs, peakFloor)

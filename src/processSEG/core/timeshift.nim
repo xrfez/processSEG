@@ -50,9 +50,11 @@ proc moveInto[T](src: openArray[T], dst: var openArray[T], k: int) {.raises: [].
 
 proc timeShiftInto*[T: SampleType](src: openArray[T], dst: var openArray[T],
     shift: int) {.raises: [].} =
-  ## `src` shifted by `shift` samples into `dst` (module documentation).
-  ## Both have the same length; they may be the same buffer. A `|shift|`
-  ## of `len` or more zeroes `dst`. Nothing allocates.
+  ## Writes `src[j + shift]` to `dst[j]`, with zeros outside `src`. A positive
+  ## whole-sample shift moves samples earlier. The buffers must have equal
+  ## lengths and may be identical. NaN and infinities move with the samples.
+  ## A shift of at least the length in either direction zeroes `dst`.
+  ## Accepts empty and one-sample traces. Allocates nothing.
   doAssert dst.len == src.len, "dst needs src.len values"
   let n = dst.len
   if n == 0: return
@@ -63,7 +65,9 @@ proc timeShiftInto*[T: SampleType](src: openArray[T], dst: var openArray[T],
 
 proc timeShift*[T: SampleType](x: var openArray[T], shift: int) {.
     inline, raises: [].} =
-  ## `timeShiftInto` in place.
+  ## Shifts `x` in place by a whole number of samples, positive for earlier.
+  ## Samples shifted off either end are clipped and the vacated end is zeroed.
+  ## NaN and infinities move with the samples. Allocates nothing.
   timeShiftInto(x, x, shift)
 
 func wholeSamples*(ms, dtMs: float64): int {.raises: [].} =

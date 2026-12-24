@@ -6,7 +6,7 @@ needs from parseSEG. Update it whenever an API it describes changes. The names b
 real API as of the 0.1.0 release candidate (the pipeline, the pool, moveout ticks,
 velocity models, statics, NMO, the brute stack and the QC modules); `tests/utils/viewersim.nim`
 acts out the viewer loop it describes, as a test. Task-oriented guides with tested examples
-are in [guide/](guide/README.md), and every exported name is in [api.md](api.md).
+are in [guide/](index.md), and every exported name is in [api.md](api.md).
 
 ## The three parts
 
@@ -948,7 +948,7 @@ lookup. The caller owns the corrections.
   before the call.
 
 The viewer shows the result as an in-memory dataset; processSEG describes results and
-parseSEG writes them (D14): `stackKeys(res, bin)` and `stackOverrides(res, bin)` give each
+parseSEG writes them: `stackKeys(res, bin)` and `stackOverrides(res, bin)` give each
 bin's headers for parseSEG's `writeTrace`. Processed pre-stack traces go back out like
 their input (`openSeismicWriter(path, like = f)`) with `writeTrace(w, f, i, samples, keys)`
 (parseSEG 0.11.0): trace `i`'s headers with the geometry of the keys held in memory

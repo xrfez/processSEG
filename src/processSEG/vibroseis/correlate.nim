@@ -184,7 +184,8 @@ func nfft*[T](plan: CorrelationPlan[T]): int {.inline, raises: [].} =
   plan.fft.len
 
 func scale*[T](plan: CorrelationPlan[T]): float64 {.inline, raises: [].} =
-  ## The normalization factor applied (1 without `normalize`).
+  ## Multiplier applied to the result. With normalization, the reciprocal of
+  ## the pilot wavelet's peak after compression. Otherwise 1.
   plan.scale
 
 func elems(s: WorkspaceSize, T: typedesc): int {.inline.} =
@@ -420,10 +421,12 @@ proc correlateWidth[T; L: static int](plan: CorrelationPlan[T], src,
 
 proc correlateInto*[T: SampleType](plan: CorrelationPlan[T], src, dst: RowBlock[
     T], meta: ChunkMeta, ws: var Workspace) =
-  ## Correlates the rows of `src` into `dst` (`outSamples` columns, the same
-  ## rows; see the module documentation for which rows). Raises `ValueError`
-  ## as `checkCorrelate`, before any sample changes. `ws` must hold
-  ## `plan.workspaceSize`.
+  ## Correlates each row through its live input length into the same row of
+  ## `dst`, which must have `outSamples` columns. Includes auxiliary rows.
+  ## Dead and failed rows produce zeros. Output column `m` refers to
+  ## `t0Ms + m * dtMs` on the record axis with the pilot start offset removed.
+  ## Raises `ValueError` as `checkCorrelate` before writing any samples.
+  ## Requires `plan.workspaceSize` of scratch.
   plan.checkCorrelate(src, dst, meta)
   doAssert ws.fits(plan.workspaceSize), "reserve the plan's workspaceSize first"
   let width = lanesFor(plan.fft)

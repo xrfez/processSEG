@@ -1,5 +1,5 @@
 ## Stacking: `StackAccumulator` sums NMO-corrected traces into bins, in any
-## order, with a **per-sample** fold (decision D10), and normalizes the sums
+## order, with a **per-sample** fold, and normalizes the sums
 ## into a stack.
 ##
 ## ```nim
@@ -172,7 +172,8 @@ func startMs*[T](acc: StackAccumulator[T]): float64 {.inline, raises: [].} =
   acc.startMs
 
 func intervalUs*[T](acc: StackAccumulator[T]): float64 {.inline, raises: [].} =
-  ## Exact header interval of the last batch in µs, or zero before any batch.
+  ## Most recent available header interval in µs. Copies retain it, `merge`
+  ## takes a nonzero interval from the other accumulator, and `clear` zeros it.
   acc.intervalUs
 
 func skipped*[T](acc: StackAccumulator[T]): int {.inline, raises: [].} =
@@ -274,7 +275,8 @@ func allFinite[T](x: ptr UncheckedArray[T], n: int): bool {.noinline,
 proc add*[T](acc: var StackAccumulator[T], bin: int, x: openArray[T],
     first = 0, last = -1): bool {.raises: [].} =
   ## Adds samples `first ..< last` of the trace `x` (`last = -1`: `x.len`)
-  ## into bin `bin`, sample `j` of `x` onto sample `j` of the bin, counts
+  ## into bin `bin` in any trace order, sample `j` of `x` onto sample `j`
+  ## of the bin, counts
   ## them in the fold and, when there is at least one, the trace in the
   ## bin (`tracesAt`). Returns false, adding nothing, for `bin < 0`
   ## (no bin, as `binsInto` reports it) or a NaN or infinite sample in the
@@ -362,7 +364,8 @@ proc merge*[T](acc: var StackAccumulator[T], other: StackAccumulator[T]) =
     acc.midY[bin] += other.midY[bin]
 
 proc clear*[T](acc: var StackAccumulator[T]) {.raises: [].} =
-  ## Zeroes the sums, folds, counts, midpoints and batch metadata, keeping storage.
+  ## Zeroes the sums, folds, counts and midpoint sums, keeping storage.
+  ## Resets `intervalUs`, `skipped` and `failed` to zero.
   acc.intervalUs = 0
   acc.skipped = 0
   acc.failed = 0

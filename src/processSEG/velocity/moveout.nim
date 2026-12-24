@@ -130,7 +130,8 @@ proc checkLen(n, want: int) =
 proc moveoutTimesInto*(rows: TraceRows, m: Moveout,
     times: var openArray[float64]) =
   ## Fills `times[i]` with the curve's time at row `i`'s offset, in ms, for
-  ## every row (whatever its status). Raises `ValueError` when the view has
+  ## every row (whatever its status). A NaN offset gives NaN. Raises
+  ## `ValueError` when the view has
   ## no keys or `times.len != rows.len`. Allocates nothing.
   if not rows.hasKeys:
     raise newException(ValueError, "the rows have no keys: open the file with " &
@@ -195,7 +196,8 @@ proc moveoutTimesInto*(rows: TraceRows, field: VelocityField, t0Ms: float64,
 
 proc moveoutTimesInto*(meta: ChunkMeta, field: VelocityField, t0Ms: float64,
     times: var openArray[float64]) =
-  ## `moveoutTimesInto(meta.rows, field, t0Ms, times)`.
+  ## Writes the field-guided hyperbola times in ms for all metadata rows.
+  ## Uses their header locations and offsets as in the `TraceRows` form.
   moveoutTimesInto(meta.rows, field, t0Ms, times)
 
 proc moveoutTimesInto*(rows: TraceRows, field: VelocityField,
@@ -272,14 +274,16 @@ proc moveoutTimesInto*(rows: TraceRows, field: VelocityField, binning: Binning,
 
 proc moveoutTimesInto*(meta: ChunkMeta, field: VelocityField, binning: Binning,
     t0Ms: float64, times: var openArray[float64]) =
-  ## `moveoutTimesInto(meta.rows, field, binning, t0Ms, times)`.
+  ## Writes hyperbola times in ms, using the velocity at each row’s bin.
+  ## Rows without a bin give NaN. Raises `ValueError` as the `TraceRows` form.
   moveoutTimesInto(meta.rows, field, binning, t0Ms, times)
 
 proc moveoutColumnsInto*(meta: ChunkMeta, field: VelocityField,
     binning: Binning, t0Ms: float64, cols: var openArray[float64]) =
   ## The hyperbolas of the `Binning` form of `moveoutTimesInto` as
-  ## fractional block columns, ready to draw. Raises `ValueError` as it
-  ## does.
+  ## fractional block columns. Subtracts each row’s start time from its
+  ## predicted time, divides by `meta.dtMs`, then subtracts `meta.firstSample`.
+  ## Raises `ValueError` as the time form.
   moveoutTimesInto(meta, field, binning, t0Ms, cols)
   toColumns(meta, cols)
 

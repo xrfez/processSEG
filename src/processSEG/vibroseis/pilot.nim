@@ -8,7 +8,7 @@
 ##   taper = initSweepTaper(250, 250))
 ## let p = generatePilot(spec, float32)         # samples, dtMs, t0Ms = 0, sweep
 ## doAssert p.len == 4000 and p.sweep.isSome
-## # Write it with parseSEG (processSEG describes, parseSEG writes: D14):
+## # Write it with parseSEG (processSEG describes, parseSEG writes):
 ## #   w.writeTrace(p.pilotKeys, p.samples, overrides = spec.sweepOverrides)
 ## ```
 ##
@@ -56,10 +56,11 @@ type
     ## A pilot sweep: its samples at `dtMs`, sample 0 at `t0Ms` from the
     ## time break, and the sweep it is when known. Make one with
     ## `generatePilot`, `initPilot`, `pilotFromRow` or `pilotFromTrace`.
-    samples*: seq[T]
-    dtMs*: float64
-    t0Ms*: float64
+    samples*: seq[T] ## Recorded or generated pilot amplitudes in sample order.
+    dtMs*: float64 ## Sample interval in milliseconds.
+    t0Ms*: float64 ## Pilot start offset from the time break, in milliseconds.
     sweep*: Option[SweepSpec]
+      ## Optional sweep description when known. The samples are the reference.
 
   InstrumentFilter* = object
     ## A recorder's filters, as Butterworth responses (SEG-Y trace bytes
@@ -68,10 +69,10 @@ type
     ## dB/octave: a multiple of 6 (minimum phase) or 12 (zero phase). The
     ## phase is `ipMinimum` (causal, as analogue and minimum-phase digital
     ## filters are) or `ipZero` (linear phase with its delay removed).
-    highCutHz*: float64
-    highSlopeDbPerOctave*: float64
-    lowCutHz*: float64
-    lowSlopeDbPerOctave*: float64
+    highCutHz*: float64 ## High-cut frequency in Hz. Zero or NaN disables this cut.
+    highSlopeDbPerOctave*: float64 ## High-cut magnitude roll-off in dB per octave.
+    lowCutHz*: float64 ## Low-cut frequency in Hz. Zero or NaN disables this cut.
+    lowSlopeDbPerOctave*: float64 ## Low-cut magnitude roll-off in dB per octave.
     phase*: IirPhase = ipMinimum ## Of `filter/iir`: causal (the default) or zero phase.
 
 proc badPilot(msg: string) {.noinline, noreturn.} =

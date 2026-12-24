@@ -63,7 +63,7 @@
 ##
 ##   c_k = 2·∫ w·s·e^{−ikψ} dψ / ∫ w dψ,   w = cos⁴((ψ − ψ_c)/2C),
 ##
-## over C periods of the reference centred on the point (|ψ − ψ_c| < πC):
+## over C periods of the reference centred on the point (`|ψ − ψ_c| < πC`):
 ## a window in phase, so it follows the sweep, the square of a Hann window.
 ## C is `cycles` (4: 500 ms at 8 Hz), but where those are shorter than
 ## `minWindowMs` (100 ms), the smallest **even** number of periods that
@@ -324,7 +324,11 @@ proc badTrack(msg: string) {.noinline, noreturn.} =
   raise newException(ValueError, msg)
 
 proc validate*(p: TrackParams) =
-  ## Checks the parameters (field documentation). Raises `ValueError`.
+  ## Raises `ValueError` outside harmonic orders `1 .. 16`, cycle counts
+  ## `3 .. 1000`, or minimum windows `0 .. 1e6` ms. The step must be finite
+  ## and positive, the reference threshold finite and negative, and each
+  ## Nyquist fraction in `(0, 1]`. A harmonic band edge must be finite and
+  ## positive or NaN to leave it unset.
   if p.harmonics notin 1 .. maxHarmonics:
     badTrack("harmonics must be in 1 .. " & $maxHarmonics & ", got " & $p.harmonics)
   if p.cycles notin 3 .. 1000:
@@ -1004,11 +1008,11 @@ proc scan[T; L: static int](tp: SweepTrackPlan[T], x: openArray[T], r: SweepRefe
 
 proc trackInto*[T: SampleType](tp: SweepTrackPlan[T], x: openArray[T],
     reference: SweepReference, track: var SweepTrack, ws: var Workspace) {.raises: [].} =
-  ## Tracks the signal `x` (at most `samples` values: zeros after it)
-  ## against `reference` (prepared by `referenceInto` with this plan) into
-  ## `track` (from `initSweepTrack(tp)`): every measure at every point, NaN
-  ## where not measured. `ws` holds `tp.workspaceSize`; other shapes are an
-  ## `AssertionDefect`.
+  ## Tracks `x` against a reference prepared with this plan and writes each
+  ## point into the track from `initSweepTrack(tp)`. Samples beyond `x.len`
+  ## are treated as zero. Unmeasured quantities are NaN. Requires
+  ## `tp.workspaceSize` of scratch and raises `AssertionDefect` for
+  ## incompatible shapes or insufficient scratch. Allocates nothing.
   doAssert tp.samples > 0, "a SweepTrackPlan must come from initSweepTrackPlan"
   doAssert x.len <= tp.samples, "a signal longer than the plan's samples"
   doAssert reference.samples == tp.samples and reference.points == tp.points,

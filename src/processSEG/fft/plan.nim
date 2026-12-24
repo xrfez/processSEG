@@ -1,9 +1,9 @@
-## Real FFT plans (`FftPlan`, decision D2): pure Nim, mixed radix 2/3/4/5.
+## Real FFT plans (`FftPlan`): pure Nim, mixed radix 2/3/4/5.
 ##
 ## A plan transforms real sequences of one length `n`, which must be
 ## 2·3·5-smooth (`nextFastLen` rounds a length up to one). Twiddles are
 ## computed in float64 when the plan is built and stored in the plan, so
-## nothing is global (D11) and a plan can be shared by several threads (each
+## nothing is global and a plan can be shared by several threads (each
 ## with its own `Workspace`).
 ##
 ## ```nim
@@ -164,7 +164,8 @@ func len*[T](p: FftPlan[T]): int {.inline, raises: [].} =
   p.n
 
 func lanesFor*[T: SampleType](p: FftPlan[T]): int {.inline, raises: [].} =
-  ## `lanesFor(p.len, T)`.
+  ## Number of traces per default batched transform for this plan's length
+  ## and sample type. See `lanesFor(nfft, T)` for the widths.
   lanesFor(p.n, T)
 
 func bins*[T](p: FftPlan[T]): int {.inline, raises: [].} =
@@ -620,8 +621,9 @@ template bufOf[T](a: openArray[T]): Buf[T] =
 
 proc forward*[T: SampleType](p: FftPlan[T], x: openArray[T],
     re, im: var openArray[T], ws: var Workspace) {.raises: [].} =
-  ## The spectrum of one trace: `x.len == p.len`, `re.len == im.len ==
-  ## p.bins`. `ws` must hold `p.workspaceSize(batched = false)`.
+  ## Computes the unscaled spectrum of one trace. Requires `p.len` input
+  ## samples, `p.bins` values per output, and `p.workspaceSize(batched = false)`
+  ## scratch. An incorrect array length raises `AssertionDefect`.
   checkPlan(p)
   checkLen("x", x, p.n)
   checkLen("re", re, p.bins)
@@ -640,11 +642,11 @@ proc inverse*[T: SampleType](p: FftPlan[T], re, im: openArray[T],
 
 proc forwardLanes*[T: SampleType](p: FftPlan[T], lanes: int, x: openArray[T],
     re, im: var openArray[T], ws: var Workspace) {.raises: [].} =
-  ## The spectra of `lanes` interleaved traces (`1`, `2`, `4` or `8`, and not
-  ## above `fftLanes`): `x.len == p.len · lanes`, `re.len == im.len ==
-  ## p.bins · lanes`. The width is a compile-time `static` on the kernel;
-  ## this `case` is the only place that picks it. `ws` must hold
-  ## `p.workspaceSize`.
+  ## Computes unscaled spectra of interleaved traces, with SIMD across traces.
+  ## Use 1, 2, 4 or 8 lanes, up to `fftLanes`. Sample or bin `i` of lane `l`
+  ## is at `i * lanes + l`. An incorrect width or length raises
+  ## `AssertionDefect`. Use `p.len * lanes` input values, `p.bins * lanes`
+  ## values per output, and `p.workspaceSize` scratch.
   checkPlan(p)
   if lanes > fftLanes: badLanes(lanes)
   checkLen("x", x, p.n * lanes)
@@ -660,7 +662,7 @@ proc forwardLanes*[T: SampleType](p: FftPlan[T], lanes: int, x: openArray[T],
 proc inverseLanes*[T: SampleType](p: FftPlan[T], lanes: int, re, im: openArray[
     T], x: var openArray[T], ws: var Workspace) {.raises: [].} =
   ## The traces of `lanes` interleaved spectra, scaled by `1/n`; lengths and
-  ## the lane `case` as for `forwardLanes`.
+  ## lane layout, scratch and checks as for `forwardLanes`.
   checkPlan(p)
   if lanes > fftLanes: badLanes(lanes)
   checkLen("x", x, p.n * lanes)
@@ -675,7 +677,7 @@ proc inverseLanes*[T: SampleType](p: FftPlan[T], lanes: int, re, im: openArray[
 
 proc forwardLanes*[T: SampleType](p: FftPlan[T], x: openArray[T],
     re, im: var openArray[T], ws: var Workspace) {.raises: [].} =
-  ## The spectra of `lanesFor(p)` interleaved traces: `x.len == p.len ·
+  ## Unscaled spectra of `lanesFor(p)` interleaved traces: `x.len == p.len ·
   ## lanesFor(p)`, `re.len == im.len == p.bins · lanesFor(p)`. `ws` must
   ## hold `p.workspaceSize`.
   forwardLanes(p, lanesFor(p), x, re, im, ws)

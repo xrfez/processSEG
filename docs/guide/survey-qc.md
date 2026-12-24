@@ -11,7 +11,7 @@ should have been recorded, and what the data hold. The steps:
    the traces and their difference;
 4. check each field record against the XPS (completeness) and its traces' amplitudes.
 
-processSEG takes data in and returns values (decision D1, D14): parseSEG reads and writes
+processSEG takes data in and returns values: parseSEG reads and writes
 the SPS, SEG-Y and SEG-D files. The examples build a small orthogonal survey in code, so
 they need no files.
 

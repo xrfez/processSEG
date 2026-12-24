@@ -90,8 +90,8 @@ type
     fk3D ## an inline × crossline grid
 
   VelocityField* = object
-    ## Velocity functions at nodes, resampled onto one time grid; see the
-    ## module documentation. Build it with `initVelocityField`.
+    ## Velocity functions at nodes, resampled onto one time grid. Stores
+    ## one float64 value per node per grid time. Build with `initVelocityField`.
     kind: FieldKind
     dtMs: float64
     samples: int
@@ -138,8 +138,9 @@ proc checkTimes(tMs: openArray[float64], what: string) =
         " " & $(i - 1) & "'s " & $tMs[i - 1] & " (times must increase)")
 
 proc rmsVelocity*(knots: openArray[VelocityKnot]): VelocityFunction =
-  ## RMS velocity knots `(tMs, vrms)`, interpolated linearly in `V²·t` (see
-  ## the module documentation). Raises `ValueError` without knots, or when a
+  ## RMS velocity knots `(tMs, vrms)`. Interpolates linearly in `V²·t` except
+  ## in the first interval when its first knot is at zero, where it interpolates
+  ## velocity directly. Raises `ValueError` without knots, or when a
   ## time is negative, not finite or not greater than the one before
   ## (the message names the knot), or a velocity is not finite and positive.
   if knots.len == 0:
@@ -214,10 +215,10 @@ func vrmsAt*(f: VelocityFunction, tMs: float64): float64 {.raises: [].} =
     sqrt(knotsV2(k, bracket(k, tMs), tMs))
 
 func vintAt*(f: VelocityFunction, tMs: float64): float64 {.raises: [].} =
-  ## The interval velocity at two-way time `tMs`: for knots, that of the
-  ## layer `tᵢ ≤ t < tᵢ₊₁` (`V₁` before the first knot, `Vₙ` from the last);
-  ## NaN where it is not real (`Vint² < 0`, or `Vint ≤ 0` for a gradient) or
-  ## for a NaN time.
+  ## The interval velocity at two-way time `tMs`. For knots, this is constant
+  ## within each layer `tᵢ ≤ t < tᵢ₊₁`, except in the first layer when its
+  ## first knot is at zero. Uses the endpoint velocities outside the knots.
+  ## Returns NaN for a NaN time, negative `Vint²` or a nonpositive gradient velocity.
   if tMs.isNaN: return NaN
   case f.kind
   of vkConstant:
@@ -566,8 +567,9 @@ proc vrmsInto*(field: VelocityField, location, startMs, dtMs: float64,
 
 proc vrmsInto*(field: VelocityField, inline, crossline, startMs, dtMs: float64,
     vrms: var openArray[float64]) =
-  ## The 3D form of `vrmsInto`, at `(inline, crossline)`. Raises
-  ## `ValueError` for a 2D field or a bad `dtMs`.
+  ## Fills `vrms[j]` with the 3D field’s RMS velocity at `(inline, crossline)`
+  ## and `startMs + j·dtMs`. A NaN coordinate gives all NaN. Raises
+  ## `ValueError` for a 2D field or a `dtMs` that is not finite and positive.
   checkGrid(dtMs)
   if field.kind != fk3D: badArg("vrmsInto(inline, crossline): the field is 2D")
   if inline.isNaN or crossline.isNaN or field.xs.len == 0:
@@ -580,13 +582,13 @@ proc vrmsInto*(field: VelocityField, inline, crossline, startMs, dtMs: float64,
 type
   VelocityPick* = object
     ## A velocity function at one place, as read from a velocity file
-    ## (`velocity/formats`). Give its location as `cdp`, `inline` and
-    ## `crossline`, or `x` and `y`. Set unused coordinates to NaN.
-    cdp*: float64
-    inline*, crossline*: float64
+    ## (`velocity/formats`): a 2D pick has a `cdp`, a 3D pick an `inline` and
+    ## `crossline`, a pick at a map position `x` and `y`. The others are NaN.
+    cdp*: float64 ## 2D node coordinate.
+    inline*, crossline*: float64 ## Both coordinates of a 3D node.
     x*: float64 = NaN ## Map x in the file's coordinate units, NaN when absent.
     y*: float64 = NaN ## Map y in the file's coordinate units, NaN when absent.
-    velocity*: VelocityFunction
+    velocity*: VelocityFunction ## RMS velocity against two-way time at the node.
 
 func is3D(p: VelocityPick): bool {.inline.} =
   not p.inline.isNaN and not p.crossline.isNaN

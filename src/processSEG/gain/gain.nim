@@ -125,8 +125,8 @@ func dbToFactor*(dB: float64): float64 {.inline, raises: [].} =
 
 proc scaleDb*[T: SampleType](x: var openArray[T], dB: float64) {.raises: [].} =
   ## Multiplies every sample by `10^(dB / 20)` (6.02 dB doubles the
-  ## amplitude). The caller checked `dB` to be finite (the block forms raise
-  ## otherwise).
+  ## amplitude). Supply a finite `dB` whose factor fits the sample type.
+  ## The block forms raise `ValueError` for invalid gains.
   scale(x, dbToFactor(dB))
 
 proc checkDb(T: typedesc, dB: float64) =
@@ -242,7 +242,10 @@ proc panelFactor*[T: SampleType](plan: NormalizePlan, b: RowBlock[T], meta: Chun
 proc normalize*[T: SampleType](plan: NormalizePlan, b: RowBlock[T], meta: ChunkMeta,
     ws: var Workspace) =
   ## Normalizes the live rows of `b` in place, per trace or with one factor
-  ## for the block (module documentation). `ws` must hold
+  ## for the block. Per-trace normalization leaves all-zero and non-finite
+  ## traces alone. Per-panel normalization excludes non-finite rows from
+  ## its statistic and applies a valid factor to all live rows. A zero or
+  ## non-finite panel statistic leaves the block alone. `ws` must hold
   ## `plan.workspaceSize`. Raises `ValueError`, before any sample changes,
   ## when `b` does not match `meta` or has more columns than `plan.samples`.
   meta.checkShape(b)

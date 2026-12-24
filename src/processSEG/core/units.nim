@@ -1,7 +1,6 @@
-## Amplitude units: what a sample's value means after calibration
-## (`AmplitudeUnit`), and the two factors that get it there from a recorded
-## value, entered with their units so that a bare number cannot be read in
-## the wrong one (decision D15):
+## Defines the units of calibrated samples and the factors that convert recorded values.
+##
+## Enter each factor with its unit:
 ##
 ## - the **descale** (`Descale`): volts at the recorder's input per recorded
 ##   unit (count), as a recorder's documentation or a SEG-D channel set gives
@@ -55,7 +54,7 @@ import std/[math, strutils]
 
 type
   AmplitudeUnit* = enum
-    ## The unit of a row's samples.
+    ## The unit of a row's samples. `$` gives its symbol.
     auRecorded = "recorded"  ## As decoded from the file: counts, or units its headers do not state.
     auVolt = "V"             ## Volts at the recorder's input (the sensor's output).
     auVelocity = "m/s"       ## Particle velocity (geophones).
@@ -85,7 +84,7 @@ type
 
   Sensitivity* = object
     ## A sensor's output per unit of what it measures, in SI (volts per m/s,
-    ## per m/s² or per Pa), with what was entered. `Sensitivity()` is not set
+    ## per m/s², per Pa or per N), with what was entered. `Sensitivity()` is not set
     ## (`isSet`). Build it with `sensitivity` or `openCircuitSensitivity`.
     form: SensitivityForm
     unit: AmplitudeUnit
@@ -126,10 +125,11 @@ type
       ## `descale`): no sensitivity applies.
 
   MassUnit* = enum
-    ## The unit a mass is entered in. `$` gives its symbol.
+    ## The unit a mass is entered in. One pound is 0.45359237 kg.
+    ## `$` gives the unit symbol.
     muKilogram = "kg" ## Kilograms.
-    muPound = "lb"    ## Pounds (avoirdupois, 0.45359237 kg).
-    muTonne = "t"     ## Tonnes (1000 kg).
+    muPound = "lb" ## Pounds (avoirdupois, 0.45359237 kg).
+    muTonne = "t" ## Tonnes (1000 kg).
 
   Mass* = object
     ## A mass in kilograms, with what was entered. `Mass()` is not set
@@ -196,8 +196,9 @@ proc checkedSi(value: float64, unit: SensitivityUnit): float64 =
 proc sensitivity*(value: float64, unit: SensitivityUnit): Sensitivity =
   ## The sensitivity of a sensor (or a string of them) **as wired to the
   ## recorder**, used as it is: for a geophone the damped figure of its spec
-  ## sheet (see the module documentation). Raises `ValueError` unless `value`
-  ## is finite and positive (finite in dB).
+  ## sheet. This assumes the sensor is in its flat band above its natural
+  ## frequency. Raises `ValueError` unless `value` is finite and positive
+  ## (finite in dB) and the converted SI value is finite and positive.
   runnableExamples:
     let s = sensitivity(0.7, suVPerInPerS)
     doAssert abs(s.voltsPerUnit - 0.7 / 0.0254) < 1e-12 # V/(m/s)
@@ -217,7 +218,8 @@ proc openCircuitSensitivity*(value: float64, unit: SensitivityUnit,
   ## `inputOhms` is the recorder's input impedance (`Inf`: not counted; leave
   ## it out when it is large against the shunt); `shuntOhms = Inf` means no
   ## shunt, so the input impedance alone loads the coil, and both `Inf` give
-  ## the open-circuit value. Raises `ValueError` for a `value` as `sensitivity`
+  ## the open-circuit sensitivity of the series string. Raises `ValueError`
+  ## for a `value` that `sensitivity`
   ## refuses, a negative or non-finite coil resistance, a shunt or input
   ## impedance that is not positive, or a result that is not finite and
   ## positive (an overflow, or an underflow to 0).
@@ -330,8 +332,8 @@ func toVolts(value: float64, u: DescaleUnit): float64 =
 
 proc descale*(value: float64, unit: DescaleUnit): Descale =
   ## A recorder's descale: `value` in `unit` (volts at its input per
-  ## recorded count). Raises `ValueError` unless `value` is finite and
-  ## positive.
+  ## recorded count). Raises `ValueError` unless both `value` and its value
+  ## in volts per count are finite and positive.
   runnableExamples:
     doAssert descale(0.5, duMicroVPerCount).voltsPerCount == 5e-7
   if not value.finite or value <= 0: badValue("a descale", value)
@@ -358,7 +360,8 @@ func `$`*(d: Descale): string =
   result = (if d.isSet: num(d.entered) & " " & $d.enteredUnit else: "not set")
 
 func initFileScale*(): FileScale =
-  ## A trace whose headers say nothing about its scale.
+  ## A trace whose headers say nothing about its scale. Both factors are NaN,
+  ## the unit is `auRecorded`, and `physical` is false.
   FileScale(descale: NaN, sensitivity: NaN, unit: auRecorded)
 
 func `$`*(f: FileScale): string =
@@ -381,7 +384,8 @@ func toKilograms(value: float64, u: MassUnit): float64 =
 
 proc mass*(value: float64, unit: MassUnit): Mass =
   ## A mass of `value` in `unit` (a vibrator's reaction mass or baseplate).
-  ## Raises `ValueError` unless `value` is finite and positive.
+  ## Raises `ValueError` unless both `value` and its value in kilograms are
+  ## finite and positive.
   runnableExamples:
     doAssert mass(9000, muPound).kilograms == 9000 * 0.45359237
     doAssert $mass(2.45, muTonne) == "2.45 t"

@@ -1,5 +1,5 @@
-## Reading and writing `VelocityPick`s in Western VELF cards, HANDVEL blocks
-## and CSV.
+## Reading and writing velocity picks: VELF cards, HANDVEL blocks and CSV, as
+## `VelocityPick`s (`velocity/model`), ready for `initVelocityField`.
 ##
 ## ```nim
 ## let picks = readVelocities("line12.velf")     # detects the format
@@ -199,9 +199,12 @@ func withoutBom(text: string): string =
   if text.startsWith("\xEF\xBB\xBF"): text[3 .. ^1] else: text
 
 proc parseHandvel*(text: string): seq[VelocityPick] =
-  ## HANDVEL blocks (see the module documentation). Raises `ValueError` for
-  ## a bad number, odd pairs, a block without pairs, numbers before the first
-  ## `HANDVEL` card, an invalid function, or a mix of CDP and inline/crossline.
+  ## Reads picks from HANDVEL blocks. Each card gives a CDP or inline and
+  ## crossline, followed by pairs of time in ms and RMS velocity in distance
+  ## units per second. Raises `ValueError` for malformed blocks or numbers, a
+  ## mix of CDP and inline/crossline blocks, non-finite locations, invalid or
+  ## non-increasing times, and invalid velocities, including values below
+  ## `MinPickVelocity`.
   let text = text.withoutBom
   var b: Builder
   var locationColumns = 0
@@ -226,9 +229,12 @@ proc parseHandvel*(text: string): seq[VelocityPick] =
   b.finish(result)
 
 proc parseVelf*(text: string): seq[VelocityPick] =
-  ## VELF cards (see the module documentation). Raises `ValueError` for a
-  ## bad number, a continuation card before the first function, a function
-  ## without pairs, or an invalid function.
+  ## Reads picks from VELF cards with whitespace-separated numbers. An odd
+  ## count starts a function with its CDP, followed by time and RMS velocity
+  ## pairs. An even count continues it. Raises `ValueError` naming the line
+  ## for malformed cards or numbers, non-finite or non-increasing CDPs,
+  ## invalid or non-increasing times, and invalid velocities, including
+  ## values below `MinPickVelocity`. Times are in ms.
   let text = text.withoutBom
   var b: Builder
   var lineNo = 0
@@ -263,11 +269,12 @@ func isMapName(field, name: string): bool =
   bare.cmpIgnoreCase(name) == 0
 
 proc parseVelocityCsv*(text: string): seq[VelocityPick] =
-  ## CSV knots by CDP, inline/crossline, or map position with an `x,y` header.
-  ## Raises `ValueError` for mixed location kinds, a header that names `x` or
-  ## `y` other than as the first two of four columns, inconsistent column
-  ## counts, bad numbers or an invalid function (e.g. times that do not
-  ## increase).
+  ## Reads RMS velocity knots from `cdp,tMs,vrms`, `inline,crossline,tMs,vrms`
+  ## or, with that header, `x,y,tMs,vrms` CSV. Other headers are optional.
+  ## Raises `ValueError` for mixed kinds of place, a header that names `x` or
+  ## `y` other than as the first two of four columns, wrong column counts, bad
+  ## numbers, non-finite locations, invalid or non-increasing times at a
+  ## location, and invalid velocities, including values below `MinPickVelocity`.
   let text = text.withoutBom
   var builders: seq[Builder]
   var index = initTable[(float64, float64), int]()

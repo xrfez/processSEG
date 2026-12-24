@@ -45,7 +45,7 @@
 ## stations for each `PatchShot` (from an S file's order with `patchShots`,
 ## or the caller's record numbers): roll (clip), shift or static at the
 ## edges, the source placed by coordinates or by line and point numbers.
-## The result is parseSEG `SpsRelation`s (D14: parseSEG writes them).
+## The result is parseSEG `SpsRelation`s (parseSEG writes them).
 
 import std/[algorithm, math, sets, strutils, tables]
 import parseSEG
@@ -56,7 +56,7 @@ func finite(x: float64): bool {.inline.} = x.classify notin {fcNan, fcInf, fcNeg
 type
   LineStation* = object
     ## One receiver station of a line in the layout frame.
-    point*: float64
+    point*: float64              ## Receiver point number as listed in the R record.
     index*: int16                ## Point index, as the R record has it.
     inline*, crossline*: float64 ## Position along and across the receiver lines.
 
@@ -66,7 +66,7 @@ type
     stations*: seq[LineStation]     ## Stations with coordinates, by point (then index).
     pointStep*: float64             ## Median point-number increment between its stations (NaN: one station).
     crossline*: float64             ## Mean crossline position of its stations.
-    inlineMin*, inlineMax*: float64 ## Inline extent of its stations.
+    inlineMin*, inlineMax*: float64 ## Inline extent of its stations, in survey grid units.
     short*: bool
       ## Fewer stations than `minLineStations`: an infill or relocated
       ## line, not a template line, and left out of the line spacing.
@@ -88,35 +88,39 @@ type
 
   PatchLine* = object
     ## The stations of one receiver line in a record.
-    line*: float64
+    line*: float64                   ## Receiver line number as listed in the X record.
     stations*: int                   ## Distinct stations (channels of one component).
     firstPoint*, lastPoint*: float64 ## Lowest and highest point number.
 
   RecordPatch* = object
     ## The receivers of one X record.
-    record*: int64
-    source*: StationKey
+    record*: int64                  ## X record number.
+    source*: StationKey             ## Source station as listed in the X record.
     sourceX*, sourceY*: float64     ## NaN when the source has no coordinates.
     channels*: int                  ## Channels listed (all components).
     lines*: seq[PatchLine]          ## Ascending line number.
     noCoordinates*: int             ## Listed receiver stations without coordinates.
     inlineMin*, inlineMax*: float64 ## Receiver extent relative to the source (NaN: unknown).
     crosslineMin*, crosslineMax*: float64
+      ## Crossline extent relative to the source in grid units. NaN when unknown.
     maxOffset*: float64
+      ## Farthest receiver distance from the source in grid units. NaN when unknown.
     clipped*: set[PatchSide]        ## Sides where the receivers stop short of the full patch.
 
   Spread* = object
     ## Five-number summary (nearest rank); NaN when empty.
     min*, q1*, median*, q3*, max*: float64
+      ## Minimum, first quartile, median, third quartile and maximum.
 
   PatchDescription* = object
     ## The patches of every X record of a survey, and their summary.
     layout*: ReceiverLayout
+      ## Receiver-line frame used to measure the patches.
     records*: seq[RecordPatch]                                ## Ascending record number.
     lines*, channels*: Spread                                 ## Over all records.
     inlineHalfWidth*, crosslineHalfWidth*, maxOffset*: Spread ## Over records with coordinates.
     boxInline*, boxCrossline*: float64                        ## The full patch: median half-widths.
-    clippedRecords*: int
+    clippedRecords*: int ## Number of X records with at least one clipped side.
     noSource*: int                                            ## Records whose source has no coordinates.
     regular*: bool ## Unclipped records share one lines × stations template.
     templateLines*, templateChannels*: int
@@ -310,10 +314,10 @@ func clippedSides(r: RecordPatch, layout: ReceiverLayout, boxInline, boxCrosslin
 
 proc describePatches*(g: SurveyGeometry, layout: ReceiverLayout,
     clipTolerance = 0.75): PatchDescription =
-  ## Describes the patch of every X record of `g` in `layout`'s frame (see
-  ## the module documentation). `clipTolerance` is in receiver intervals
-  ## (inline) and line spacings (crossline); below 1, so a patch one
-  ## station short counts as clipped.
+  ## Describes every X record's patch in `layout`'s frame. A side is clipped
+  ## when its shortfall from the full patch exceeds `clipTolerance` times
+  ## the receiver interval inline or the line spacing crossline. Raises
+  ## `ValueError` for a negative or NaN tolerance.
   if clipTolerance.isNaN or clipTolerance < 0:
     raise newException(ValueError, "describePatches: clipTolerance must be ≥ 0")
   result.layout = layout
@@ -382,15 +386,15 @@ type
 
   NumberMap* = object
     ## receiver value = `scale` × source value + `offset`.
-    scale* = 1.0
-    offset* = 0.0
+    scale* = 1.0  ## Multiplier applied to the source number before adding the offset.
+    offset* = 0.0 ## Addend after scaling the source number.
 
   PatchBox* = object
     ## A box in the layout frame, absolute positions; everything by default.
-    inlineMin* = -Inf
-    inlineMax* = Inf
-    crosslineMin* = -Inf
-    crosslineMax* = Inf
+    inlineMin* = -Inf    ## Lower inline bound of the box, in survey grid units.
+    inlineMax* = Inf     ## Upper inline bound of the box, in survey grid units.
+    crosslineMin* = -Inf ## Lower crossline bound of the box, in survey grid units.
+    crosslineMax* = Inf  ## Upper crossline bound of the box, in survey grid units.
 
   PatchTemplate* = object
     ## A lines × channels patch (see `generateRelations`).
@@ -403,9 +407,10 @@ type
       ## Patch centre relative to the source, in stations: along the azimuth
       ## (`ppCoordinates`) or towards higher points (`ppNumbers`); e.g.
       ## `channels / 2` for an off-end spread.
-    edge* = peRoll
+    edge* = peRoll ## How the patch is placed at the receiver layout's edges.
     staticBox*: PatchBox ## `peStatic`: the receivers inside (default: all).
     placement* = ppCoordinates
+      ## Whether to place the source by coordinates or by mapped station numbers.
     lineMap*, pointMap*: NumberMap
       ## `ppNumbers`: the (fractional) receiver line and point at the source,
       ## from its line and point numbers.
@@ -421,8 +426,8 @@ type
 
   PatchShot* = object
     ## A field record to generate: its number and source station.
-    record*: int64
-    source*: StationKey
+    record*: int64      ## Field record number to write to the generated relations.
+    source*: StationKey ## Source station of this shot.
 
 func initPatchTemplate*(lines, channels: int, edge = peRoll): PatchTemplate =
   ## A centred `lines × channels` template.
@@ -827,7 +832,9 @@ proc generateRelations*(g: SurveyGeometry, layout: ReceiverLayout,
   ## whose source line or point is not a finite number gets no records, in
   ## any mode: an X record names its source.
   ## `peShift` keeps the line range and each line's slots inside the survey;
-  ## `peStatic` lists, for every shot, the stations inside `staticBox`.
+  ## `peStatic` lists stations inside `staticBox` for every shot with
+  ## finite source line and point numbers. Source coordinates are optional
+  ## in this mode.
   ##
   ## **Distance field.** The distance limits (`inlineHalfWidth`,
   ## `crosslineHalfWidth` along `boxAzimuthDeg`, `radius` around the box
@@ -931,8 +938,9 @@ type
   RecordAgreement* = object
     ## One field record in two relation sets (e.g. the supplied XPS and a
     ## generated one), by distinct receiver stations.
-    record*: int64
+    record*: int64 ## Field record number being compared.
     listed*, generated*, common*: int
+      ## Counts of distinct listed stations, generated stations and stations in both.
     missing*: seq[StationKey] ## Listed, not generated (line, point order).
     extra*: seq[StationKey] ## Generated, not listed: e.g. receivers dropped in the field.
 

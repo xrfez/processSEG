@@ -11,12 +11,26 @@ switch("outdir", "bin")
 # zig cc rejects gcc's CPU names, so the zig tasks pass -d:zigcc for its own.
 # -d:release is passed per task: a global define would make `nim test` and
 # `nim nimDebug` release builds.
-when defined(amd64) and not defined(baselineCpu):
-  when defined(zigcc):
+# MinGW's gcc on Windows does not keep the stack aligned for AVX code (GCC bug
+# 54412): a build for x86-64-v3 or for the host with it can crash in unrelated
+# places. This file cannot see the C compiler a build ends with (`--cc` and
+# `<file>.nim.cfg` are applied after it), so every Windows build takes the
+# baseline and -d:nativeCpu only tunes for the host; the zig tasks pass
+# -d:zigcc and keep v3.
+const windowsBaseline = defined(windows) and not defined(zigcc)
+
+when defined(nativeCpu):
+  when windowsBaseline:
+    switch("passC", "-mtune=native")
+  else:
+    switch("passC", "-march=native -mtune=native")
+    switch("define", "cpuTarget=native") # printed by the benchmarks
+elif defined(amd64) and not defined(baselineCpu) and not windowsBaseline:
+  if defined(zigcc):
     switch("passC", "-mcpu=x86_64_v3")
   else:
     switch("passC", "-march=x86-64-v3")
-  switch("define", "cpuTarget=x86-64-v3") # printed by the benchmarks
+  switch("define", "cpuTarget=x86-64-v3")
 
 const baseTarget = when defined(amd64): " --passC:-march=x86-64 " else: " "
 
@@ -28,9 +42,10 @@ let zigccExe =
   else:
     "./tools/zigcc"
 
-task nimRelease, "Build native host-optimized binary (aggressive speed, march=native)":
-  ## Compiles high-performance binary optimized strictly for the current host CPU.
-  selfExec "c -d:release -d:danger --opt:speed --passC:\"-march=native -mtune=native\" src/processSEG.nim"
+task nimRelease, "Build native host-optimized binary (Windows: tune only)":
+  ## Compiles for the current host CPU. On Windows, uses baseline instructions
+  ## and tunes for the host.
+  selfExec "c -d:release -d:danger --opt:speed -d:nativeCpu src/processSEG.nim"
 
 task nimPortable, "Build portable binary for generic CPUs (stripped, baseline instructions)":
   ## Compiles stripped, portable binary targeting generic CPU baseline compatibility.
@@ -116,6 +131,10 @@ task fmt, "Format codebase via nimpretty":
     if dirExists(dir):
       for f in nimSources(dir):
         exec "nimpretty --indent:2 --maxLineLen:100 " & quoteShell(f)
+
+task apidoc, "Generate the Markdown API reference":
+  mkDir ".scratch"
+  selfExec "r --hints:off --out:.scratch/apidoc tools/apidoc.nim"
 
 task docs, "Generate HTML documentation":
   ## Emits HTML documentation into htmldocs directory.

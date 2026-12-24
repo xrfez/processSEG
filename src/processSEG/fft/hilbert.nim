@@ -43,13 +43,14 @@ type
     samples: int
 
   FrequencyOptions* = object
-    ## Controls instantaneous frequency in `analyticInto`.
-    halfWidthSamples*: int  ## Nonnegative radius in samples. Zero uses the two-step estimate.
+    ## Controls instantaneous frequency in `analyticInto`. Invalid values
+    ## raise `AssertionDefect`, even for an unused agreement threshold.
+    halfWidthSamples*: int ## Nonnegative radius in samples. Zero uses the two-step estimate.
     floorDb*: float64 = -60 ## Envelope floor in dB relative to the peak, at most 0; -Inf for none.
     minAgreement*: float64 = 0.95
       ## Phase-step agreement in 0..1, used only with a positive `halfWidthSamples`.
-      ## The gate compares the ratio as computed, so above about 0.999999
-      ## rounding can decide which samples pass and gaps can differ between builds.
+      ## Above about 0.999999, rounding in the agreement comparison can
+      ## change which samples pass between builds.
 
   Buf[T] = ptr UncheckedArray[T]
   PhaseStep = tuple[re, im, weight: float64]
@@ -145,8 +146,9 @@ proc checkCall[T](hp: HilbertPlan[T], x: openArray[T], outLen: int, ws: Workspac
 proc hilbertInto*[T: SampleType](hp: HilbertPlan[T], x: openArray[T],
     h: var openArray[T], ws: var Workspace) {.raises: [].} =
   ## The Hilbert transform of `x` (at most `samples` values) into `h`
-  ## (`x.len` values): the imaginary part of the analytic signal. `ws` must
-  ## hold `hp.workspaceSize`; other lengths are an `AssertionDefect`.
+  ## (`x.len` values), the imaginary part of the analytic signal. Uses the
+  ## sign convention `H[cos] = sin` and zeros DC and any Nyquist bin. Reserve
+  ## `hp.workspaceSize` in `ws`. Invalid lengths raise `AssertionDefect`.
   hp.checkCall(x, h.len, ws)
   let buf = hp.transform(x, ws)
   if h.len > 0: copyMem(addr h[0], buf, h.len * sizeof(T))
@@ -285,10 +287,9 @@ proc analyticInto*[T: SampleType](hp: HilbertPlan[T], x: openArray[T],
   ## With a positive `frequency.halfWidthSamples`, sum `z[k+1]·conj(z[k])` over the
   ## adjacent steps in the centered window, clipped to the trace. Its
   ## angle gives `hz[j]` in Hz if `env[j] ≥ peak·10^(frequency.floorDb/20)`
-  ## and the magnitude of the sum divided by the sum of step magnitudes
-  ## reaches `frequency.minAgreement`. The gate compares the ratio as computed,
-  ## so above about 0.999999 rounding can decide which samples pass and gaps
-  ## can differ between builds. A window with no positive weight or
+  ## and the magnitude of the sum reaches `frequency.minAgreement` times
+  ## the sum of step magnitudes. Above about 0.999999, rounding can change
+  ## which samples pass between builds. A window with no positive weight or
   ## a sample that misses either test gives NaN. A zero half-width uses the
   ## two-step estimator with `frequency.floorDb` and ignores `minAgreement`.
   ## All three outputs have `x.len` values. Reserve `hp.workspaceSize` in
@@ -304,7 +305,8 @@ proc analyticInto*[T: SampleType](hp: HilbertPlan[T], x: openArray[T],
 proc analyticInto*[T: SampleType](hp: HilbertPlan[T], x: openArray[T],
     dtMs: float64, env, phaseDeg, hz: var openArray[float64],
     ws: var Workspace, floorDb = -60.0) {.inline, raises: [].} =
-  ## The envelope, phase and instantaneous Hz from one Hilbert transform.
+  ## The envelope, phase in (−180°, 180°], and instantaneous Hz from one
+  ## Hilbert transform. Phase is NaN at zero envelope.
   ## Frequency is the circular mean of the two adjacent one-sample steps
   ## around the sample, in (−π, π] before conversion to Hz. A clean tone
   ## reads from 0 to +Nyquist. Noise or a second component near Nyquist can
@@ -313,7 +315,8 @@ proc analyticInto*[T: SampleType](hp: HilbertPlan[T], x: openArray[T],
   ## `cos(2πft)` with `f > 0`. A negative value means that the phase runs
   ## backwards. Frequency is NaN at the first and last samples and where
   ## the sample or either neighbour has envelope zero or below
-  ## `peak·10^(floorDb/20)`. See the `FrequencyOptions` overload for the
-  ## output lengths, sample interval and workspace. `floorDb = -Inf` turns
-  ## the floor off.
+  ## `peak·10^(floorDb/20)`. A zero trace gives all NaN frequencies.
+  ## Supply a finite positive `dtMs` in ms, three float64 outputs of length
+  ## `x.len`, and a workspace reserved to `hp.workspaceSize`. Nothing
+  ## allocates. `floorDb = -Inf` turns the floor off.
   hp.analytic(x, dtMs, env, phaseDeg, hz, ws, FrequencyOptions(floorDb: floorDb))
