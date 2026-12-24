@@ -343,7 +343,8 @@ proc nmoInto*[T: SampleType](src: openArray[T], srcStartMs: float64,
   ## not zero (`dst.len` when it zeroes all). A NaN offset or start time, or
   ## a `dtMs` that is not positive, zeroes `dst` (and returns `dst.len`);
   ## so does a default `p`. `src` and `dst` must not overlap. Allocates
-  ## nothing. An `AssertionDefect` when `vrms.len != dst.len`. For many
+  ## nothing. An `AssertionDefect` when `vrms.len != dst.len`. Float32 rows
+  ## are interpolated in float32 where all taps are inside the input. For many
   ## rows with one velocity column, `nmoSlothInto` saves the inversion.
   nmoImpl(src, srcStartMs, dst, dstStartMs, dtMs, offset, vrms, false, p)
 
@@ -405,8 +406,9 @@ func usable(meta: ChunkMeta, r: int): bool {.inline.} =
 proc applyNmo*[T: SampleType](b: RowBlock[T], meta: ChunkMeta,
     f: VelocityFunction, p: NmoParams, ws: var Workspace) =
   ## NMO-corrects every live row of `b` in place with the RMS velocities of
-  ## `f`, each row from its own `t0Ms` (see the module documentation). `ws`
-  ## must hold `nmoWorkspace(T, b.cols)` (an `AssertionDefect` otherwise).
+  ## `f`, each row from its own time axis. Rows with a NaN offset or `t0Ms`
+  ## are left alone. `ws` must hold `nmoWorkspace(T, b.cols)` (an
+  ## `AssertionDefect` otherwise).
   ## Raises `ValueError` when `b` and `meta` disagree or `p` is a default.
   ## Allocates nothing.
   checkNmo(b, meta, p, ws)

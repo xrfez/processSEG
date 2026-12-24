@@ -77,8 +77,9 @@
 ## **Progress and cancel.** `progress(done, total)` is called on the
 ## calling thread after every chunk with the **traces** done and the total
 ## (parseSEG's `Progress` type, which elsewhere counts bytes), and
-## once at the end with `done == total`; returning false stops the workers
-## and raises parseSEG's `SegCancelledError`.
+## once at the end with `done == total`. Returning false before completion
+## stops the workers and raises parseSEG's `SegCancelledError`. The final
+## callback reports completion.
 ##
 ## **Memory.** The job holds the stack once, `bins × samples × (sizeof(T)
 ## + 4)` bytes, whatever the number of workers: the sums are normalized in
@@ -119,14 +120,15 @@ type
     maxRingBytes*: int ## Prefetch ring cap (parseSEG's default: 4 MiB).
     velocityCacheBytes*: int ## Each worker's cache of `VelocityField`
                                ## columns, one per bin it met last (8 MiB;
-                               ## 0: one column).
+                               ## 0: one column). A bin’s column is reused while
+                               ## it is cached. Cache size leaves results unchanged.
 
   TraceCorrection* = object
     ## One entry per selected trace. Applied on the recorded time axis before
     ## datum statics, the pre-stack flow and NMO with its stretch mute.
     polarity*: int = 1 ## +1 keeps the sign, -1 reverses it.
-    shiftSamples*: int ## Positive moves earlier. Samples shifted off the trace
-                         ## are lost and gaps fill with zeros, as in `timeShift`.
+    shiftSamples*: int ## Whole samples, positive earlier, negative later, zero unchanged.
+                         ## Samples shifted off the trace are lost. Gaps fill with zeros.
 
   StackResult*[T: SampleType] = object
     ## A brute stack: `data[bin, j]` at time `startMs + j·dtMs`.
@@ -534,6 +536,7 @@ proc bruteStackInto*[T](acc: var StackAccumulator[T], f: SeismicFile,
   ## An empty `corrections` leaves traces unchanged. Otherwise pass one
   ## `TraceCorrection` per list position and keep the array unchanged until
   ## the call returns. Repeats with equal corrections count once per occurrence.
+  ## Progress counts selected positions in this call, including repeats.
   ## Raises `ValueError` as `bruteStack`, also before adding for conflicting
   ## corrections to a repeated trace, bad polarity or correction count, or a
   ## different bin count, sample count, interval or start. If a first call
@@ -554,9 +557,10 @@ proc bruteStackInto*[T](acc: var StackAccumulator[T], f: SeismicFile,
 
 proc finishBruteStack*[T](acc: var StackAccumulator[T], binning: Binning,
     norm = fnFold): StackResult[T] =
-  ## Normalizes the sums once and moves the tensors into the result, leaving
-  ## `acc` ready for a new stack. Pass the binning used for every file. Raises
-  ## `ValueError` for a different bin count.
+  ## Applies `norm` once across all accumulated files, allocates per-bin
+  ## metadata and moves the tensors into the result. Resets `acc` for a new
+  ## stack. Pass the binning used for every file. Raises `ValueError` for a
+  ## different bin count.
   if acc.bins != binning.len:
     raise newException(ValueError, "finishBruteStack: bin count differs")
   result = StackResult[T](binning: binning, dtMs: acc.dtMs, intervalUs: acc.intervalUs,
@@ -578,7 +582,11 @@ proc bruteStack*(f: SeismicFile, T: typedesc[SampleType], traces: Slice[int],
   ## A brute stack of the traces `traces` into the bins of `binning`, with
   ## NMO velocities from `velocity` at each bin (a 2D field by the bin's
   ## CDP, which a 2D binning gives; a 3D field by its inline and
-  ## crossline). Blocks until done; see the module documentation. Raises
+  ## crossline). Blocks while `opts.workers` prefetch threads apply the
+  ## statics, flow and NMO. The calling thread sums traces in
+  ## selection order, so worker count leaves the result bit-identical.
+  ## `progress(done, total)` counts traces on the calling thread. Returning
+  ## false cancels while `done < total`. Raises
   ## `ValueError` when the file has no keys, a trace is outside the file,
   ## the live traces have no single sample interval, the field does not
   ## suit the binning or ends before the stack's last sample
@@ -682,8 +690,7 @@ func overridesOf(fold: int32): array[1, HeaderOverride] =
   [headerOverride("trace.numHorzStacked", min(fold, int32(high(int16))))]
 
 proc stackKeys*[T](res: StackResult[T], bin: int): TraceKeys =
-  ## The keys of bin `bin`'s stacked trace (decision D14: processSEG
-  ## describes its results, parseSEG writes them): the CDP number (or the
+  ## The keys of bin `bin`'s stacked trace: the CDP number (or the
   ## 1-based bin index for 3D bins), inline and crossline, as the midpoint
   ## the bin centre (line and grid binnings) or the mean midpoint of the
   ## bin's traces (`cmpX`, `cmpY`: header CDP and inline/crossline
