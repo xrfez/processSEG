@@ -1,6 +1,8 @@
 ## Receiver patches of a survey: which receivers each shot was recorded on,
 ## described as a template (lines × channels) and as a distance box, and X
 ## records generated from a template (`generateRelations`).
+## `lowOutlierLimit` gives a cutoff for unusually low scores, such as how well each
+## record's receivers agree with the template.
 ##
 ## ```nim
 ## var g = initSurveyGeometry()                   # parseSEG
@@ -49,6 +51,7 @@
 
 import std/[algorithm, math, sets, strutils, tables]
 import parseSEG
+from ../qc/breakfit import MadToSigma
 import ./relwalk
 
 func finite(x: float64): bool {.inline.} = x.classify notin {fcNan, fcInf, fcNegInf}
@@ -157,6 +160,24 @@ func spreadOf*(values: openArray[float64]): Spread =
   v.sort
   template at(q: float64): float64 = v[int(round(q * float64(v.high)))]
   Spread(min: v[0], q1: at(0.25), median: v[(v.len - 1) div 2], q3: at(0.75), max: v[^1])
+
+func lowOutlierLimit*(values: openArray[float64], sigmas = 3.0): float64 =
+  ## Returns the median minus `sigmas * MadToSigma` times the median absolute
+  ## deviation. Both medians use `spreadOf`, which skips NaNs. Infinite values
+  ## can produce NaN in the arithmetic. Returns the median for zero deviation,
+  ## and NaN for empty or all-NaN input.
+  ## Raises `ValueError` unless `sigmas` is finite and non-negative.
+  if sigmas < 0 or not sigmas.finite:
+    raise newException(ValueError, "lowOutlierLimit requires finite, non-negative sigmas")
+  let med = spreadOf(values).median
+  var deviations = newSeq[float64](values.len)
+  for i, x in values:
+    deviations[i] = abs(x - med)
+  let mad = spreadOf(deviations).median
+  if mad == 0:
+    result = med
+  else:
+    result = med - sigmas * MadToSigma * mad
 
 proc lookup(t: Table[StationKey, Coordinates], s: StationKey, c: var Coordinates): bool =
   # parseSEG's rule: the exact station, then index 0 (any); a station with

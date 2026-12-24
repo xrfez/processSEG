@@ -9622,6 +9622,16 @@ Min, quartiles (nearest rank) and max of the values that are not NaN.
 
 Raises nothing.
 
+### `lowOutlierLimit`
+
+```nim fragment
+func lowOutlierLimit(values: openArray[float64]; sigmas = 3.0): float64
+```
+
+Returns the median minus `sigmas * MadToSigma` times the median absolute deviation. Both medians use `spreadOf`, which skips NaNs. Infinite values can produce NaN in the arithmetic. Returns the median for zero deviation, and NaN for empty or all-NaN input. Raises `ValueError` unless `sigmas` is finite and non-negative.
+
+Raises ValueError.
+
 ### `receiverLayout`
 
 ```nim fragment

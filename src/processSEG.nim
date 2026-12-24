@@ -87,7 +87,8 @@
 ##   (`initMeasureGrid`, `toGridInto`, `toLonLat`, `convergence`);
 ## - `processSEG/survey/midpoints`: gathers at map positions and offset selection
 ##   (`initReceiverIndex`, `receiversNear`, `spreadByOffset`);
-## - `processSEG/survey/patch`: receiver patches of an X survey, template and distance box
+## - `processSEG/survey/patch`: receiver patches of an X survey, template and distance box,
+##   low-outlier limit
 ##   (`describePatches`, `receiverLayout`);
 ## - `processSEG/qc/fold`: fold maps of a survey: its bin grid (`surveyGrid`), pre-plot and actual fold (`preplotFold`, `addFold`, `foldDifference`);
 ## - `processSEG/qc/record`: field records against the XPS (`recordCompleteness`, `summarize`);

@@ -119,6 +119,13 @@ for a in compareRelations(g, boxed):
   doAssert a.listed > 0 and a.missing.len == 0 # every template receiver is in the box
 ```
 
+Use `lowOutlierLimit(values)` on per-record scores such as receiver agreement to find a
+cutoff for unusually low values. It subtracts three scaled median absolute deviations
+from the median by default. Pass a finite, non-negative `sigmas` to change the multiplier.
+Both medians use the lower middle value for even counts and skip NaNs. A zero median
+absolute deviation gives the median itself. Empty or all-NaN input gives NaN, and infinite
+values can give NaN too.
+
 ## Binning and fold maps
 
 **The grid.** `surveyGrid(g)` gives the bin grid of the survey, automatically: one fixed

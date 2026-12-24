@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `lowOutlierLimit` computes a lower cutoff from the median and median absolute deviation
+  of caller-supplied values.
 - `FoldOptions.offsetClass` and `FoldOptions.azimuthSector` classify trace keys or caller-supplied
   offsets and bearings using the same rules as the fold map.
 
