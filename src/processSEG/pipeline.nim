@@ -1,5 +1,4 @@
-## Processing flows: `Op`, `Pipeline`, `compile` and `PipelinePlan`
-## (decisions D8 and D11).
+## Processing flows: `Op`, `Pipeline`, `compile` and `PipelinePlan`.
 ##
 ## A `Pipeline` is an ordered list of operations held as plain data, which a
 ## viewer edits when the user moves a slider. `compile` validates every op

@@ -1,4 +1,4 @@
-## Per-thread scratch memory for the kernels (`Workspace`, decision D11).
+## Per-thread scratch memory for the kernels (`Workspace`).
 ##
 ## Kernels that need temporary buffers (FFT work arrays, padded traces,
 ## running sums) take them from a `Workspace` instead of allocating. A

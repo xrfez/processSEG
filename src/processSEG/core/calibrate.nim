@@ -1,4 +1,4 @@
-## Recorded values to volts or physical units, per row (decision D15).
+## Recorded values to volts or physical units, per row.
 ##
 ## Many recorders write samples as quantization values (counts). Two factors
 ## make them physical: the **descale** (volts at the recorder's input per

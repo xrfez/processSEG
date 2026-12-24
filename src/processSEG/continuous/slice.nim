@@ -13,7 +13,7 @@
 ## not hold the whole row: `pieceSource`, `addPiece` and `finishSliceTrace`
 ## cut one trace from the columns the plan names. Data in, no files: the
 ## caller reads the segments with parseSEG, and writes the records with
-## `sliceKeys` (decision D14).
+## `sliceKeys`.
 ##
 ## ```nim
 ## # keys and samples of the segments, read with parseSEG

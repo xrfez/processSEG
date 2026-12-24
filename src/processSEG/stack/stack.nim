@@ -1,5 +1,5 @@
 ## Stacking: `StackAccumulator` sums NMO-corrected traces into bins, in any
-## order, with a **per-sample** fold (decision D10), and normalizes the sums
+## order, with a **per-sample** fold, and normalizes the sums
 ## into a stack.
 ##
 ## ```nim

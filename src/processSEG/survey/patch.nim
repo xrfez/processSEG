@@ -45,7 +45,7 @@
 ## stations for each `PatchShot` (from an S file's order with `patchShots`,
 ## or the caller's record numbers): roll (clip), shift or static at the
 ## edges, the source placed by coordinates or by line and point numbers.
-## The result is parseSEG `SpsRelation`s (D14: parseSEG writes them).
+## The result is parseSEG `SpsRelation`s (parseSEG writes them).
 
 import std/[algorithm, math, sets, strutils, tables]
 import parseSEG

@@ -1,6 +1,6 @@
-## Filter responses (`FilterSpec`, decisions D3 and D5): zero-phase magnitude
+## Filter responses (`FilterSpec`): zero-phase magnitude
 ## responses for the frequency-domain filters, and the impulse length that
-## sets the padding and the margin of a filter (D4).
+## sets the padding and the margin of a filter.
 ##
 ## ```nim
 ## let bp = bandPass(Corners(f1: 4, f2: 8, f3: 60, f4: 80))   # Hz, cos² ramps
@@ -10,7 +10,7 @@
 ## ```
 ##
 ## **Responses.** Every response is a real gain `0 .. 1` per frequency, applied
-## to the spectrum as it is (zero phase). Cutoffs are always sloped (D5): a
+## to the spectrum as it is (zero phase). Cutoffs are always sloped: a
 ## brick wall cannot be requested.
 ## - **cos² trapezoid** (`bandPass`, `lowCut`, `highCut`; "Ormsby"): corners
 ##   `f1 < f2 ≤ f3 < f4` in Hz. The gain is 0 up to `f1`, rises as
@@ -28,7 +28,7 @@
 ##   at Nyquist. The slope is the
 ##   **effective** one, in dB/octave, of what is applied: this is `|H|²` of
 ##   a Butterworth filter of `k/2` poles, as a forward-backward (zero-phase)
-##   pass gives, so each pole counts 12 dB/octave, not 6 (D5). The corner
+##   pass gives, so each pole counts 12 dB/octave, not 6. The corner
 ##   `fc` is therefore −6 dB, not −3 dB. A slope that is not a multiple of 12
 ##   is allowed here (any `k`); the IIR filters (`filter/iir`) need multiples
 ##   of 12 (zero phase) or 6 (minimum phase, where the corner is −3 dB).

@@ -1,4 +1,4 @@
-## Frequency-domain filtering (`FilterPlan`, decisions D3 and D4): a zero-phase
+## Frequency-domain filtering (`FilterPlan`): a zero-phase
 ## `FilterSpec` applied to traces in place, with the edge handling that keeps
 ## the ends of a trace from swinging after a low-cut.
 ##
@@ -10,7 +10,7 @@
 ## let m = plan.requiredMargin              # samples to decode on each side of a zoom window
 ## ```
 ##
-## **Edge handling** (D4), per trace, on its live samples only:
+## **Edge handling**, per trace, on its live samples only:
 ## 1. remove the mean or the least-squares line (`trendRemoval`, default
 ##    `trLinear`);
 ## 2. pad each end for `L` samples, the impulse length of the response

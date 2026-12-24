@@ -1,4 +1,4 @@
-## Time-domain Butterworth filters (`IirPlan`, decision D3): cascades of
+## Time-domain Butterworth filters (`IirPlan`): cascades of
 ## biquads, minimum phase (one causal pass) or zero phase (forward-backward),
 ## started so that the trace ends do not ring ("Edge handling" below).
 ##
@@ -17,7 +17,7 @@
 ## cascaded with a high-cut. Sections are second order (one first-order
 ## section for an odd order) and run in float64, in transposed direct form II.
 ##
-## **Slopes and corners** (D5). The spec's slope is the effective one:
+## **Slopes and corners.** The spec's slope is the effective one:
 ## - **zero phase** (`ipZero`): the filter runs forward then backward, so the
 ##   applied gain is `|H|²`: `slope/12` poles, the corner is −6 dB, and the
 ##   gain equals the spec's `response` (the same warped Butterworth
@@ -28,7 +28,7 @@
 ##   6 dB/octave. The output is delayed (by the filter's group delay), as a
 ##   causal filter's is.
 ##
-## **Edge handling.** As for the FFT filters (D4), on each trace's live
+## **Edge handling.** As for the FFT filters, on each trace's live
 ## samples: the trend is removed (`trendRemoval`), then
 ## - when the response rejects 0 Hz (a low-cut or a band-pass) and the line
 ##   was removed, every pass starts from rest, as if zeros had come before

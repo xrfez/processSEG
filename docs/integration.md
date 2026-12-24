@@ -944,7 +944,7 @@ lookup. The caller owns the corrections.
   before the call.
 
 The viewer shows the result as an in-memory dataset; processSEG describes results and
-parseSEG writes them (D14): `stackKeys(res, bin)` and `stackOverrides(res, bin)` give each
+parseSEG writes them: `stackKeys(res, bin)` and `stackOverrides(res, bin)` give each
 bin's headers for parseSEG's `writeTrace`. Processed pre-stack traces go back out like
 their input (`openSeismicWriter(path, like = f)`) with `writeTrace(w, f, i, samples, keys)`
 (parseSEG 0.11.0): trace `i`'s headers with the geometry of the keys held in memory

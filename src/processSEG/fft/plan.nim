@@ -1,9 +1,9 @@
-## Real FFT plans (`FftPlan`, decision D2): pure Nim, mixed radix 2/3/4/5.
+## Real FFT plans (`FftPlan`): pure Nim, mixed radix 2/3/4/5.
 ##
 ## A plan transforms real sequences of one length `n`, which must be
 ## 2·3·5-smooth (`nextFastLen` rounds a length up to one). Twiddles are
 ## computed in float64 when the plan is built and stored in the plan, so
-## nothing is global (D11) and a plan can be shared by several threads (each
+## nothing is global and a plan can be shared by several threads (each
 ## with its own `Workspace`).
 ##
 ## ```nim

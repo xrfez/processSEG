@@ -97,7 +97,7 @@
 ##
 ## **Actual.** `addFold` adds a block of traces (a `ChunkMeta` or a
 ## `TraceRows` view) to a map, chunk by chunk and in any order (counts
-## only add up): every **live** trace (D12: status live or unknown, and not
+## only add up): every **live** trace (status live or unknown, and not
 ## a failed row of the meta) is one pair. Its midpoint is the keys' `cmpX`,
 ## `cmpY`, or half-way between `srcX/srcY` and `rcvX/rcvY` when the headers
 ## have no midpoint (fill both with parseSEG's `applySurvey` first, from
@@ -289,8 +289,9 @@ type
       ## and excludes its upper edge. Empty disables offset classes.
     azimuthSectors*: int ## Equal sectors of the source-to-receiver bearing. Zero disables sector
                            ## counts.
-    sectorStartDeg*: float64 ## Sector k starts at this angle plus k times 360 degrees divided by
-                               ## the sector count.
+    sectorStartDeg*: float64
+      ## Start of sector 0, in degrees clockwise from north. Sector k starts k times 360 degrees
+      ## divided by the sector count further on.
     offsetRange*: bool ## Keep each bin's minimum and maximum offset.
 
   FoldMap* = object

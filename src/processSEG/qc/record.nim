@@ -42,7 +42,7 @@
 ## matches any X index, and an X index 0 matches index 1; two traces at one
 ## line and point with different indices are two stations.
 ##
-## **Counts.** Traces: `traces`, `live` (D12: live or unknown status, not a
+## **Counts.** Traces: `traces`, `live` (live or unknown status, not a
 ## failed row), `dead`, `aux`, `failed`. Stations (channels with
 ## `tmChannel`; multi-component channels of one station count once):
 ## `expected` in the X record, `present` in the data (any seismic trace),

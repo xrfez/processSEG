@@ -8,7 +8,7 @@
 ##   taper = initSweepTaper(250, 250))
 ## let p = generatePilot(spec, float32)         # samples, dtMs, t0Ms = 0, sweep
 ## doAssert p.len == 4000 and p.sweep.isSome
-## # Write it with parseSEG (processSEG describes, parseSEG writes: D14):
+## # Write it with parseSEG (processSEG describes, parseSEG writes):
 ## #   w.writeTrace(p.pilotKeys, p.samples, overrides = spec.sweepOverrides)
 ## ```
 ##

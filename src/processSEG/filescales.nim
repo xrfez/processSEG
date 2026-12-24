@@ -1,5 +1,5 @@
-## What a file's own headers say about the scale of its samples (decision
-## D15): the per-trace `FileScale` column a calibration reads
+## What a file's own headers say about the scale of its samples:
+## the per-trace `FileScale` column a calibration reads
 ## (`fileScalesInto`), a report of the raw header values behind it
 ## (`scaleReport`), and the SEG-Y header values that state the unit of
 ## calibrated samples written back (`segyUnitOverrides`). Like `adapters`,

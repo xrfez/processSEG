@@ -6,7 +6,7 @@
 ## generator template also failed the transitive single-name export fixture.
 ## The reference also goes stale when a module's opening sentence changes. The fixture checks
 ## a wrapped lent signature without JSON documentation, a module description with two sentences,
-## and a heading with an uppercase accented letter.
+## and a heading with an uppercase accented letter. A page citing "D14" fails too.
 
 import std/[algorithm, os, sets, strutils, tables, uri]
 from std/unicode import Rune, `$`, runes, size, toLower
@@ -63,6 +63,12 @@ proc anchors(page: string): HashSet[string] =
       let n = counts[slug]
       result.incl (if n == 0: slug else: slug & "-" & $n)
       counts.inc slug
+
+proc citesDecision(line: string): bool =
+  ## Whether `line` cites an entry (a D and its number) of a file that is not in the repository.
+  for word in line.split(AllChars - Letters - Digits):
+    if word.len > 1 and word[0] == 'D' and word.allCharsInSet({'D'} + Digits):
+      return true
 
 proc checkExports(root: string) =
   let fixture = root / ".scratch" / ("apidoc-exports-" & $getCurrentProcessId())
@@ -140,6 +146,9 @@ proc main*() =
   var byPage: Table[string, seq[tuple[path, anchor: string]]]
   var headings: Table[string, HashSet[string]]
   for page in pages:
+    for line in lines(page):
+      doAssert not line.citesDecision,
+        page.relativePath(root) & " cites a decision the reader cannot look up: " & line
     byPage[page] = page.links
     for link in byPage[page]:
       let target = if link.path.len == 0: page else: normalizedPath(page.parentDir / link.path)

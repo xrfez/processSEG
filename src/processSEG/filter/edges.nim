@@ -1,4 +1,4 @@
-## Shared edge handling of the filters (decision D4): the trend removed
+## Shared edge handling of the filters: the trend removed
 ## before filtering. Internal to `filter/apply` and `filter/iir`, which
 ## re-export `TrendRemoval`.
 

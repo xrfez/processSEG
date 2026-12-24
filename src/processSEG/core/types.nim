@@ -1,5 +1,5 @@
 ## The metadata every processSEG kernel takes alongside a block of samples:
-## `ChunkMeta` (decision D12).
+## `ChunkMeta`.
 ##
 ## A `ChunkMeta` wraps parseSEG's `TraceRows` view of the block plus the three
 ## things the view does not know: the sample interval, the window origin
@@ -10,7 +10,7 @@
 ## column (`scales`): what the file's headers say about each row's descale
 ## and sensitivity, read once per chunk by `fileScalesInto`, for a
 ## calibration (`core/calibrate`). Like the failed rows, it is held by
-## pointer, not copied (decision D15, amending D12).
+## pointer, not copied.
 ##
 ## ```nim
 ## let rows = rowsOf(keys, numSamples)         # or PrefetchChunk.rows, f.rowsOf(...)

@@ -268,8 +268,8 @@ type
     minNeighbours*: int = 4
       ## Minimum number of usable neighbours required for a comparison.
     neighbourZ*: float64 = 3.5
-      ## Per-row robust z-score against line neighbours. NaN when
-        ## unavailable.
+      ## Robust z-score above which a unit is louder than its line neighbours. Must be > 0.
+      ## Inf: no neighbour finding.
     offsetOrigin*: OffsetOrigin = ooUnknown ## Echoed into the result's wording only.
 
   GroupNoise* = object

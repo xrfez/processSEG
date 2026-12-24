@@ -14,7 +14,7 @@ in their usual order:
    times first.
 
 processSEG does the signal processing and returns values plus their header description;
-parseSEG reads and writes the files (decision D14). [qc.md](qc.md#signal-to-noise-ratios)
+parseSEG reads and writes the files. [qc.md](qc.md#signal-to-noise-ratios)
 covers the SNR measures, which help judge a stack or a correlation.
 
 ## Sweeps and pilots

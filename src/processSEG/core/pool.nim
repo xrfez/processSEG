@@ -1,6 +1,5 @@
 ## `ProcessPool`: persistent worker threads that apply a `PipelinePlan`
-## across the rows of a block (decision D6, the integration doc's
-## "Threading model").
+## across the rows of a block (the integration doc's "Threading model").
 ##
 ## ```nim
 ## var pool = newProcessPool(workers = 4)        # once: threads start here
