@@ -1,0 +1,162 @@
+## Checks local documentation links, page reachability, README length and the generated reference.
+## tests/tdocs.nim compiles and runs the examples.
+##
+## Seen to fail with a missing file or heading, an unlinked page, an overlong README,
+## an absent index link and a doc comment changed without regeneration. The original
+## generator template also failed the transitive single-name export fixture.
+
+import std/[algorithm, os, sets, strutils, tables, uri]
+import ../tools/apidoc
+
+const ReadmeLines = 150
+
+iterator prose(page: string): string =
+  ## Yield lines outside fenced code blocks.
+  var open = ""
+  for line in readFile(page).splitLines:
+    let bare = line.strip
+    var mark = ""
+    if bare.startsWith("```") or bare.startsWith("~~~"):
+      mark = bare[0].repeat(bare.len - bare.strip(trailing = false, chars = {bare[0]}).len)
+    if open.len == 0 and mark.len > 0:
+      open = mark
+    elif open.len > 0 and mark.startsWith(open) and bare == mark:
+      open = ""
+    elif open.len == 0:
+      yield line
+
+proc links(page: string): seq[tuple[path, anchor: string]] =
+  ## Collect local inline links, including links to headings on the same page.
+  for line in page.prose:
+    var at = line.find("](")
+    while at >= 0:
+      let stop = line.find(')', at)
+      if stop < 0:
+        break
+      let target = line[at + 2 ..< stop]
+      if target.len > 0 and ':' notin target and not target.startsWith("//"):
+        let parts = target.split('#', 1)
+        result.add (decodeUrl(parts[0], decodePlus = false),
+          if parts.len == 2: decodeUrl(parts[1], decodePlus = false) else: "")
+      at = line.find("](", stop)
+
+proc anchors(page: string): HashSet[string] =
+  ## Heading anchors used by the repository's Markdown pages.
+  var counts: CountTable[string]
+  for line in page.prose:
+    if line.startsWith("#"):
+      let heading = line.strip(chars = {'#', ' '})
+      var slug = ""
+      for c in heading.toLowerAscii:
+        case c
+        of ' ': slug.add '-'
+        of 'a'..'z', '0'..'9', '-', '_', '\x80'..'\xFF': slug.add c
+        else: discard
+      let n = counts[slug]
+      result.incl (if n == 0: slug else: slug & "-" & $n)
+      counts.inc slug
+
+proc checkExports(root: string) =
+  let fixture = root / ".scratch" / ("apidoc-exports-" & $getCurrentProcessId())
+  let src = fixture / "src"
+  createDir(src)
+  defer:
+    removeDir(fixture)
+  writeFile(src / "processSEG.nim", """
+import a as renamed, b
+export renamed except privateProc,
+  alsoPrivate
+{.push raises: [].}
+export b.single
+{.pop.}
+
+proc last*(): int =
+  ## The umbrella can declare names too.
+  1
+""")
+  writeFile(src / "a.nim", """
+import c
+export transitive
+
+proc exposed*(): int =
+  ## A name from the aliased module.
+  1
+proc privateProc*(): int = 2
+proc alsoPrivate*(): int = 3
+""")
+  writeFile(src / "b.nim", """
+proc single*(): int =
+  ## The explicitly re-exported name.
+  1
+proc spare*(): int = 2
+""")
+  writeFile(src / "c.nim", """
+proc transitive*(): int =
+  ## Re-exported by the aliased module.
+  1
+proc unused*(): int = 2
+""")
+  let api = apiText(fixture)
+  doAssert "### `exposed`" in api, "an export through an import alias is missing"
+  doAssert "### `privateProc`" notin api and "### `alsoPrivate`" notin api,
+    "an export exclusion was ignored"
+  doAssert "### `single`" in api and "### `spare`" notin api,
+    "a qualified export must select only the requested name"
+  doAssert "### `last`" in api, "a name declared in the umbrella is missing"
+  doAssert "### `transitive`" in api and "### `unused`" notin api,
+    "a transitive single-name export must select only the requested name"
+
+proc main*() =
+  let root = currentSourcePath().parentDir.parentDir
+  let index = root / "docs" / "index.md"
+  var pages = @[root / "README.md"]
+  for page in walkDirRec(root / "docs"):
+    if page.endsWith(".md"):
+      pages.add page
+
+  pages.sort()
+  var byPage: Table[string, seq[tuple[path, anchor: string]]]
+  var headings: Table[string, HashSet[string]]
+  for page in pages:
+    byPage[page] = page.links
+    for link in byPage[page]:
+      let target = if link.path.len == 0: page else: normalizedPath(page.parentDir / link.path)
+      doAssert fileExists(target) or dirExists(target),
+        page.relativePath(root) & " links to " & link.path & ", which is not there"
+      if link.anchor.len > 0 and target.endsWith(".md"):
+        if target notin headings:
+          headings[target] = target.anchors
+        doAssert link.anchor in headings[target],
+          page.relativePath(root) & " links to missing heading #" & link.anchor &
+            " in " & target.relativePath(root)
+
+  var reached = [index].toHashSet
+  var next = @[index]
+  while next.len > 0:
+    let page = next.pop
+    for link in byPage[page]:
+      let target = normalizedPath(page.parentDir / link.path)
+      if target in byPage and not reached.containsOrIncl(target):
+        next.add target
+  let readmePath = root / "README.md"
+  for page in pages:
+    if page != readmePath:
+      doAssert page in reached,
+        page.relativePath(root) & " cannot be reached from docs/index.md"
+
+  let readme = readFile(readmePath)
+  doAssert readme.countLines <= ReadmeLines,
+    "README.md has over " & $ReadmeLines & " lines: move detail to docs/"
+  var linksToIndex = false
+  for link in byPage[readmePath]:
+    if normalizedPath(root / link.path) == index:
+      linksToIndex = true
+  doAssert linksToIndex, "README.md does not lead to docs/index.md"
+
+  when not defined(windows): # the compiler words some effects by platform
+    doAssert readFile(root / "docs" / "api.md").replace("\r\n", "\n") == apiText(root),
+      "docs/api.md is out of date: run `nim apidoc`"
+  checkExports(root)
+
+when isMainModule:
+  main()
