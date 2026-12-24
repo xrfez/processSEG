@@ -1,6 +1,8 @@
 ## Projects geographic survey positions onto a local transverse Mercator in metres.
 ## The sixth-order Krüger series uses the supplied ellipsoid. Grid distances
 ## include projection distortion, which grows away from the central meridian.
+## Positions within 300 km of the origin on each axis agree with an independent
+## reference to 0.1 mm; that is apart from the distortion.
 ##
 ## The scale is 1 on the central meridian. False easting and northing are zero.
 
@@ -213,6 +215,8 @@ func toGrid*(g: MeasureGrid; p: LonLat): tuple[x, y: float64] {.raises: [].} =
   ## Projects one position to easting and northing in metres.
   ## Returns two NaNs at a pole, 90 degrees or more from the meridian, or
   ## outside the usable easting range. A NaN in either input gives two NaNs.
+  ## Near the equator, accuracy is lost beyond about 75 degrees from the
+  ## meridian, before that range ends.
   let projected = project(g, p)
   result = (x: g.radius * projected.eta,
     y: g.radius * (projected.xi - g.originNorthing))
@@ -252,6 +256,8 @@ func convergence*(g: MeasureGrid; p: LonLat): float64 {.raises: [].} =
 proc toGridInto*(g: MeasureGrid; lons, lats: openArray[float64]; x, y: var openArray[float64]) =
   ## Projects longitudes and latitudes in degrees into separate easting and
   ## northing buffers in metres. Each pair has the same result as toGrid.
+  ## `x` and `y` may be the same buffers as `lons` and `lats`, whole. Any other
+  ## overlap, or `x` and `y` sharing storage, is not supported.
   ## Raises ValueError before writing if the four lengths differ.
   if lons.len != lats.len or x.len != lons.len or y.len != lons.len:
     raise newException(ValueError, "Longitude, latitude, x and y arrays must have the same length.")

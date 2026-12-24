@@ -950,12 +950,15 @@ microsecond coarse; `utcUsOfGps` keeps the microsecond. An instant inside an ins
 | `OverlapStatus` (`osNotRead`, `osMatch`, `osMismatch`), `SliceOverlapCheck` (`status`, `differing`, `maxAbsDiff`), `report.overlapCheck(i)`, `report.mismatches` | Overlapping samples compared when both rows are read; a mismatch is a timing error. |
 | `driftCorrectTimes(times, t0, offset0, t1, offset1)`, `driftCorrectedTimes(...)` | Linear clock-drift correction of one receiver's times, in place or a copy, before `planSlices`. |
 
-## survey/measuregrid
+## survey/measuregrid: local measuring grid in metres
 
 The local transverse Mercator grid has scale one on its central meridian and
 zero easting and northing at its origin. All coordinates and angles are `float64`.
 The projection uses a sixth-order Krüger series. A distance on the grid includes
 projection distortion, which grows away from the meridian.
+Positions within 300 km of the origin on each axis agree with an independent
+reference to 0.1 mm. Near the equator, accuracy is lost beyond about 75 degrees
+from the meridian, before the limit where NaNs begin.
 
 | Name | Meaning |
 | --- | --- |
@@ -965,7 +968,7 @@ projection distortion, which grows away from the meridian.
 | `d.origin`, `d.semiMajorAxis`, `d.inverseFlattening` | The definition's `LonLat` origin and ellipsoid parameters. |
 | `initMeasureGrid(d): MeasureGrid` | Prepares the coefficients once per definition. |
 | `g.toGrid(p): tuple[x, y: float64]` | Projects a `LonLat` to easting and northing in metres. Both are NaN for non-finite inputs, latitudes at or beyond a pole, longitude differences of 90° or more after wrapping, or excessive easting. |
-| `g.toGridInto(lons, lats, x, y)` | Projects parallel arrays in order into separate easting and northing buffers. Same NaN rules per point. All four lengths must match or it raises `ValueError` before writing. |
+| `g.toGridInto(lons, lats, x, y)` | Projects parallel arrays in order into separate easting and northing buffers. Same NaN rules per point. `x` and `y` may be the same buffers as `lons` and `lats`, whole; any other overlap, or `x` and `y` sharing storage, is not supported. All four lengths must match or it raises `ValueError` before writing. |
 | `g.toLonLat(x, y): LonLat` | Inverts metres to degrees with longitude in [−180°, 180°). Both angles are NaN for non-finite input or a point outside the inverse domain. |
 | `g.convergence(p)` | Clockwise degrees from true north to grid north at a `LonLat`. Subtract from a true bearing to get a grid bearing. NaN where `toGrid` fails. |
 
