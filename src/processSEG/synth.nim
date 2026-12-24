@@ -55,17 +55,20 @@ func finite(x: float64): bool {.inline.} =
 # ----------------------------------------------------------------- wavelet --
 
 func ricker*(tauMs, freqHz: float64): float64 {.raises: [].} =
-  ## The Ricker wavelet of peak frequency `freqHz`, `tauMs` from its centre.
-  ## 1 at the centre, 0 at `±1000 / (π·freqHz·√2)` ms, and odd side lobes
-  ## beyond. The amplitude spectrum peaks at `freqHz`.
+  ## Returns the symmetric Ricker wavelet at `tauMs` milliseconds from its
+  ## centre. The value is one at the centre, zero at
+  ## `±1000 / (π * freqHz * sqrt(2))` ms and negative beyond. Its amplitude
+  ## spectrum peaks at positive `freqHz` in Hz.
   let a = (PI * freqHz * tauMs / 1000) ^ 2
   (1 - 2 * a) * exp(-a)
 
 proc addSinusoid*[T: SampleType](x: var openArray[T], dtMs, freqHz: float64,
     amp = 1.0, phaseRad = 0.0, t0Ms = 0.0) =
-  ## Adds `amp·sin(2π·f·t + phaseRad)`, `t` in seconds from sample 0 at
-  ## `t0Ms`. Raises `ValueError` when `dtMs` is not finite and positive or
-  ## `freqHz`, `amp`, `phaseRad` or `t0Ms` is not finite.
+  ## Adds `amp * sin(2π * freqHz * t + phaseRad)` to each sample, with
+  ## `t = (t0Ms + j * dtMs) / 1000` seconds. A finite zero or negative
+  ## frequency is allowed. Raises `ValueError` for a non-finite or
+  ## non-positive interval, or non-finite frequency, amplitude, phase or
+  ## start time.
   if not (dtMs > 0 and dtMs < Inf):
     badSynth("dtMs must be finite and positive, got " & $dtMs)
   if not (finite(freqHz) and finite(amp) and finite(phaseRad) and finite(t0Ms)):
@@ -139,14 +142,14 @@ proc addNoise*[T: SampleType](samples: var Tensor[T], sigma: float64,
 # ------------------------------------------------------------- travel times --
 
 func linearMs*(t0Ms, velocity, offset: float64): float64 {.inline, raises: [].} =
-  ## Linear moveout `t0 + |offset| / velocity`, in ms (a direct wave, a
-  ## refraction, ground roll). The same value as `lmoTime`.
+  ## Returns `t0Ms + 1000 * abs(offset) / velocity` in milliseconds.
+  ## Use offset in metres and velocity in metres per second. Matches `lmoTime`.
   t0Ms + abs(offset) / velocity * 1000
 
 func hyperbolicMs*(t0Ms, velocity, offset: float64): float64 {.inline,
     raises: [].} =
-  ## Hyperbolic moveout `sqrt(t0² + (|offset| / velocity)²)`, in ms, with the
-  ## offset term in ms (a reflection). The same value as `nmoTime`.
+  ## Returns `sqrt(t0Ms² + (1000 * abs(offset) / velocity)²)` in milliseconds.
+  ## Use offset in metres and velocity in metres per second. Matches `nmoTime`.
   sqrt(t0Ms ^ 2 + (abs(offset) / velocity * 1000) ^ 2)
 
 proc checkEvent[T: SampleType](samples: Tensor[T], offsets: openArray[float64],
@@ -198,16 +201,16 @@ proc addLinear*[T: SampleType](samples: var Tensor[T], offsets: openArray[float6
     dtMs, t0Ms, velocity, freqHz: float64, amp = 1.0,
     shiftsMs: openArray[float64] = [], traceT0Ms: openArray[float64] = [],
     firstSample = 0, liveCols: openArray[int] = []) =
-  ## Adds a linear event at `linearMs(t0Ms, velocity, offsets[row])` on every
-  ## row, plus `shiftsMs[row]` when given (a static). Column `j` of a row is
-  ## at `traceT0Ms[row] + (firstSample + j)·dtMs` (`traceT0Ms` empty: 0).
-  ## Only the first `liveCols[row]` columns are written (`liveCols` empty:
-  ## the whole row); columns past that, and a row whose time is not finite,
-  ## are left as they are. Raises `ValueError` for a bad `dtMs`, `freqHz`,
-  ## `velocity` or `amp`, a `t0Ms` that is not finite, `firstSample < 0`, a
-  ## gather that is not rank 2 and C-contiguous, an
-  ## array whose length is neither empty nor one per row, or a `liveCols`
-  ## entry outside `0 ..` the row width (checked before any row is written).
+  ## Adds a Ricker wavelet at `linearMs(t0Ms, velocity, offsets[row])`
+  ## plus `shiftsMs[row]` if provided. Column `j` is at
+  ## `traceT0Ms[row] + (firstSample + j) * dtMs`. An empty start-time array
+  ## uses zero. Writes up to `liveCols[row]` columns, or the whole row if
+  ## unset. Skips rows with non-finite event or start times.
+  ## Raises `ValueError` before writing for an invalid interval, frequency,
+  ## velocity or amplitude, non-finite `t0Ms`, negative `firstSample`, or an
+  ## input tensor without a C-contiguous rank-2 layout. Supply one offset
+  ## per row. The other arrays may be empty or have one entry per row.
+  ## Each `liveCols` entry must be from zero through the row width.
   addEvent(samples, offsets, dtMs, t0Ms, velocity, freqHz, amp, shiftsMs,
     traceT0Ms, firstSample, liveCols, linear = true)
 
