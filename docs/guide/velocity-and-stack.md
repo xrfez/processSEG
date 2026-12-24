@@ -70,7 +70,9 @@ doAssertRaises ValueError:              # errors name the line
 ```
 
 Use the `x,y,tMs,vrms` CSV header for map positions in the file's coordinate
-units. Each file uses one kind of place. The field constructor above takes CDP
+units (`x (m),y (m),tMs,vrms` reads as well). A header that names `x` or `y` in
+another way is refused, but four columns under other names, such as
+`Easting,Northing`, are read as inline and crossline. Each file uses one kind of place. The field constructor above takes CDP
 or inline/crossline picks.
 
 ```nim

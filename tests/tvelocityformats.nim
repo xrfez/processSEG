@@ -5,6 +5,8 @@
 ## The old writer made every file private (0600), replaced a symbolic link by a
 ## file, and with `close` in place of `closeChecked` put a file cut short by a
 ## full disk over the old one.
+## The reader took `y,x,…`, `x,tMs,vrms` and `x (m),y (m),…` for other kinds of
+## place.
 
 import std/[assertions, math, os, strutils, tempfiles]
 when defined(posix):
@@ -66,6 +68,7 @@ proc main*() =
     doAssert picks[1].x == -10 and picks[1].y == 75
     doAssert picks[0].velocity.knots == @[knot(0, 1500), knot(12.5, 1750)]
     doAssert picks[1].velocity.knots == @[knot(0, 1700)]
+    raisesWith("no cdp"): discard initVelocityField(picks, dtMs = 4, tMaxMs = 1000)
 
   block clients_files:
     let hv = parseVelocities("LINE Generic West\nHANDVEL 17\n0 1500 50 1800\nEND\n")
@@ -79,6 +82,34 @@ proc main*() =
     let grid = parseVelocityCsv("Line,Station,Time (ms),RMS speed (ft/s)\n17,2,0,6000\n")
     doAssert grid[0].inline == 17 and grid[0].crossline == 2 and grid[0].x.isNaN
     doAssert grid[0].velocity.knots == @[knot(0, 6000)]
+
+  block map_header:
+    for header in ["x (m),y (m),tMs,vrms", "X[ft], Y [ft] ,Time (ms),RMS (ft/s)", "x(m),y,t,v"]:
+      let picks = parseVelocities(header & "\n450000,5500000,0,1500\n")
+      doAssert picks[0].x == 450000 and picks[0].y == 5500000 and picks[0].inline.isNaN,
+        "not read as a map position: " & header
+    for header in ["y,x,tMs,vrms", "x,tMs,vrms", "y,tMs,vrms", "x,y,vrms", "x,station,tMs,vrms",
+        "line,y,tMs,vrms", "y (m),x (m),tMs,vrms", "tMs,vrms,x,y", "x,x,tMs,vrms"]:
+      let row = if header.count(',') == 2: "1,0,1500\n" else: "1,2,0,1500\n"
+      raisesWith("line 1: map positions need the header x,y,tMs,vrms"):
+        discard parseVelocities(header & "\n" & row)
+    # Names of no known kind: inline and crossline by their columns, as documented.
+    for header in ["Easting,Northing,t,v", "cdp_x,cdp_y,t,v", "In-line,X-line,t,v"]:
+      let picks = parseVelocities(header & "\n1,2,0,1500\n")
+      doAssert picks[0].inline == 1 and picks[0].crossline == 2 and picks[0].x.isNaN
+
+  block long_field:
+    # Cut in characters, never inside one.
+    raisesWith("line 1: '" & "é".repeat(40) & "…' is not a number"):
+      discard parseVelocityCsv("1,0," & "é".repeat(1000) & "\n")
+    raisesWith("line 1: '" & "é".repeat(40) & "' is not a number"):
+      discard parseVelocityCsv("1,0," & "é".repeat(40) & "\n")
+
+    raisesWith("line 1: '' is not a number"): discard parseVelocityCsv("1,0,\n")
+    raisesWith("…' is not a number"): # not UTF-8, and cut inside a character
+      discard parseVelocityCsv("1,0," & "\xF0".repeat(161) & "\n")
+    raisesWith("' is not a number"):
+      discard parseVelocityCsv("1,0," & "\xF0".repeat(157) & "\n")
 
   block mixed_read:
     raisesWith("line 3: HANDVEL uses one place kind"):

@@ -46,12 +46,17 @@
 ##     VELF                2000   2500
 ##
 ## **CSV** files use `cdp,tMs,vrms`, `inline,crossline,tMs,vrms` or
-## `x,y,tMs,vrms`, with one knot per line. Map positions require the
-## `x,y` header. For CDP and inline/crossline, the header is optional
-## and other header names are accepted. Rows of one location may be anywhere
-## in the file, and their times must increase in file order.
+## `x,y,tMs,vrms`, with one knot per line. Rows of one location may be
+## anywhere in the file, and their times must increase in file order. The
+## columns are read in these orders whatever the header says. Map positions
+## need a header with `x` and `y` as the first two of four columns, in any
+## case, each with or without a unit in brackets (`x (m),y (m),tMs,vrms`); a
+## header that names `x` or `y` in another way is refused. Otherwise the
+## header is optional and its names are free: four columns under names that
+## are not known (`Easting,Northing,t,v`) are read as inline and crossline.
 
 import std/[algorithm, math, os, sets, strutils, tables]
+from std/unicode import runeOffset
 import parseSEG/common/outputfile
 import model
 
@@ -90,12 +95,17 @@ func isCard(t: string): bool =
   ## `inf` are not cards.
   t.len > 0 and t[0] in Letters and not t.isNumber
 
+func quoted(t: string): string =
+  ## `t` in quotes for a message, cut to its first 40 characters.
+  let cut = if t.len <= 40: -1 else: t.runeOffset(40)       # which fails on an empty string
+  if cut < 0: "'" & t & "'" else: "'" & t.substr(0, cut - 1) & "…'"
+
 proc numbers(tokens: openArray[string], line: int): seq[float64] =
   for t in tokens:
     try:
       result.add parseFloat(t)
     except ValueError:
-      parseError(line, "'" & t & "' is not a number")
+      parseError(line, t.quoted & " is not a number")
 
 func num(x: float64): string =
   ## `x` as written in a velocity file: 1001, not 1001.0.
@@ -240,10 +250,19 @@ proc parseVelf*(text: string): seq[VelocityPick] =
       b.addPairs(xs, lineNo)
   b.finish(result)
 
+func isMapName(field, name: string): bool =
+  ## Whether a header field is `name`, alone or before a unit in brackets:
+  ## `x`, `X (m)`, `x[ft]`.
+  let bracket = field.find({'(', '['})
+  let bare = if bracket < 0: field else: field.substr(0, bracket - 1).strip
+  bare.cmpIgnoreCase(name) == 0
+
 proc parseVelocityCsv*(text: string): seq[VelocityPick] =
   ## CSV knots by CDP, inline/crossline, or map position with an `x,y` header.
-  ## Raises `ValueError` for mixed location kinds, inconsistent column counts,
-  ## bad numbers or an invalid function (e.g. times that do not increase).
+  ## Raises `ValueError` for mixed location kinds, a header that names `x` or
+  ## `y` other than as the first two of four columns, inconsistent column
+  ## counts, bad numbers or an invalid function (e.g. times that do not
+  ## increase).
   let text = text.withoutBom
   var builders: seq[Builder]
   var index = initTable[(float64, float64), int]()
@@ -271,12 +290,14 @@ proc parseVelocityCsv*(text: string): seq[VelocityPick] =
           case f.toLowerAscii
           of "cdp": kinds.incl pkCdp
           of "inline", "crossline": kinds.incl pkGrid
-          of "x", "y": kinds.incl pkMap
-          else: discard
+          elif f.isMapName("x") or f.isMapName("y"): kinds.incl pkMap
         if kinds.card > 1:
           parseError(lineNo, "CSV uses one place kind per file (CDP, inline/crossline or x/y)")
-        mapPosition = cols == 4 and fields[0].cmpIgnoreCase("x") == 0 and
-          fields[1].cmpIgnoreCase("y") == 0
+        mapPosition = pkMap in kinds
+        if mapPosition and not (cols == 4 and fields[0].isMapName("x") and
+            fields[1].isMapName("y")):
+          parseError(lineNo, "map positions need the header x,y,tMs,vrms (a unit in " &
+            "brackets may follow x and y)")
         continue
     if fields.len != cols:
       parseError(lineNo, $fields.len & " columns, the file has " & $cols &
