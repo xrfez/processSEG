@@ -3,13 +3,21 @@
 ## parseSEG; a prefetch chunk calibrated from its file's factors; SEG-Y
 ## written with `segyUnitOverrides` read back as physical; the cost of a
 ## Rev 3 column.
+## The SEG-Y conflict cases fail if the physical value unit wins without
+## checking the transduction constant and its unit.
 
 import std/[assertions, math, monotimes, options, os, strutils, times]
 import parseSEG, processSEG
+import processSEG/filescales {.all.}
 import utils/calibfiles
 
 proc main*() =
   func closeTo(a, b: float64, rel = 1e-6): bool = abs(a - b) <= rel * max(abs(a), abs(b))
+
+  func sameScale(a, b: FileScale): bool =
+    cast[uint64](a.descale) == cast[uint64](b.descale) and
+      cast[uint64](a.sensitivity) == cast[uint64](b.sensitivity) and
+      a.unit == b.unit and a.physical == b.physical
 
   proc scalesOf(f: SeismicFile): seq[FileScale] =
     result = newSeq[FileScale](f.len)
@@ -115,15 +123,18 @@ proc main*() =
     var f = openSeismic(segyPath(), keys = true)
     doAssert f.len == segyCases.len
     let s = scalesOf(f)
-    doAssert s[0].descale.isNaN and s[0].sensitivity.isNaN # nothing set: unknown
-    doAssert s[1].descale == pow(2.0, -20) and s[1].sensitivity.isNaN
-    doAssert closeTo(s[2].descale, pow(2.0, -10) * 1e-3)
-    doAssert s[3].descale == pow(2.0, -10) and closeTo(s[3].sensitivity, 0.02)
-    doAssert s[3].unit == auVelocity and not s[3].physical
-    doAssert s[4].physical and s[4].unit == auPressure and s[4].descale == 0.125
-    doAssert s[5].descale == 1 and closeTo(s[5].sensitivity, 500) and s[5].unit == auPressure
-    doAssert s[6].descale.isNaN and s[6].sensitivity.isNaN and not s[6].physical # C, no units
-    doAssert s[7].physical and s[7].unit == auVelocity and closeTo(s[7].descale, 0.5)
+    let unknown = initFileScale()
+    let legacy = [
+      unknown,
+      FileScale(descale: pow(2.0, -20), sensitivity: NaN, unit: auRecorded),
+      FileScale(descale: pow(2.0, -10) * 1e-3, sensitivity: NaN, unit: auRecorded),
+      FileScale(descale: pow(2.0, -10), sensitivity: 1.0 / 50, unit: auVelocity),
+      FileScale(descale: 0.125, sensitivity: NaN, unit: auPressure, physical: true),
+      FileScale(descale: 1, sensitivity: 1.0 / 0.002, unit: auPressure),
+      unknown,
+      FileScale(descale: 0.5, sensitivity: NaN, unit: auVelocity, physical: true)]
+    for i, expected in legacy:
+      doAssert sameScale(s[i], expected), "SEG-Y legacy trace " & $i & ": " & $s[i]
     let rep = f.scaleReport()
     doAssert rep.len == segyCases.len
     doAssert ("trace.transductionMantissa", 5.0) in rep[3].fields
@@ -135,6 +146,88 @@ proc main*() =
     let part = f.scaleReport(2 .. 3)
     doAssert part.len == 2 and part[0].first == 2
     f.close()
+
+  block segy_transduction:
+    type ScaleCase = object
+      header: SegyCase
+      unit: AmplitudeUnit
+
+    let cases = [
+      ScaleCase(header: SegyCase(valueUnit: 6, mantissa: 2, units: 7), unit: auRecorded),
+      ScaleCase(header: SegyCase(n: 3, valueUnit: 1, units: 7), unit: auPressure),
+      ScaleCase(header: SegyCase(n: 1, valueUnit: 6, mantissa: 10, exponent: -1, units: 6),
+        unit: auVelocity),
+      ScaleCase(header: SegyCase(valueUnit: 7, mantissa: 2), unit: auAcceleration),
+      ScaleCase(header: SegyCase(valueUnit: 8, mantissa: 1, exponent: 400, units: 7),
+        unit: auForce),
+      ScaleCase(header: SegyCase(valueUnit: 1, mantissa: 1, units: 6), unit: auRecorded),
+      ScaleCase(header: SegyCase(valueUnit: 6, mantissa: 2, units: 6), unit: auRecorded),
+      ScaleCase(header: SegyCase(valueUnit: 7, mantissa: 2, units: 2), unit: auRecorded),
+      ScaleCase(header: SegyCase(valueUnit: 8, mantissa: -1, units: 8), unit: auRecorded),
+      ScaleCase(header: SegyCase(valueUnit: 8, mantissa: 1, units: -1), unit: auRecorded)]
+
+    var expected: array[cases.len, FileScale]
+    var failures: seq[string] = @[]
+    for i, entry in cases:
+      let h = entry.header
+      expected[i] = if entry.unit == auRecorded: initFileScale()
+        else: FileScale(descale: pow(2.0, -float64(h.n)), sensitivity: NaN,
+          unit: entry.unit, physical: true)
+      let scale = filescales.segyScale(float64(h.n), float64(h.valueUnit), float64(h.mantissa),
+        float64(h.exponent), float64(h.units)).scale
+      if not sameScale(scale, expected[i]):
+        failures.add "segyScale " & $h & " gave " & $scale
+
+    let velocity = FileScale(descale: 1, sensitivity: NaN, unit: auVelocity, physical: true)
+    if not sameScale(filescales.segyScale(0, 6, NaN, 0, 7).scale, velocity):
+      failures.add "segyScale treated a NaN constant as stated"
+    if not sameScale(filescales.segyScale(0, 6, 2, 0, NaN).scale, velocity):
+      failures.add "segyScale treated a missing transduction unit as stated"
+
+    let path = getTempDir() / "processseg_cal_transduction.sgy"
+    for revision in [SegyRevision(major: 1), SegyRevision(major: 2, minor: 1)]:
+      var w = openSeismicWriter(path, SegyOutputOptions(revision: revision))
+      var k = initTraceKeys()
+      k.intervalUs = 2000
+      k.t0Ms = 0
+      for entry in cases:
+        let h = entry.header
+        w.writeTrace(k, [1'f32, -1'f32], [headerOverride("trace.traceWeightingFactor", h.n),
+          headerOverride("trace.traceValueUnit", h.valueUnit),
+          headerOverride("trace.transductionMantissa", h.mantissa),
+          headerOverride("trace.transductionExponent", h.exponent),
+          headerOverride("trace.transductionUnits", h.units)])
+      let log = w.close()
+      doAssert log.len == 0, $log[0]
+      var f = openSeismic(path, keys = true)
+      let order = [2, 0, 3, 0]
+      var picked: array[order.len, FileScale]
+      f.fileScalesInto(order, picked)
+      for i, trace in order:
+        if not sameScale(picked[i], expected[trace]):
+          failures.add "fileScalesInto list trace " & $trace & " gave " & $picked[i]
+      f.fileScalesInto(f.rowsOf(order), picked)
+      for i, trace in order:
+        if not sameScale(picked[i], expected[trace]):
+          failures.add "fileScalesInto rows trace " & $trace & " gave " & $picked[i]
+      let scales = scalesOf(f)
+      let report = f.scaleReport()
+      doAssert scales.len == cases.len and report.len == cases.len
+      for i, scale in scales:
+        if not sameScale(scale, expected[i]):
+          failures.add "fileScalesInto range trace " & $i & " gave " & $scale
+        let g = report[i]
+        if not sameScale(g.scale, expected[i]):
+          failures.add "scaleReport trace " & $i & " gave " & $g.scale
+        const reason = "trace value unit contradicts the transduction constant"
+        let conflict = cases[i].unit == auRecorded
+        if g.reason != (if conflict: reason else: ""):
+          failures.add "scaleReport trace " & $i & " reason is \"" & g.reason & "\""
+        if (reason in $g) != conflict:
+          failures.add "scaleReport trace " & $i & " text is " & $g
+      f.close()
+      removeFile(path)
+    doAssert failures.len == 0, failures.join("\n")
 
   block seg2:
     writeSeg2()

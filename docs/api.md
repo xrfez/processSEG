@@ -710,10 +710,16 @@ The last time a trace's signal is still up, in ms. `blockLevels` is the largest 
 
 ## filescales: what a file says about its scale
 
+For SEG-Y, a trace value unit of Pa, m/s, m/s² or N gives `2^−N` of that unit per
+count. A zero or nonfinite transduction constant, or one without a stated unit, leaves
+that scale in effect. A constant of 1 in the same unit agrees with it. Every other
+stated constant contradicts the value unit. The trace then gets `initFileScale()`,
+and `scaleReport` includes the reason.
+
 | Proc | What |
 |---|---|
 | `fileScalesInto(f, traces: openArray[int] \| Slice[int], dst)`, `fileScalesInto(f, rows: TraceRows, dst)` | One `FileScale` per trace from its headers (SEG-D MP factor, Rev 3 descale multiplier and Sensor Info STY with its physical unit, STY read as mV per unit: an assumption, see the module; SEG-Y bytes 169-170, 203-212; SEG-2 DESCALING_FACTOR / STACK), for a meta's `scales`. SEG-Y headers that are all zero are unknown, not volts. Allocates a little scratch; `ValueError` for a wrong `dst` length or a trace outside the file. |
-| `ScaleGroup` (`first`, `count`, `channelSet`, `fields`, `scale`); `scaleReport(f[, traces: Slice[int]])`, `$g` | The raw scale headers of the traces, grouped by distinct values (with the gain fields: SEG-Y 119-124, SEG-2 FIXED_GAIN, the SEG-D format code), and the `FileScale` they give: to check a file before calibrating. |
+| `ScaleGroup` (`first`, `count`, `channelSet`, `fields`, `scale`, `reason`); `scaleReport(f[, traces: Slice[int]])`, `$g` | The raw scale headers of the traces, grouped by distinct values (with the gain fields: SEG-Y 119-124, SEG-2 FIXED_GAIN, the SEG-D format code), and the resulting `FileScale`. `reason` explains a SEG-Y contradiction and is empty otherwise. The formatted report includes the reason when present. |
 | `segyUnitOverrides(unit): seq[HeaderOverride]` | The SEG-Y trace header values stating samples in `unit` (203-204 set: Pa 1, V 2, m/s 6, m/s² 7, N 8; 169-170 and 205-212 zero), for parseSEG's `writeTrace`; `fileScalesInto` reads them back as physical. |
 
 ## vibroseis/taper: sweep-end tapers

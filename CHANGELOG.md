@@ -6,6 +6,9 @@
 - `MeasureGrid` projects geographic positions onto a local transverse Mercator grid
   in metres, recovers longitude and latitude, and gives meridian convergence.
   `toGridInto` fills caller-owned easting and northing arrays.
+- `fileScalesInto` returns an unset scale when a SEG-Y trace's physical value unit
+  contradicts its transduction constant. `scaleReport` gives the reason alongside
+  both header values.
 
 ## 0.20.0
 

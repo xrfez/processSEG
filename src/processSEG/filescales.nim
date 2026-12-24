@@ -32,14 +32,18 @@
 ##   only for traces with extension blocks after THE#1.
 ## - **SEG-Y:** trace bytes 169-170 (N, the trace weighting factor: one count
 ##   is 2^−N), 203-204 (the trace value unit), 205-212 (the transduction
-##   constant `C`, mantissa × 10^exponent, and its units): the physical value
-##   is taken as `sample · 2^−N · C` (N applied before C: the standard does
-##   not say, and N is 0 in most files). A count is `2^−N` of the value unit (V or mV); a
-##   value unit of Pa, m/s, m/s² or N makes the samples already physical
-##   (`FileScale.physical`). A value unit of 0 (unknown) is volts only when
-##   N ≠ 0 (Rev 1 defines N as the LSB in volts); the standard reads headers
-##   that are all zero as volts, but here they are **unknown**, since that is
-##   what an unfilled header looks like. `C` in Pa, m/s, m/s² or N gives the
+##   constant `C`, mantissa × 10^exponent, and its units). A count is
+##   `2^−N` of the value unit. A value unit of Pa, m/s, m/s² or N makes
+##   the samples already physical (`FileScale.physical`). A zero or
+##   nonfinite `C`, or one without a stated unit, leaves that scale in
+##   effect. A stated `C` of 1 in the same unit agrees with it. All other
+##   stated constants leave the trace without a usable header scale, and
+##   `scaleReport` explains the contradiction. A value unit of 0 (unknown)
+##   is volts only when N ≠ 0 (Rev 1 defines N as the LSB in volts). The
+##   standard reads headers that are all zero as volts. Here they are **unknown**, since that is
+##   what an unfilled header looks like. For traces without an already
+##   physical value unit, the conversion applies N before C. This order
+##   is an assumption for Rev 1. `C` in Pa, m/s, m/s² or N gives the
 ##   sensitivity `v / C` (V per unit, `v` the volts of one value unit), or,
 ##   when the volts are unknown, makes the samples physical directly
 ##   (`2^−N · C` per count); `C` in V or mV gives the descale; `C` with
@@ -67,6 +71,7 @@ type
       ## descriptor fields as `cs.<field>`, the Sensor Info block as
       ## `sensorInfo.<field>`); NaN where the trace has no such field.
     scale*: FileScale ## What `fileScalesInto` makes of them.
+    reason*: string ## Why contradictory headers give no scale. Empty otherwise.
 
 func physicalUnitOf(code: int): (AmplitudeUnit, float64) =
   # A SEG-D Rev 3 physical unit (CSD byte 62, THE#1 byte 31): the quantity and
@@ -150,37 +155,39 @@ proc segdScale(f: SeismicFile, t: int, fields: var seq[(string, float64)],
 
 # ------------------------------------------------------------------ SEG-Y --
 
-func segyScale(n, valueUnit, mantissa, exponent, units: float64): FileScale =
-  result = initFileScale()
+func segyScale(n, valueUnit, mantissa, exponent, units: float64): tuple[
+    scale: FileScale, reason: string] =
+  result.scale = initFileScale()
   if n.isNaN or valueUnit.isNaN: return
   let base = pow(2.0, -n)
   let vu = int(valueUnit)
   let q = segyQuantity(vu)
-  if q != auRecorded:
-    result.descale = base
-    result.unit = q
-    result.physical = true
-    return
-  let volts = case vu
-    of 2: 1.0
-    of 3: 1e-3
-    of 0: (if n != 0: 1.0 else: NaN) # Rev 1: the LSB is 2^−N volts
-    else: NaN
-  if not volts.isNaN: result.descale = base * volts
   let c = mantissa * pow(10.0, exponent)
-  if c.positive:
-    let tu = int(units)
-    let tq = segyQuantity(tu)
-    if tq != auRecorded:
-      if volts.isNaN:
-        # physical = sample · 2^−N · C, with the volts unknown: already physical.
-        (result.descale, result.unit, result.physical) = (base * c, tq, true)
-      else:
-        # V per unit = (volts of one value unit) / C.
-        (result.sensitivity, result.unit) = (volts / c, tq)
-    elif tu in [2, 3]:
-      # A transduction to volts or millivolts: the descale itself.
-      result.descale = base * c * (if tu == 2: 1.0 else: 1e-3)
+  if q != auRecorded:
+    if abs(c).positive and abs(units).positive and (units != valueUnit or c != 1):
+      result.reason = "trace value unit contradicts the transduction constant"
+    else:
+      result.scale = FileScale(descale: base, sensitivity: NaN, unit: q, physical: true)
+  else:
+    let volts = case vu
+      of 2: 1.0
+      of 3: 1e-3
+      of 0: (if n != 0: 1.0 else: NaN) # Rev 1: the LSB is 2^−N volts
+      else: NaN
+    if not volts.isNaN: result.scale.descale = base * volts
+    if c.positive:
+      let tu = int(units)
+      let tq = segyQuantity(tu)
+      if tq != auRecorded:
+        if volts.isNaN:
+          # physical = sample · 2^−N · C, with the volts unknown: already physical.
+          (result.scale.descale, result.scale.unit, result.scale.physical) = (base * c, tq, true)
+        else:
+          # V per unit = (volts of one value unit) / C.
+          (result.scale.sensitivity, result.scale.unit) = (volts / c, tq)
+      elif tu in [2, 3]:
+        # A transduction to volts or millivolts: the descale itself.
+        result.scale.descale = base * c * (if tu == 2: 1.0 else: 1e-3)
 
 const
   segyScaleFields = ["trace.traceWeightingFactor", "trace.traceValueUnit",
@@ -206,6 +213,8 @@ func seg2Scale(df, stack: float64): FileScale =
 proc fileScalesInto*(f: SeismicFile, traces: openArray[int], dst: var openArray[FileScale]) =
   ## What the headers of each trace of `traces` say about its scale, into
   ## `dst` (one per trace; see the module documentation for what is read).
+  ## A SEG-Y trace with contradictory headers gets an unset scale.
+  ## See `scaleReport` for the reason.
   ## Call it once per chunk into a reused buffer and pass the buffer to the
   ## meta (`chunkMeta(..., scales = dst)`). Allocates a few columns of
   ## scratch (and, for SEG-D Rev 3 traces with extension blocks, a header
@@ -223,7 +232,8 @@ proc fileScalesInto*(f: SeismicFile, traces: openArray[int], dst: var openArray[
     for i, t in traces: dst[i] = f.segdScale(t, none, report = false)[0]
   of skSegy:
     let c = f.columns(segyScaleFields, traces)
-    for i in 0 ..< traces.len: dst[i] = segyScale(c[0][i], c[1][i], c[2][i], c[3][i], c[4][i])
+    for i in 0 ..< traces.len:
+      dst[i] = segyScale(c[0][i], c[1][i], c[2][i], c[3][i], c[4][i]).scale
   of skSeg2:
     let c = f.columns(seg2Fields, traces)
     for i in 0 ..< traces.len: dst[i] = seg2Scale(c[0][i], c[1][i])
@@ -251,7 +261,8 @@ proc scaleReport*(f: SeismicFile, traces: Slice[int]): seq[ScaleGroup] =
   ## `ScaleGroup` per distinct combination of channel set, header values and
   ## resulting `FileScale`, in order of first appearance, with the raw
   ## values (`fields`) to check against a recorder's documentation or a
-  ## sensor's spec sheet before calibrating. Costs a header read per trace:
+  ## sensor's spec sheet before calibrating. `reason` explains conflicting
+  ## SEG-Y headers. Costs a header read per trace:
   ## ask about a record, not a whole survey. Raises `ValueError` for traces
   ## outside the file or a closed file.
   if traces.b >= traces.a and (traces.a < 0 or traces.b >= f.len):
@@ -271,13 +282,14 @@ proc scaleReport*(f: SeismicFile, traces: Slice[int]): seq[ScaleGroup] =
   for i, t in list:
     var fields: seq[(string, float64)]
     var s = initFileScale()
+    var reason = ""
     var cs = -1
     case f.kind
     of skSegd:
       (s, cs) = f.segdScale(t, fields, report = true)
     of skSegy:
       for k, n in names: fields.add (n, cols[k][i])
-      s = segyScale(cols[0][i], cols[1][i], cols[2][i], cols[3][i], cols[4][i])
+      (s, reason) = segyScale(cols[0][i], cols[1][i], cols[2][i], cols[3][i], cols[4][i])
     of skSeg2:
       for k, n in names: fields.add (n, cols[k][i])
       s = seg2Scale(cols[0][i], cols[1][i])
@@ -288,15 +300,16 @@ proc scaleReport*(f: SeismicFile, traces: Slice[int]): seq[ScaleGroup] =
       inc result[g].count
     else:
       groups[key] = result.len
-      result.add ScaleGroup(first: t, count: 1, channelSet: cs, fields: fields, scale: s)
+      result.add ScaleGroup(first: t, count: 1, channelSet: cs, fields: fields, scale: s,
+        reason: reason)
 
 proc scaleReport*(f: SeismicFile): seq[ScaleGroup] =
   ## `scaleReport` of every trace of the file.
   f.scaleReport(0 ..< f.len)
 
 func `$`*(g: ScaleGroup): string =
-  ## One line: the traces, the channel set, the header values and the scale
-  ## they give, e.g. `"3 traces from 1, channel set 1: cs.mpFactor = -10,
+  ## Formats the traces, channel set, header values, scale and any reason
+  ## the scale is unset on one line, e.g. `"3 traces from 1, channel set 1: cs.mpFactor = -10,
   ## ext1.sensorType = 2 → 9.76562e-07 V/count, no sensitivity"`.
   result = $g.count & (if g.count == 1: " trace" else: " traces") & " from " & $g.first
   if g.channelSet >= 0: result.add ", channel set " & $g.channelSet
@@ -309,6 +322,8 @@ func `$`*(g: ScaleGroup): string =
       if text.endsWith('.'): text.setLen(text.len - 1)
     parts.add name & " = " & text
   result.add parts.join(", ") & " → " & $g.scale
+  if g.reason.len > 0:
+    result.add " (" & g.reason & ")"
 
 proc segyUnitOverrides*(unit: AmplitudeUnit): seq[HeaderOverride] =
   ## The SEG-Y trace header values that state samples written in `unit`

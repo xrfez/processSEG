@@ -15,7 +15,8 @@ with no hidden allocation and no hidden threads.
 - **Physical units:** recorded counts to volts, then to m/s, m/s² or Pa per row, from the
   file's own descale and sensitivity headers and a sensor table entered with its units (by
   sensor type, component, channel set, channel or unit), with a report of what a file's
-  headers say; the inverse for writing counts.
+  headers say and why conflicting SEG-Y headers give no scale. The inverse converts
+  calibrated values back to counts.
 - **Pipelines:** an editable list of ops compiled once to a plan, applied in place or
   src → dst, with the sample margin a zoom window needs; a persistent `ProcessPool`
   runs a plan across cores.
