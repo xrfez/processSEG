@@ -1,9 +1,9 @@
 ## Geophone response and restoration on synthetic traces.
-## Seen fail with a unity response, correction disabled, and stale FFT padding.
+## Seen fail with unity response, disabled correction, stale padding, and no row dispatch.
 
-import std/[assertions, complex, math, strutils]
+import std/[assertions, complex, math, os, strutils]
 import processSEG
-import utils/allocs
+import utils/[allocs, demo, synth]
 
 const
   NaturalHz = 15.0
@@ -59,7 +59,8 @@ proc checkSweep(lowestHz, topHz: float64, after: bool) =
     if abs(v) > abs(y[peak]): peak = i
   let name = $(lowestHz, topHz, after)
   doAssert peak == Arrival, "restored sweep peak time " & name & ": " & $peak
-  doAssert abs(y[peak] - 1) <= (if lowestHz == 2: 0.005 else: 0.01),
+  let lower = if lowestHz == 2: 0.995 else: 0.99
+  doAssert y[peak] >= lower and y[peak] < 1.005,
     "restored sweep peak and sign " & name & ": " & $y[peak]
 
 proc toneGain(lowestHz, hz, limitDb: float64): Complex64 =
@@ -85,6 +86,107 @@ template rejects(phrase: string, body: untyped) =
     except ValueError as e:
       reason = e.msg
     doAssert phrase in reason, "expected ValueError mentioning " & phrase & ", got " & reason
+
+proc sameBits(a, b: float32): bool =
+  cast[uint32](a) == cast[uint32](b)
+
+proc checkPipeline() =
+  const
+    DtMs = 2.0
+    N = 1001
+    Rows = 145
+  let sensors = [initGeophone(15, 0.7), initGeophone(10, 0.2)]
+  var raw = cmpGather[float32](0, newSeq[float64](Rows), N, dtMs = DtMs)
+  var rule: array[Rows - 1, uint8]
+  for row in 0 ..< Rows:
+    for col in 0 ..< N:
+      raw.data[row, col] = float32(3 + sin(0.025 * float64(col) + float64(row)))
+    if row < rule.len: rule[row] = uint8(row mod 3)
+  raw.keys[1].status = tsAuxiliary
+  raw.keys[4].sensorType = 1
+  raw.keys[7].sensorType = 6
+  raw.keys[10].status = tsDead
+  raw.keys[13].traceCode = 11
+  raw.setLive(19, 521)
+  raw.setLive(22, 0)
+  let failed = [16]
+  for r in [0, 1, 4, 7, 10, 13, 16, Rows - 1]:
+    raw.data[r, 0] = cast[float32](0x7fc01001'u32)
+    raw.data[r, 1] = -0.0'f32
+  let meta = initChunkMeta(raw.rows, DtMs, failed = failed)
+  var flow = initPipeline([geophoneOp(sensors, rule, 2)])
+  doAssert flow[0].kind == opGeophone
+  flow[0].geophone.limitDb = 20
+  let plan = flow.compile(float32, DtMs, N)
+  let first = initGeophonePlan(float32, sensors[0], DtMs, N, 2, 20)
+  let second = initGeophonePlan(float32, sensors[1], DtMs, N, 2, 20)
+  doAssert flow.requiredMargin(DtMs) == first.requiredMargin, "geophone margin before compile"
+  doAssert plan.requiredMargin == first.requiredMargin, "geophone margin after compile"
+  var ws = initWorkspace()
+  ws.reserve(plan)
+  var expected = raw.data.clone()
+  let reference = rowBlock(expected)
+  for r in 0 ..< rule.len:
+    if r notin [1, 4, 7, 10, 13, 16]:
+      let n = meta.liveSamples(r, N)
+      case rule[r]
+      of 1: first.applyGeophone(reference.row(r, n), ws)
+      of 2: second.applyGeophone(reference.row(r, n), ws)
+      else: discard
+  doAssert abs(expected[2, 500] - raw.data[2, 500]) > 0.1, "reference row is corrected"
+
+  var serial = zeros[float32](Rows, N)
+  doAssert allocsIn(plan.apply(raw.data, serial, meta, ws)) == 0, "mixed pipeline allocated"
+  for r in 0 ..< Rows:
+    for j in 0 ..< N:
+      doAssert sameBits(serial[r, j], expected[r, j]), "mixed row " & $r & ", sample " & $j
+
+  let pool = newProcessPool(4)
+  var parallel = raw.data.clone()
+  pool.apply(plan, parallel, meta)
+  for r in 0 ..< Rows:
+    for j in 0 ..< N:
+      doAssert sameBits(parallel[r, j], expected[r, j]), "pool row " & $r & ", sample " & $j
+
+  let span = 67 .. 73
+  let inPlace = rowBlock(raw.data).sub(span)
+  plan.apply(inPlace, meta.sub(span), ws)
+  for r in span:
+    for j in 0 ..< N:
+      doAssert sameBits(raw.data[r, j], expected[r, j]), "subset uses source trace index"
+
+  var file = openSeismic(demoDir() / "survey.sgy", keys = true)
+  defer: file.close()
+  let selection = [5, 0, 2]
+  let selectedMeta = initChunkMeta(rowsOf(file, selection), DtMs)
+  var selected = zeros[float32](selection.len, N)
+  for row, trace in selection:
+    for j in 0 ..< N: selected[int(row), j] = raw.data[trace, j]
+  plan.apply(selected, selectedMeta, ws)
+  for row, trace in selection:
+    for j in 0 ..< N:
+      doAssert sameBits(selected[int(row), j], expected[trace, j]), "reordered source trace index"
+
+  let hz = [5.0]
+  var gain = [0.0]
+  appliedResponseInto(flow, float32, DtMs, N, hz, gain, ws)
+  doAssert abs(gain[0] - 1) < 1e-10, "response skips trace 0 with no rule"
+  let responseFlow = initPipeline([geophoneOp(sensors, [1'u8], 2)])
+  appliedResponseInto(responseFlow, float32, DtMs, N, hz, gain, ws)
+  doAssert gain[0] > 2, "response uses trace 0's correction"
+
+  let empty = initPipeline([geophoneOp([], [], 2)])
+  doAssert empty.requiredMargin(DtMs) == 0, "no margin without geophones"
+  let noPlan = empty.compile(float32, DtMs, N)
+  doAssert noPlan.requiredMargin == 0
+
+  var bad = geophoneOp(sensors, [3'u8], 2)
+  rejects("geophone rule 3 for trace 0"):
+    discard initPipeline([bad]).compile(float32, DtMs, N)
+  bad = demeanOp()
+  rejects("geophone correction"): discard bad.geophone
+  let ordinary = demeanOp()
+  rejects("geophone correction"): discard ordinary.geophone
 
 proc main*() =
   let g = initGeophone(NaturalHz, Damping)
@@ -112,6 +214,8 @@ proc main*() =
       doAssert abs(phase(got) + phase(model(2))) < 0.005, "phase under limit " & $limit
       doAssert abs(g.correctionLiftDb(2, 2, limit) - 20 * log10(want)) < 1e-12,
         "live lift limit " & $limit
+    doAssert abs(abs(toneGain(1, 1, 40)) / 100 - 1) < 0.005, "40 dB cap at 1 Hz"
+    doAssert abs(g.correctionLiftDb(1, 1, 40) - 40) < 1e-12, "live 40 dB cap"
     doAssert abs(toneGain(15, 15, Inf) * model(15) - complex(1.0, 0.0)) < 0.004,
       "cutoff at resonance"
     doAssert abs(toneGain(20, 20, Inf) * model(20) - complex(1.0, 0.0)) < 0.004,
@@ -178,5 +282,7 @@ proc main*() =
     ws.reserve(p)
     doAssertRaises AssertionDefect:
       p.applyGeophone(x, ws)
+
+  checkPipeline()
 
 when isMainModule: main()
