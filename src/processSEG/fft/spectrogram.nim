@@ -62,8 +62,9 @@ proc badPlan(msg: string) {.noinline, noreturn.} =
 
 proc initSpectrogramPlan*(T: typedesc[SampleType], windowLen, hop: int,
     dtMs: float64, samples: int, nfft = 0): SpectrogramPlan[T] =
-  ## Frames of `windowLen` samples every `hop` samples of traces of up to
-  ## `samples` samples at `dtMs`, zero padded to `nfft` (0: the next power of
+  ## Hann frames of `windowLen` samples centred on columns 0, `hop`,
+  ## `2 * hop`, and so on, for traces of up to `samples` samples at `dtMs` ms.
+  ## Frames are zero padded to `nfft` (0: the next power of
   ## two of the window). Raises `ValueError` for `windowLen < 2`, `hop < 1`,
   ## `samples < 1`, a `dtMs` that is not finite and positive, or an `nfft`
   ## below the window or not 2·3·5-smooth.
@@ -85,7 +86,7 @@ proc initSpectrogramPlan*(T: typedesc[SampleType], windowLen, hop: int,
     result.window[j] = T(sin(PI * float64(j + 1) / float64(windowLen + 1)) ^ 2)
 
 func frames*[T](sg: SpectrogramPlan[T]): int {.inline, raises: [].} =
-  ## The number of frames.
+  ## Number of frames, `(samples - 1) div hop + 1`.
   sg.frames
 
 func bins*[T](sg: SpectrogramPlan[T]): int {.inline, raises: [].} =
@@ -109,7 +110,7 @@ func samples*[T](sg: SpectrogramPlan[T]): int {.inline, raises: [].} =
   sg.samples
 
 func dtMs*[T](sg: SpectrogramPlan[T]): float64 {.inline, raises: [].} =
-  ## The sample interval.
+  ## The sample interval in ms.
   sg.dtMs
 
 func frameCol*[T](sg: SpectrogramPlan[T], frame: int): int {.inline, raises: [].} =
@@ -175,10 +176,8 @@ proc hypotMagnitude(re, im: ptr UncheckedArray[float64],
 
 func amplitudesFinite*(x: ptr UncheckedArray[float64], n: int): bool {.noinline,
     raises: [].} =
-  ## No NaN or infinity in `x[0 ..< n]`: none has every exponent bit set.
-  ## An OR of flags, the same rows `classify` dropped per value. Exported
-  ## for the pool form of `averageSpectrogramInto`, which calls this on a
-  ## row's amplitudes.
+  ## Whether the `n` amplitudes starting at `x` are all finite.
+  ## Used by both forms of `averageSpectrogramInto`.
   const expBits = 0x7FF0_0000_0000_0000'u64
   var bad = 0'u64
   {.push boundChecks: off, overflowChecks: off.}
@@ -264,8 +263,12 @@ proc spectrogramInto*[T: SampleType](sg: SpectrogramPlan[T], x: openArray[T],
     amp: var openArray[float64], ws: var Workspace) {.raises: [].} =
   ## The amplitudes of every frame of `x` (at most `samples` values, zeros
   ## after it) into `amp` (`frames·bins` values, frame after frame: bin `k`
-  ## of frame `i` is `amp[i·bins + k]`). `ws` holds `sg.workspaceSize`; other
-  ## lengths are an `AssertionDefect`.
+  ## of frame `i` is `amp[i·bins + k]`). Scales the modulus by the sum of the
+  ## Hann weights that overlap the trace, and doubles positive-frequency
+  ## bins except Nyquist. An
+  ## empty frame gives zeros. A bin-centred tone reads its amplitude, up
+  ## to leakage from its mirror frequency. Reserve `sg.workspaceSize`.
+  ## Invalid lengths raise `AssertionDefect`.
   doAssert sg.samples > 0, "a SpectrogramPlan must come from initSpectrogramPlan"
   doAssert x.len <= sg.samples, "a trace longer than the plan's samples"
   doAssert amp.len == sg.frames * sg.fft.bins, "amp needs frames·bins values"
@@ -349,12 +352,11 @@ proc spectrogramInto*[T: SampleType](sg: SpectrogramPlan[T], x: openArray[T],
 
 func averagedRow*[T: SampleType](x: ptr UncheckedArray[T],
     n: int): bool {.inline, raises: [].} =
-  ## True when these input samples enter the power average. Exported for
-  ## the pool form of `averageSpectrogramInto`, which calls this on the
-  ## row's live input samples (`src`, `live`) before the transform. A
+  ## Whether the `n` input samples starting at `x` pass the pre-transform
+  ## check in `averageSpectrogramInto`. A
   ## float64 row that `leavesFloat64Range` flags is left out (not summed,
   ## not counted, no FFT): a NaN, an infinity, a subnormal, or a nonzero
-  ## sample below 1e-100 or above 1e140. A float32 row is kept here; a
+  ## magnitude below 1e-100 or above 1e140. A float32 row is kept here. A
   ## non-finite spectrogram is still dropped afterwards.
   when T is float64:
     n <= 0 or not leavesFloat64Range(cast[ptr UncheckedArray[float64]](x), n)
@@ -362,8 +364,8 @@ func averagedRow*[T: SampleType](x: ptr UncheckedArray[T],
     true
 
 func averageWorkspace*[T](sg: SpectrogramPlan[T]): WorkspaceSize {.raises: [].} =
-  ## The scratch `averageSpectrogramInto` needs: the plan's, plus one frame
-  ## of amplitudes.
+  ## Scratch for the serial `averageSpectrogramInto`, including
+  ## `workspaceSize` and `frames * bins` float64 amplitudes for one trace.
   result = sg.workspaceSize
   result.f64 += sg.frames * sg.fft.bins
 
@@ -372,25 +374,17 @@ proc averageSpectrogramInto*[T: SampleType](sg: SpectrogramPlan[T], b: RowBlock[
     rows = 0 .. int.high, stop: StopCheck = nil): int =
   ## The power average of `spectrogramInto` over the live rows of `b` in
   ## `rows` (clipped to the block), into `amp` (`frames·bins` values, the
-  ## same layout). A sinusoid of amplitude A on a bin reads A, as one trace
-  ## does. A float64 row whose live input samples leave the safe range (a
-  ## NaN, an infinity, a subnormal, or a nonzero sample below 1e-100 or
-  ## above 1e140) is left out before the transform, as is a row whose
-  ## spectrogram holds a NaN or an infinity, a row that is not live, or a
-  ## row with no live sample. Returns the rows used;
-  ## with none, `amp` is all zero. `stop` (nil: never) is asked once per live
+  ## same layout and scale). A float64 row is skipped before the transform
+  ## if it contains a live sample that is NaN, infinite, subnormal, or has
+  ## a nonzero magnitude outside 1e-100..1e140. Rows with nonfinite
+  ## spectrograms and rows without live samples are skipped too. Returns the rows used.
+  ## With none, `amp` is all zero. `stop` (nil: never) is asked once per live
   ## row that has a sample, never per sample; true abandons the job and
   ## returns `Stopped`, and `amp` is then unspecified. The plan is unchanged
   ## and the workspace stays usable. Raises `ValueError`
-  ## when `b` does not match `meta` or the interval is not the plan's. An
-  ## `amp` of another length, or a workspace that does not hold
-  ## `averageWorkspace`, is an `AssertionDefect` / `IndexDefect`. Nothing
-  ## allocates.
-  ##
-  ## The proposal took `openArray[openArray[T]]`. Nim does not allow a nested
-  ## `openArray`, and a block of traces is a `RowBlock` with a `ChunkMeta`
-  ## everywhere else, so dead rows and the padding past a short trace stay
-  ## out.
+  ## if the row counts or interval differ, or a live row exceeds `sg.samples`.
+  ## An incorrect output length or a workspace smaller than `averageWorkspace`
+  ## raises `AssertionDefect`. Nothing allocates.
   meta.checkShape(b)
   if not sameInterval(meta.dtMs, sg.dtMs):
     badPlan("the rows' interval " & $meta.dtMs & " ms is not the plan's " &

@@ -71,15 +71,16 @@ type
   DbReference* = enum
     ## The 0 dB level of `toDbInto`.
     dbPeak     ## the largest amplitude of the spectrum
-    dbAbsolute ## an amplitude of 1 sample unit
+    dbAbsolute ## `refAmplitude` in sample units, 1 by default
 
 proc badSpectrum(msg: string) {.noinline, noreturn.} =
   raise newException(ValueError, msg)
 
 proc initSpectrumPlan*(T: typedesc[SampleType], dtMs: float64, windowLen: int,
     taperFraction = 0.1, nfft = 0, demean = true): SpectrumPlan[T] =
-  ## A spectrum of windows of `windowLen` samples at `dtMs` ms, tapered over
-  ## `taperFraction` (0 .. 0.5) of the window at each end and zero-padded to
+  ## A spectrum of windows of `windowLen` samples at `dtMs` ms. Subtracts
+  ## the mean when `demean` is true, uses a Tukey taper over `taperFraction`
+  ## (0..0.5) of each end, and zero-pads to
   ## `nfft` (0: `nextPowerOfTwo(windowLen)`). Raises `ValueError` for
   ## `windowLen < 1`, a `dtMs` that is not finite and positive, a taper
   ## fraction outside 0 .. 0.5, or an `nfft` shorter than the window or not
@@ -107,7 +108,8 @@ proc initSpectrumPlan*(T: typedesc[SampleType], dtMs: float64, windowLen: int,
     result.taperSum += float64(result.taper[i])
 
 func sides*[T](sp: SpectrumPlan[T], k: int): float64 {.inline.} =
-  ## The one-sided factor of bin `k`: 1 at 0 Hz and at Nyquist, else 2.
+  ## The one-sided factor of bin `k`. Returns 1 at 0 Hz and at Nyquist
+  ## (an even FFT length), and 2 elsewhere.
   if k == 0 or 2 * k == sp.fft.len: 1.0 else: 2.0
 
 func bins*[T](sp: SpectrumPlan[T]): int {.inline, raises: [].} =
@@ -119,7 +121,7 @@ func windowLen*[T](sp: SpectrumPlan[T]): int {.inline, raises: [].} =
   sp.taper.len
 
 func dtMs*[T](sp: SpectrumPlan[T]): float64 {.inline, raises: [].} =
-  ## The sample interval the plan was built for.
+  ## The sample interval in ms.
   sp.dtMs
 
 func nfft*[T](sp: SpectrumPlan[T]): int {.inline, raises: [].} =
@@ -159,11 +161,11 @@ proc toDbInto*(amp: openArray[float64], db: var openArray[float64],
     reference = dbPeak, floorDb = -120.0, refAmplitude = 1.0) {.raises: [].} =
   ## `20·log10(amp / ref)` per bin (module documentation), clamped below at
   ## `floorDb`. With `dbAbsolute`, 0 dB is an amplitude of `refAmplitude`
-  ## (1 by default, so a call that does not pass it is unchanged). With
-  ## `dbPeak` the peak is still 0 dB and `refAmplitude` is not used. A
-  ## `refAmplitude` that is not finite and positive clamps every bin to
-  ## `floorDb`, as a zero reference would. With `dbPeak` and an all-zero
-  ## spectrum, every bin is `floorDb`. `amp` and `db` have the same length
+  ## (1 by default). `dbPeak` uses the largest finite positive amplitude
+  ## and ignores `refAmplitude`. NaN and nonpositive amplitudes map to the
+  ## floor, as does every bin when there is no positive reference.
+  ## With a finite positive reference, positive infinity maps to positive
+  ## infinity. `amp` and `db` have the same length
   ## (an `AssertionDefect` otherwise).
   doAssert db.len == amp.len, "amp and db need the same length"
   var r = refAmplitude
@@ -238,8 +240,8 @@ proc removeDelayInto*(unwrapped, hz: openArray[float64], shown: openArray[bool],
   ## bin), into `dst`: `dst = p − (a + b·f)` there and NaN elsewhere. Returns
   ## the delay in ms, `−b·1000/360` (a delay of τ ms is a slope of
   ## `−360·τ/1000` degrees per Hz). NaN, and `dst` all NaN, when fewer than
-  ## two bins are drawn and finite, or the normal-equation denominator is
-  ## below `1e-12·max(1, Σf²)` (a fit the frequencies do not determine). All
+  ## two bins are drawn and finite, or the absolute normal-equation
+  ## denominator is below `1e-12·max(1, Σf²)` (a fit the frequencies do not determine). All
   ## four have the same length (an `AssertionDefect` otherwise). Nothing
   ## allocates.
   let n = unwrapped.len
@@ -299,9 +301,10 @@ proc windowInto[T](sp: SpectrumPlan[T], x: openArray[T],
 proc amplitudeInto*[T: SampleType](sp: SpectrumPlan[T], x: openArray[T],
     amp, phase: var openArray[T], ws: var Workspace) {.raises: [].} =
   ## The scaled amplitude (module documentation) and the phase (radians) of
-  ## one window of a trace: `x` holds up to `windowLen` samples (fewer are
-  ## zero-padded), `amp` and `phase` have `bins` values (an `AssertionDefect`
-  ## otherwise). `ws` must hold `sp.workspaceSize`.
+  ## one window of a trace. Uses at most the first `windowLen` samples and
+  ## zero-pads a shorter input. A nonfinite window sum gives NaN amplitudes.
+  ## Both outputs need `bins` values (an `AssertionDefect` otherwise).
+  ## `ws` must hold `sp.workspaceSize`.
   let nb = sp.fft.bins
   doAssert amp.len == nb and phase.len == nb, "amp and phase need bins values"
   let at = sp.fft.workspaceSize.elems(T)
@@ -381,6 +384,8 @@ proc addPowerRows*[T: SampleType](sp: SpectrumPlan[T], b: RowBlock[T],
   ## window holds a NaN or an infinite sample is left out (`acc` unchanged
   ## for that row). `ws` must hold `sp.workspaceSize`. Exported for the pool
   ## form, which sums fixed batches with this and averages them itself.
+  ## For a nonempty range, supply valid row indices and a nonnegative
+  ## `firstCol`. An incorrect `acc` length raises `AssertionDefect`.
   let nb = sp.fft.bins
   let n = sp.fft.len
   doAssert acc.len == nb, "acc needs bins values"
@@ -433,7 +438,10 @@ proc averageAmplitudeInto*[T: SampleType](sp: SpectrumPlan[T], b: RowBlock[T],
   ## The power-averaged amplitude spectrum (module documentation) of the
   ## window `firstCol ..< firstCol + windowLen` of the live rows of `b` in
   ## `rows` (clipped to the block), into `amp` (`bins` values). Returns the
-  ## number of rows averaged; with none, `amp` is all zero. `ws` must hold
+  ## number of rows averaged. Skips windows with no live samples or with a
+  ## nonfinite input sum, including NaN and infinite samples. With no rows,
+  ## `amp` is all zero. The one-sided scale reports the amplitude of a
+  ## bin-centred tone, up to leakage from its mirror frequency. `ws` must hold
   ## `sp.workspaceSize`. Raises `ValueError` when `b` does not match `meta`,
   ## its rows' interval is not the plan's, or for a negative `firstCol`; an `amp.len != bins` is an
   ## `AssertionDefect`, as in the other spectrum procs. No sample of `b`
@@ -503,7 +511,7 @@ func nfft*[T](acc: SpectrumAccumulator[T]): int {.inline, raises: [].} =
   acc.plan.nfft
 
 func dtMs*[T](acc: SpectrumAccumulator[T]): float64 {.inline, raises: [].} =
-  ## The sample interval.
+  ## The sample interval in ms.
   acc.plan.dtMs
 
 func binHz*[T](acc: SpectrumAccumulator[T], k: int): float64 {.inline, raises: [].} =
@@ -519,7 +527,7 @@ func workspaceSize*[T](acc: SpectrumAccumulator[T]): WorkspaceSize {.raises: [].
   acc.plan.workspaceSize
 
 proc clear*[T](acc: var SpectrumAccumulator[T]) {.raises: [].} =
-  ## Zeros the power sum. The plan stays.
+  ## Resets the power sum and the count of rows used.
   for k in 0 ..< acc.power.len: acc.power[k] = 0
   acc.used = 0
 
@@ -540,7 +548,8 @@ proc add*[T: SampleType](acc: var SpectrumAccumulator[T], b: RowBlock[T],
 proc add*[T: SampleType](acc: var SpectrumAccumulator[T], samples: Tensor[T],
     meta: ChunkMeta, firstCol: int, ws: var Workspace, rows = 0 ..
         int.high): int =
-  ## `add` on a `[rows, cols]` tensor.
+  ## Adds a window from a C-contiguous `[rows, cols]` tensor. Uses the same
+  ## row selection, workspace and checks as the `RowBlock` overload.
   meta.checkShape(samples)
   acc.add(rowBlock(samples), meta, firstCol, ws, rows)
 

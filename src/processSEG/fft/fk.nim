@@ -48,7 +48,8 @@ import plan
 type
   FkAxes* = object
     ## The axes of an f-k amplitude. `amp[ik * nFreq + jf]` is wavenumber
-    ## index `ik` (zero at `nK div 2`, positive k later) and frequency bin
+    ## index `ik` (zero at `nK div 2`, positive for events arriving later on
+    ## later traces) and frequency bin
     ## `jf`.
     nFreq*: int ## Frequency bins, time FFT length div 2 + 1.
     nK*: int ## Wavenumber bins, `nextFastLen(2·traces)`.
@@ -81,7 +82,9 @@ proc tukey[T](n: int, fraction: float64): seq[T] =
 proc initFkPlan*(T: typedesc[SampleType], dtMs: float64, traces, samples: int,
     taperFraction = 0.1): FkPlan[T] =
   ## An f-k plan for `traces` live rows and windows of `samples` columns at
-  ## `dtMs`, tapered over `taperFraction` (0 .. 0.5) of each axis. Raises
+  ## `dtMs` ms, with a Tukey taper over `taperFraction` (0..0.5) at each end
+  ## of both axes. Pads time to `nextFastLen(samples)` and space to
+  ## `nextFastLen(2 * traces)`. Raises
   ## `ValueError` for `traces < 4`, `samples < 8`, a `dtMs` that is not
   ## finite and positive, or a taper fraction outside 0 .. 0.5.
   if traces < 4: badFk("an f-k gather needs ≥ 4 live rows, got " & $traces)
@@ -103,7 +106,8 @@ proc initFkPlan*(T: typedesc[SampleType], dtMs: float64, traces, samples: int,
     dfHz: 1000 / (float64(nTime) * dtMs), dkPerTrace: 1 / float64(nK))
 
 func axes*[T](p: FkPlan[T]): FkAxes {.inline, raises: [].} =
-  ## The frequency and wavenumber axes.
+  ## Axes for a frequency-fastest panel. Zero wavenumber is at `nK div 2`.
+  ## Positive wavenumbers represent events arriving later on later traces.
   p.axes
 
 func nFreq*[T](p: FkPlan[T]): int {.inline, raises: [].} =
@@ -131,7 +135,7 @@ func samples*[T](p: FkPlan[T]): int {.inline, raises: [].} =
   p.samples
 
 func dtMs*[T](p: FkPlan[T]): float64 {.inline, raises: [].} =
-  ## The sample interval.
+  ## The sample interval in ms.
   p.dtMs
 
 func elems(s: WorkspaceSize, T: typedesc): int {.inline.} =
@@ -148,10 +152,6 @@ func workspaceSize*[T](p: FkPlan[T]): WorkspaceSize {.raises: [].} =
   ## The scratch `fkAmplitudeInto` needs: the piece scratch, the shared
   ## spectrum (`2·traces·nFreq` of `T`, after every buffer the time and
   ## spatial passes write) and the live-row index list (`traces` ints).
-  ## The spectrum is not overlaid on the old serial panel: `fkFreqRun`
-  ## places its spatial buffers at `spaceFft.workspaceSize`, which overlaps
-  ## that panel. The float32 f64 region grows by the index list; dropping
-  ## the old panel can also make the total smaller.
   result = fkPoolScratch(p)
   let spec = 2 * p.traces * p.timeFft.bins
   when T is float32: result.f32 += spec
@@ -273,7 +273,8 @@ func fkLeavesRange*[T: SampleType](b: RowBlock[T], meta: ChunkMeta, firstCol,
   ## True when a float64 sample that enters the window leaves the range
   ## `fkAmplitudeInto` measures with `hypot`. False for float32, and for a
   ## window whose samples stay in range. Both forms decide this once, before
-  ## the runs, over the samples that enter.
+  ## the runs, over the samples that enter. A NaN, infinity, or nonzero
+  ## magnitude outside 1e-100..1e140 selects `hypot`.
   when T is float64:
     let lo = max(rows.a, 0)
     let hi = min(rows.b, b.len - 1)
@@ -458,18 +459,15 @@ proc fkAmplitudeInto*[T: SampleType](p: FkPlan[T], b: RowBlock[T],
   ## The f-k modulus of the window `firstCol ..< firstCol + samples` into
   ## `amp` (`nK·nFreq` values, frequency fastest, unscaled). Returns the live
   ## rows used. `stop` (nil: never) is asked once per trace that enters and
-  ## once per frequency of the spatial pass, never per sample; true abandons
+  ## once per frequency before the spatial pass. True abandons
   ## the job and returns `Stopped`, and `amp` is then unspecified. The plan
   ## is unchanged and the workspace stays usable. Raises `ValueError`
   ## when `b` does not match `meta`, the interval is not the plan's,
   ## `firstCol` is negative, or the live rows in the window are not `traces`
   ## (build the plan for `fkRows`). An `amp` of another length is an
-  ## `AssertionDefect`; a short workspace is an `IndexDefect`. Nothing
-  ## allocates.
-  ##
-  ## A wrong `amp` length is an `AssertionDefect`, not the `ValueError` the
-  ## viewer audit suggested: every other Into kernel treats a short buffer
-  ## as a defect, and a `ValueError` there would be the odd one out.
+  ## `AssertionDefect`, as is a workspace smaller than `p.workspaceSize`.
+  ## Nothing allocates. The `ProcessPool` overload handles its own
+  ## workspace and runs to completion.
   meta.checkShape(b)
   if not sameInterval(meta.dtMs, p.dtMs):
     badFk("the rows' interval " & $meta.dtMs & " ms is not the plan's " &
