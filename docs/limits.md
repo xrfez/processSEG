@@ -9,7 +9,8 @@
   brute stack needs one live-trace interval. A plan works at the interval it was built for.
 - Convert coordinate units before applying geometry or velocity operations. A local
   transverse Mercator grid from `measuregrid` includes projection distortion, which grows
-  away from the central meridian. Near the equator, accuracy degrades beyond about 75°.
+  away from the central meridian. Near the equator, accuracy degrades beyond about 75° of
+  longitude from the central meridian.
 - Supply the sensor response and recording gain for calibration. One sensitivity applies
   in the sensor's flat band. See [calibration](guide/calibration.md).
 - Treat QC results as estimates with evidence. A receiver fit assumes fixed shots and picks
@@ -23,15 +24,14 @@
 |---|---|---|
 | `ValueError` from a constructor | A plan or options object has an invalid value. Filter corners may be out of order or outside Nyquist, or a length or interval may be invalid. | Read the named option in the [API reference](api.md) and correct it before compiling the plan. |
 | `ValueError` applying a block operation | The tensor rank, layout, row count, sample count or interval does not meet the operation's contract. Some block forms also reject a short workspace or a mismatched side column. | Use a rank-2 C-contiguous tensor and metadata from the same read. Size buffers from the plan's queries and reserve its scratch before applying. |
-| `AssertionDefect` or `IndexDefect` | A caller supplied invalid options, buffers or indices to an operation whose checks are assertions or bounds checks, or a workspace not reserved for the plan (every build mode). | Fix the call. Reserve the workspace for the plan. Check output lengths and index ranges in the declaration. |
+| `AssertionDefect` or `IndexDefect` | A caller supplied invalid options, buffers or indices to an operation whose checks are assertions or bounds checks, or gave a workspace not reserved for the plan. The workspace check runs in every build mode; `-d:danger` turns bounds checks off. | Fix the call. Reserve the workspace for the plan. Check output lengths and index ranges in the declaration. |
 | `ValueError` from a velocity parser | A pick or record is malformed. The message includes the line number. | Correct the line in the VELF, HANDVEL or CSV text and retry. |
 | `ValueError` from brute stack | The inputs have no common interval or stored trace keys, an option is invalid, the velocity does not cover the stack, or the inputs or accumulator disagree. | Open the files with keys, select traces on one interval, and match the velocity, grid and accumulator to the output axis. |
-| `IOError` | A velocity file could not be read or seismic output could not be created or written. | Check the path, permissions and free space before retrying. |
+| `IOError` | A velocity file could not be read, or seismic output could not be created, written or moved into place. `writeStack` raises it when the finished file cannot be renamed to the output path. | Check the path, permissions and free space before retrying. |
 | `SegFormatError` from `writeStack` | The selected SEG-Y format cannot represent a sample or output value. | Choose appropriate SEG-Y options or bring the values into the format's range. |
-| Fatal `dcIo` from `writeStack` | The finished temporary file could not be moved into place, or it disappeared before the rename. | Check `log.isFatal`, read the diagnostic and verify the destination. Correct access or path problems and write again. |
 | `SegCancelledError` from brute stack | The progress callback requested a stop. | Discard a partially filled accumulator, or retry from a copy taken before the call. |
 | `Stopped` from a spectrum operation with a stop callback | The operation stopped between units of work and its output buffer is unspecified. | Discard the output and reuse the plan and workspace on the next call. |
-| NaN, an empty result or a refusal verdict | The operation has no defensible result for the supplied data. Examples include unknown keys, unusable picks, missing scale factors and skipped spectrum rows. | Check eligibility and any counts, reasons or diagnostics returned by the operation. Preserve missing values as gaps in displays. |
+| NaN, an empty result or a refusal verdict | The operation has no defensible result for the supplied data. Examples include unknown keys, unusable picks and missing scale factors. A spectrum average that skipped every row is not one: it returns 0 and an all-zero spectrum. | Check eligibility and any counts, reasons or diagnostics returned by the operation. Preserve missing values as gaps in displays. Test a spectrum average's returned row count before showing its bins. |
 | Problems returned by `useLeapTableNif` | The supplied leap-second document failed validation. The active table stays in use. | Correct the reported entries and pass the document text again. |
 
 At a 4 ms interval, Nyquist is 125 Hz. This example checks the rejected filter and

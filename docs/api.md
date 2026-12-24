@@ -470,7 +470,7 @@ proc writeStack[T](path: string; res: StackResult[T];
 
 Writes a stack as SEG-Y at `path`, one trace per bin in bin order, for a stack of any input standard (parseSEG's writer of traces from `TraceKeys`; `opts` sets the revision, byte order, sample format and textual header). Each trace holds its bin's location (CDP number, or the 1-based bin index for 3D bins; inline and crossline; the bin centre, or for bins of header numbers the mean midpoint of their traces, as the CDP X/Y), offset 0, `startMs` as the delay, the interval (`intervalUs`, exact for the input's whole microseconds), and as the fold (`numHorzStacked`, bytes 33-34) the largest per-sample fold; a bin with no fold is a dead trace (code 2). The binary header's trace sorting is `opts.traceSorting`, and 4 (CDP stack) when that is 0 (so `SegyOutputOptions(revision: ...)` still says stack). `openSeismic` reads the keys back. Each trace is `stackKeys` with `stackOverrides`.
 
-Returns the writer's diagnostics: a failed rename of the finished file into place is a fatal entry there, not a raise (check `isFatal`). Raises `ValueError` for `opts` the writer refuses or an empty stack, `SegFormatError` for a value the sample format cannot hold, `IOError` when the output cannot be created or written; no output is left on a raise.
+Returns the writer's diagnostics, which hold warnings only: every failure raises. Raises `ValueError` for `opts` the writer refuses or an empty stack, `SegFormatError` for a value the sample format cannot hold, `IOError` when the output cannot be created, written or moved into place; no output is left on a raise.
 
 ## processSEG/continuous/slice
 

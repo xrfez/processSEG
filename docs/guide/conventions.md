@@ -16,8 +16,11 @@ those types and operations. processSEG also exposes the shared leap-second table
   count is `numSamples - firstSample`, clamped to the block width. Most processing uses
   only those samples. Dead, auxiliary and failed rows and right-hand padding are generally
   skipped. [Calibration](calibration.md) has separate rules for dead and auxiliary rows.
-- Absent trace keys are NaN. Keep missing times and offsets as NaN and check the operation's
-  documented fallback or status. Zero is a valid time and offset.
+- An absent floating-point trace key is NaN. Keep missing times and offsets as NaN and check the
+  operation's documented fallback or status. Zero is a valid time and offset. The other keys have
+  their own unknown value: `traceCode` is 0 and `status` is `tsUnknown`. A SEG-Y header can leave
+  the sample interval at 0: `intervalMs` raises `ValueError` for it as for NaN, so pass `dtMs` to
+  `chunkMeta` then.
 - Amplitudes keep their recorded units until calibrated. Supply sensitivities, descales and
   masses with their units. The converted values are held in SI.
 

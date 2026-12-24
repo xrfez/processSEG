@@ -1,35 +1,27 @@
-## The CPU flags config.nims gives the C compiler, for each system and compiler.
-## MinGW's gcc on Windows must not build AVX code (GCC bug 54412), whether for x86-64-v3 or for
-## the host. The flags are read from the commands of a `--compileOnly` build, so no compiler
-## for the other system is needed.
+## The CPU flags config.nims selects for each target system and build mode.
+## The flags are read from `--compileOnly` commands that skip the user configuration.
 ##
-## Seen to fail, one at a time: `mingwGcc` true for every compiler but zig cc (clang loses v3);
-## without the reading of `--cc` from the command line (the same); `mingwGcc` false (gcc gets
-## v3); without the `mingwGcc` test for `nativeCpu` (gcc gets -march=native); nimRelease passing
-## -march=native itself.
+## Seen to fail, one at a time: `windowsBaseline` false, no `windowsBaseline` check in the
+## `nativeCpu` branch, and no `windowsBaseline` check on the x86-64-v3 default.
 
 import std/[json, os, osproc, strutils]
 
 const Cases = [
   # options, the CPU flags expected
   ("--os:windows", ""),
-  ("--os:windows --cc:gcc", ""),
-  ("--os:windows --cc:clang", "-march=x86-64-v3"),
-  ("--os:windows --cc=clang", "-march=x86-64-v3"),
-  ("--os:windows --cc:vcc", "-march=x86-64-v3"),
-  ("--os:windows --cc:clang -d:zigcc", "-mcpu=x86_64_v3"),
-  ("--os:windows --cc:gcc -d:nativeCpu", "-mtune=native"),
-  ("--os:windows --cc:clang -d:nativeCpu", "-march=native -mtune=native"),
-  ("--os:linux --cc:gcc", "-march=x86-64-v3"),
-  ("--os:linux --cc:gcc -d:nativeCpu", "-march=native -mtune=native"),
-  ("--os:linux --cc:gcc -d:baselineCpu", ""),
+  ("--os:windows -d:zigcc", "-mcpu=x86_64_v3"),
+  ("--os:windows -d:nativeCpu", "-mtune=native"),
+  ("--os:linux", "-march=x86-64-v3"),
+  ("--os:linux -d:nativeCpu", "-march=native -mtune=native"),
+  ("--os:linux -d:baselineCpu", ""),
 ]
 
 proc cpuFlags(dir, options: string): string =
   ## The -march, -mcpu and -mtune flags of a build of `dir`/probe.nim with `options`.
   let cache = dir / "cache"
   let command = quoteShell(getCurrentCompilerExe()) &
-    " c --compileOnly --cpu:amd64 --hints:off --warnings:off --nimcache:" & quoteShell(cache) &
+    " c --compileOnly --skipUserCfg --cpu:amd64 --hints:off --warnings:off --nimcache:" &
+    quoteShell(cache) &
     " " & options & " " & quoteShell(dir / "probe.nim")
   let (output, code) = execCmdEx(command)
   doAssert code == 0, command & "\n" & output

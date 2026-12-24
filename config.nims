@@ -13,26 +13,19 @@ switch("outdir", "bin")
 # `nim nimDebug` release builds.
 # MinGW's gcc on Windows does not keep the stack aligned for AVX code (GCC bug
 # 54412): a build for x86-64-v3 or for the host with it can crash in unrelated
-# places, so it takes the baseline too, and nimRelease (-d:nativeCpu) only tunes
-# for the host. Every other compiler there (zig cc, clang, vcc) keeps v3.
-proc usesGcc(): bool =
-  ## Nim applies `--cc` from the command line after this file, so `defined(gcc)`
-  ## alone would only tell the configured default.
-  result = defined(gcc)
-  for i in 1 .. paramCount():
-    let option = paramStr(i).toLowerAscii
-    if option.startsWith("--cc:") or option.startsWith("--cc="):
-      result = option.substr("--cc:".len) == "gcc"
+# places. This file cannot see the C compiler a build ends with (`--cc` and
+# `<file>.nim.cfg` are applied after it), so every Windows build takes the
+# baseline and -d:nativeCpu only tunes for the host; the zig tasks pass
+# -d:zigcc and keep v3.
+const windowsBaseline = defined(windows) and not defined(zigcc)
 
-let mingwGcc = defined(windows) and usesGcc()
-
-if defined(nativeCpu):
-  if mingwGcc:
+when defined(nativeCpu):
+  when windowsBaseline:
     switch("passC", "-mtune=native")
   else:
     switch("passC", "-march=native -mtune=native")
     switch("define", "cpuTarget=native") # printed by the benchmarks
-elif defined(amd64) and not defined(baselineCpu) and not mingwGcc:
+elif defined(amd64) and not defined(baselineCpu) and not windowsBaseline:
   if defined(zigcc):
     switch("passC", "-mcpu=x86_64_v3")
   else:
@@ -49,9 +42,9 @@ let zigccExe =
   else:
     "./tools/zigcc"
 
-task nimRelease, "Build native host-optimized binary (aggressive speed, march=native)":
-  ## Compiles high-performance binary optimized strictly for the current host CPU
-  ## (baseline instructions with MinGW's gcc, see above).
+task nimRelease, "Build native host-optimized binary (Windows: tune only)":
+  ## Compiles for the current host CPU. On Windows, uses baseline instructions
+  ## and tunes for the host.
   selfExec "c -d:release -d:danger --opt:speed -d:nativeCpu src/processSEG.nim"
 
 task nimPortable, "Build portable binary for generic CPUs (stripped, baseline instructions)":

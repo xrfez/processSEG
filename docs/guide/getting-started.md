@@ -21,7 +21,7 @@ nim docs          # the doc comments as HTML, into htmldocs/
 
 parseSEG is compiled into your program, so your flags set its decode speed and
 processSEG's: build with `-d:release` (or `-d:danger`) and, on x86-64, `-march=x86-64-v3`
-or `-march=native` (the project's `config.nims` does this for its own builds).
+or `-march=native`. See [build tasks](development.md#build-tasks) for the project's own builds.
 On Windows use these flags with zig cc or clang, not with MinGW's gcc: a gcc with
 [bug 54412](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=54412) does not keep the stack aligned for
 AVX code, and the program can crash in unrelated places.
@@ -48,8 +48,9 @@ units and argument checks.
 
 ## A first kernel call
 
-Synthetic data needs only keys: `initTraceKeys()` gives a trace with every key unknown
-(NaN), and you fill in what the processing reads. `rowsOf(keys, numSamples)` is the view.
+Synthetic data needs only keys: `initTraceKeys()` gives a trace with every key unknown (NaN for
+the floating-point keys, `tsUnknown` for the status), and you fill in what the processing reads.
+`rowsOf(keys, numSamples)` is the view.
 
 ```nim
 import parseSEG, processSEG

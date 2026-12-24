@@ -726,12 +726,11 @@ proc writeStack*[T](path: string, res: StackResult[T],
   ## `SegyOutputOptions(revision: ...)` still says stack). `openSeismic`
   ## reads the keys back. Each trace is `stackKeys` with `stackOverrides`.
   ##
-  ## Returns the writer's diagnostics: a failed rename of the finished
-  ## file into place is a fatal entry there, not a raise (check
-  ## `isFatal`). Raises `ValueError` for `opts` the writer refuses or an
-  ## empty stack, `SegFormatError` for a value the sample format cannot
-  ## hold, `IOError` when the output cannot be created or written; no
-  ## output is left on a raise.
+  ## Returns the writer's diagnostics, which hold warnings only: every failure
+  ## raises. Raises `ValueError` for `opts` the writer refuses or an empty stack,
+  ## `SegFormatError` for a value the sample format cannot hold, `IOError` when
+  ## the output cannot be created, written or moved into place; no output is
+  ## left on a raise.
   if res.data.rank != 2 or res.data.size == 0 or res.fold.shape != res.data.shape:
     raise newException(ValueError, "writeStack: an empty or inconsistent stack")
   let bins = res.data.shape[0]
