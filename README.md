@@ -41,6 +41,8 @@ with no hidden allocation and no hidden threads.
   shapes), generated or recorded pilots (resampling, instrument filters, SEG-Y sweep
   headers), correlation and sweep deconvolution, vertical and diversity stacking of
   repeated sweeps, and continuous node recordings cut into records at shot times.
+  Geophone correction restores low-frequency gain and phase on raw or correlated traces
+  with a configurable lift limit.
 - **Vibrator QC:** a unit's reference, ground force, mass and baseplate signals against
   sweep time (phase, fundamental and peak force, frequency, each harmonic, THD), their
   correlation with the reference (envelope, spectrum, phase), comparisons, a time-frequency

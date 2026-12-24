@@ -14,6 +14,8 @@
   a test keeps its Nim version and system packages in step with CI.
 - Docker build instructions pass the host user's UID and GID, including when those IDs
   are already in use in the base image.
+- `GeophonePlan` restores a velocity geophone's low-frequency gain and phase with a
+  configurable lift limit, a smooth low cut, and a margin in milliseconds.
 
 ## 0.20.0
 

@@ -1,0 +1,182 @@
+## Geophone response and restoration on synthetic traces.
+## Seen fail with a unity response, correction disabled, and stale FFT padding.
+
+import std/[assertions, complex, math, strutils]
+import processSEG
+import utils/allocs
+
+const
+  NaturalHz = 15.0
+  Damping = 0.70
+
+func model(hz: float64): Complex64 =
+  let r = hz / NaturalHz
+  complex(-r * r, 0.0) / complex(1 - r * r, 2 * Damping * r)
+
+proc recorded(x: openArray[float64], dtMs: float64): seq[float64] =
+  # Put the synthetic velocity trace through the independent analytic H.
+  let n = nextFastLen(2 * x.len)
+  let fft = initFftPlan(float64, n)
+  var ws = initWorkspace()
+  ws.reserve(fft.workspaceSize(batched = false))
+  var padded = newSeq[float64](n)
+  var re = newSeq[float64](fft.bins)
+  var im = newSeq[float64](fft.bins)
+  for i, v in x: padded[i] = v
+  fft.forward(padded, re, im, ws)
+  for k in 0 ..< fft.bins:
+    let v = complex(re[k], im[k]) * model(float64(k) * 1000 / (dtMs * float64(n)))
+    re[k] = v.re
+    im[k] = v.im
+  fft.inverse(re, im, padded, ws)
+  padded.setLen(x.len)
+  result = padded
+
+proc checkSweep(lowestHz, topHz: float64, after: bool) =
+  const
+    DtMs = 2.0
+    Count = 12500
+    Arrival = 2000
+  let pilot = generatePilot(linearSweep(lowestHz, topHz, 12000, DtMs,
+    taper = initSweepTaper(700, 500)))
+  var velocity = newSeq[float64](Count)
+  for i, v in pilot.samples: velocity[i + Arrival] = v
+  var x = recorded(velocity, DtMs)
+  let corr = initCorrelationPlan(float64, pilot, DtMs, Count)
+  let plan = initGeophonePlan(float64, initGeophone(NaturalHz, Damping), DtMs,
+    (if after: corr.outSamples else: Count), lowestHz, limitDb = Inf)
+  var ws = initWorkspace()
+  ws.reserve(max(corr.workspaceSize, plan.workspaceSize))
+  var y = newSeq[float64](corr.outSamples)
+  if after:
+    corr.correlateInto(x, y, ws)
+    plan.applyGeophone(y, ws)
+  else:
+    plan.applyGeophone(x, ws)
+    corr.correlateInto(x, y, ws)
+  var peak = 0
+  for i, v in y:
+    if abs(v) > abs(y[peak]): peak = i
+  let name = $(lowestHz, topHz, after)
+  doAssert peak == Arrival, "restored sweep peak time " & name & ": " & $peak
+  doAssert abs(y[peak] - 1) <= (if lowestHz == 2: 0.005 else: 0.01),
+    "restored sweep peak and sign " & name & ": " & $y[peak]
+
+proc toneGain(lowestHz, hz, limitDb: float64): Complex64 =
+  const DtMs = 2.0
+  const N = 8000
+  let omega = 2 * PI * hz * DtMs / 1000
+  var x = newSeq[float64](N)
+  for i in 0 ..< N: x[i] = cos(omega * float64(i))
+  let plan = initGeophonePlan(float64, initGeophone(NaturalHz, Damping),
+    DtMs, N, lowestHz, limitDb)
+  var ws = initWorkspace()
+  ws.reserve(plan)
+  plan.applyGeophone(x, ws)
+  for i in 2000 ..< 6000:
+    let phase = omega * float64(i)
+    result += complex(cos(phase), -sin(phase)) * (x[i] / 2000)
+
+template rejects(phrase: string, body: untyped) =
+  block:
+    var reason = ""
+    try:
+      body
+    except ValueError as e:
+      reason = e.msg
+    doAssert phrase in reason, "expected ValueError mentioning " & phrase & ", got " & reason
+
+proc main*() =
+  let g = initGeophone(NaturalHz, Damping)
+  block responseFormula:
+    for hz in [2.0, 5, 15, 30]:
+      let want = model(hz)
+      let got = g.response(hz)
+      doAssert abs(got.gain - abs(want)) < 1e-12, "velocity gain at " & $hz
+      doAssert abs(got.phaseRad - phase(want)) < 1e-12, "velocity phase at " & $hz
+      doAssert abs(g.correctionLiftDb(hz, 2, Inf) + 20 * log10(abs(want))) < 1e-12,
+        "live lift at " & $hz
+    doAssert g.response(0).gain == 0 and g.response(0).phaseRad == PI
+    doAssert abs(initGeophone(15, 0.2).response(15).gain - 2.5) < 1e-12
+    doAssert abs(initGeophone(15, 2).response(15).gain - 0.25) < 1e-12
+  block cutAndLimit:
+    doAssert g.correctionLiftDb(0, 2, Inf) == -Inf
+    doAssert g.correctionLiftDb(1, 2, Inf) == -Inf
+    doAssert abs(toneGain(4, 1, Inf)) < 0.002, "below half the cutoff"
+    let half = toneGain(4, 3, Inf)
+    doAssert abs(half * model(3) - complex(0.5, 0.0)) < 0.002, "sin-squared transition"
+    for limit in [0.0, 20, 40, Inf]:
+      let got = toneGain(2, 2, limit)
+      let want = min(pow(10.0, limit / 20), 1 / abs(model(2)))
+      doAssert abs(abs(got) / want - 1) < 0.005, "applied correction limit " & $limit
+      doAssert abs(phase(got) + phase(model(2))) < 0.005, "phase under limit " & $limit
+      doAssert abs(g.correctionLiftDb(2, 2, limit) - 20 * log10(want)) < 1e-12,
+        "live lift limit " & $limit
+    doAssert abs(toneGain(15, 15, Inf) * model(15) - complex(1.0, 0.0)) < 0.004,
+      "cutoff at resonance"
+    doAssert abs(toneGain(20, 20, Inf) * model(20) - complex(1.0, 0.0)) < 0.004,
+      "cutoff above resonance"
+  block sweepCorrelation:
+    for after in [false, true]:
+      checkSweep(2, 80, after)
+      checkSweep(1, 11, after)
+  block tracesAndWorkspace:
+    let plan = initGeophonePlan(float32, g, 1.25, 173, 0.05)
+    doAssert plan.requiredMargin == 38400 and plan.marginMs == 48000, "margin at low cutoff"
+    var ws = initWorkspace()
+    ws.reserve(plan)
+    var previous: array[173, float32]
+    previous[87] = 1
+    plan.applyGeophone(previous, ws)
+    var x: array[173, float32]
+    doAssert allocsIn(plan.applyGeophone(x, ws)) == 0, "restoration allocated"
+    for v in x: doAssert v == 0, "zero trace"
+    var short = [10.0'f32]
+    plan.applyGeophone(short, ws)
+    doAssert short == [0.0'f32], "one sample is entirely trend"
+    var empty: array[0, float32]
+    plan.applyGeophone(empty, ws)
+    let highCutoff = initGeophonePlan(float32, initGeophone(15, 2), 5, 131, 99.9)
+    ws.reserve(highCutoff)
+    for i in 0 ..< 131: x[i] = (if i mod 2 == 0: 1.0'f32 else: -1.0'f32)
+    highCutoff.applyGeophone(x.toOpenArray(0, 130), ws)
+    doAssert abs(x[65]) > 0.5, "cutoff near Nyquist"
+    for bad in [NaN, Inf, -Inf]:
+      x[40] = float32(bad)
+      highCutoff.applyGeophone(x.toOpenArray(0, 130), ws)
+      for i in 0 ..< 131: doAssert x[i].isNaN, "nonfinite sample affects its row"
+    var plain, sloped: array[512, float64]
+    let p = initGeophonePlan(float64, g, 4, plain.len, 5)
+    ws.reserve(p)
+    for i in 0 ..< plain.len:
+      plain[i] = cos(float64(i) * 0.2)
+      sloped[i] = plain[i] + 12 + 0.04 * float64(i)
+    p.applyGeophone(sloped, ws)
+    p.applyGeophone(plain, ws)
+    for i in 0 ..< plain.len:
+      doAssert abs(sloped[i] - plain[i]) < 1e-10, "remove offset and slope before padding"
+  block validation:
+    rejects("natural frequency"): discard initGeophone(NaN, 0.7)
+    rejects("0.70 for 70%"): discard initGeophone(15, 70)
+    rejects("damping"): discard initGeophone(15, 0)
+    rejects("initGeophone"): discard default(Geophone).response(2)
+    rejects("finite and nonnegative"): discard g.response(-1)
+    rejects("lowest frequency"): discard g.correctionLiftDb(2, 0)
+    rejects("lift limit"): discard g.correctionLiftDb(2, 2, NaN)
+    rejects("sample interval"): discard initGeophonePlan(float32, g, 0, 10, 2)
+    rejects("above Nyquist"): discard initGeophonePlan(float32, g, 4, 10, 126)
+    rejects("trace length"): discard initGeophonePlan(float32, g, 4, 0, 2)
+    rejects("zero padding"): discard initGeophonePlan(float32, g, 4, 10, 1e-100)
+    rejects("gain overflows"): discard initGeophonePlan(float32, initGeophone(1e40, 0.7),
+      4, 10, 2, Inf)
+    var ws = initWorkspace()
+    var x = [1.0'f32, 0]
+    doAssertRaises AssertionDefect:
+      var empty: array[0, float32]
+      default(GeophonePlan[float32]).applyGeophone(empty, ws)
+    let p = initGeophonePlan(float32, g, 4, 1, 2)
+    ws.reserve(p)
+    doAssertRaises AssertionDefect:
+      p.applyGeophone(x, ws)
+
+when isMainModule: main()

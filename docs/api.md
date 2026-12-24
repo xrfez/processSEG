@@ -284,6 +284,17 @@ auxiliary rows go to volts (`scaleAuxiliary`); failed rows are not touched. Guid
 | `plan.requiredMargin`, `plan.samples`, `plan.nfft`, `plan.spec`, `plan.dtMs`, `plan.binHz`, `plan.gainAt(k)`, `plan.workspaceSize` | Its margin `L`, size and response. |
 | `applyFilter(plan, x \| b, meta \| samples, meta, ws)` | Filter one trace, or the live rows in place (`lanesFor` at a time). |
 
+## filter/geophone — velocity response restoration
+
+| Proc | What |
+|---|---|
+| `Geophone`, `initGeophone(naturalHz, damping)` | Natural frequency (finite and positive, Hz) and the damping as wired, greater than 0 and at most 2. Enter `0.70` for 70% of critical damping. Invalid values raise `ValueError`. |
+| `response(g, hz): GeophoneResponse` | Linear amplitude ratio (`gain`) and phase in radians (`phaseRad`, positive for a lead) at finite, nonnegative Hz. DC has zero gain and the limiting phase of π. |
+| `correctionLiftDb(g, hz, lowestHz, limitDb = 40)` | The correction in dB, including the sin² transition between half the lowest frequency and the lowest frequency. Returns `-Inf` in the cut band. `Inf` disables the limit. |
+| `GeophonePlan[T]`, `initGeophonePlan(T, g, dtMs, samples, lowestHz, limitDb = 40)` | A complex frequency response for float32 or float64 traces up to `samples` long. `lowestHz` must be positive and at most Nyquist. The limit is nonnegative. The Nyquist bin uses the real part of the correction. |
+| `geophoneMargin(dtMs, lowestHz)`, `plan.requiredMargin`, `plan.marginMs`, `plan.workspaceSize` | Context at each end in samples and in ms, based on 2.4 cycles at the lowest frequency, rounded up to whole samples. Reserve scratch once per worker. |
+| `applyGeophone(plan, x, ws)` | Correct one trace in place with reserved scratch. Remove the least-squares line, zero-pad each end by at least the margin, apply the inverse phase and limited gain, and return the original sample count. A nonfinite sample makes its trace NaN. An empty trace is left as it is. |
+
 ## filter/iir: `IirPlan` (Butterworth biquads)
 
 | Proc | What |
