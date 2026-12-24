@@ -4,6 +4,7 @@
 ## The seeded reference caught using the first x difference for an odd median.
 ## The count assertions fail with either factor's count or either compared field
 ## omitted, and with a nonzero count for a rejected factor.
+## Raising the relative tolerance to 0.0101 accepted a pair just outside 1%.
 
 import std/[algorithm, assertions, math, random]
 import processSEG
@@ -97,6 +98,8 @@ proc main*() =
     doAssert scaled(survey, 3.28084).x == 100, "unit boundary fixture scales to exactly 100"
     doAssert positionUnitMismatch([StationPosition(x: 101)], [survey]).kind == pumHeaderFeet,
       "the one-percent boundary is inclusive"
+    doAssert positionUnitMismatch([StationPosition(x: 101.001)], [survey]).kind == pumNone,
+      "a station just outside one percent must be rejected"
     doAssert positionUnitMismatch([StationPosition(x: 100.8, y: 0.8)], [survey]).kind == pumNone,
       "the one-percent bound is a radial distance"
 
