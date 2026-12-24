@@ -433,10 +433,12 @@ For the viewer:
 - **On opening a file**, show `f.scaleReport(traces)` for one record's traces (what the
   headers say, grouped per channel set or per distinct header combination) so the user can
   check it against the recorder's and the sensor's documentation before choosing a table.
-  For a SEG-Y trace whose physical value unit contradicts its transduction constant,
-  the report gives the reason and `fileScalesInto` supplies an unset `FileScale` for that
-  trace. Calibration can still resolve the row from applicable table rules.
-  It reads the headers of every trace it is given: a record, not the whole file.
+  A SEG-Y trace whose value unit is Pa, m/s, m/s² or N contradicts itself when its
+  transduction constant is finite, not zero, and in another of these units, or in the same unit and not 1: the
+  report gives the reason and `fileScalesInto` supplies an unset `FileScale` for that
+  trace. Calibration can still resolve the row from applicable table rules. A constant in
+  V, mV or any other unit code leaves the trace's physical scale as it is.
+  The report reads the headers of every trace it is given: ask for a record, not the whole file.
 - **Per raw cache entry**, fill the column once, when the chunk arrives:
   `f.fileScalesInto(c.rows, entry.scales)`, and build metas with `chunkMeta(c, scales =
   entry.scales)`. Keep the column with the entry, like `failedRows`; refill it after a

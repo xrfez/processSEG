@@ -34,14 +34,17 @@
 ##   is 2^−N), 203-204 (the trace value unit), 205-212 (the transduction
 ##   constant `C`, mantissa × 10^exponent, and its units). A count is
 ##   `2^−N` of the value unit. A value unit of Pa, m/s, m/s² or N makes
-##   the samples already physical (`FileScale.physical`). A zero or
-##   nonfinite `C`, or one without a stated unit, leaves that scale in
-##   effect. A stated `C` of 1 in the same unit agrees with it. All other
-##   stated constants leave the trace without a usable header scale, and
-##   `scaleReport` explains the contradiction. A value unit of 0 (unknown)
-##   is volts only when N ≠ 0 (Rev 1 defines N as the LSB in volts). The
-##   standard reads headers that are all zero as volts. Here they are **unknown**, since that is
-##   what an unfilled header looks like. For traces without an already
+##   the samples already physical (`FileScale.physical`). `C` contradicts
+##   that value unit when its own unit is another one of Pa, m/s, m/s² and
+##   N, or the same unit with `C` other than 1: the trace then has no usable
+##   header scale, and `scaleReport` says why. Any other `C` leaves the
+##   scale in effect: one in V or mV (taken as the sensor's sensitivity,
+##   which can hold beside a physical value unit, and is not read into
+##   `FileScale.sensitivity`), one in any other unit code, and one that is
+##   zero or not finite. A value unit of 0 (unknown) is volts only when
+##   N ≠ 0 (Rev 1 defines N as the LSB in volts). The standard reads
+##   headers that are all zero as volts. Here they are **unknown**, since
+##   that is what an unfilled header looks like. For traces without an already
 ##   physical value unit, the conversion applies N before C. This order
 ##   is an assumption for Rev 1. `C` in Pa, m/s, m/s² or N gives the
 ##   sensitivity `v / C` (V per unit, `v` the volts of one value unit), or,
@@ -164,7 +167,10 @@ func segyScale(n, valueUnit, mantissa, exponent, units: float64): tuple[
   let q = segyQuantity(vu)
   let c = mantissa * pow(10.0, exponent)
   if q != auRecorded:
-    if abs(c).positive and abs(units).positive and (units != valueUnit or c != 1):
+    # A constant to volts can be the sensor's sensitivity, and other unit codes
+    # name no quantity known here: neither contradicts the value unit.
+    let tq = segyQuantity(int(units))
+    if abs(c).positive and tq != auRecorded and (tq != q or c != 1):
       result.reason = "trace value unit contradicts the transduction constant"
     else:
       result.scale = FileScale(descale: base, sensitivity: NaN, unit: q, physical: true)

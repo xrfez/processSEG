@@ -711,10 +711,11 @@ The last time a trace's signal is still up, in ms. `blockLevels` is the largest 
 ## filescales: what a file says about its scale
 
 For SEG-Y, a trace value unit of Pa, m/s, m/s² or N gives `2^−N` of that unit per
-count. A zero or nonfinite transduction constant, or one without a stated unit, leaves
-that scale in effect. A constant of 1 in the same unit agrees with it. Every other
-stated constant contradicts the value unit. The trace then gets `initFileScale()`,
-and `scaleReport` includes the reason.
+count. The transduction constant contradicts that value unit when its own unit is another
+one of these four, or the same unit with a constant other than 1. The trace then gets
+`initFileScale()`, and `scaleReport` includes the reason. Any other constant leaves the
+scale in effect: one in V or mV (taken as the sensor's sensitivity, and not read into
+`FileScale.sensitivity`), one in any other unit code, and one that is zero or not finite.
 
 | Proc | What |
 |---|---|

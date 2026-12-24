@@ -3,10 +3,11 @@
 ## parseSEG; a prefetch chunk calibrated from its file's factors; SEG-Y
 ## written with `segyUnitOverrides` read back as physical; the cost of a
 ## Rev 3 column.
-## The SEG-Y conflict cases fail if the physical value unit wins without
-## checking the transduction constant and its unit.
+## The SEG-Y conflict cases were seen to fail with the physical value unit
+## winning unchecked, with every stated constant but 1 in the same unit taken
+## as a contradiction, and with each condition of the check removed alone.
 
-import std/[assertions, math, monotimes, options, os, strutils, times]
+import std/[assertions, math, monotimes, options, os, random, strutils, times]
 import parseSEG, processSEG
 import processSEG/filescales {.all.}
 import utils/calibfiles
@@ -150,21 +151,35 @@ proc main*() =
   block segy_transduction:
     type ScaleCase = object
       header: SegyCase
-      unit: AmplitudeUnit
+      unit: AmplitudeUnit # auRecorded: the headers contradict each other
 
     let cases = [
+      # Another physical quantity.
       ScaleCase(header: SegyCase(valueUnit: 6, mantissa: 2, units: 7), unit: auRecorded),
-      ScaleCase(header: SegyCase(n: 3, valueUnit: 1, units: 7), unit: auPressure),
+      ScaleCase(header: SegyCase(valueUnit: 1, mantissa: 1, units: 6), unit: auRecorded),
+      ScaleCase(header: SegyCase(valueUnit: 7, mantissa: 1, units: 8), unit: auRecorded),
+      ScaleCase(header: SegyCase(n: 4, valueUnit: 8, mantissa: -3, units: 1), unit: auRecorded),
+      # The same unit: only a constant of 1 agrees.
+      ScaleCase(header: SegyCase(valueUnit: 6, mantissa: 2, units: 6), unit: auRecorded),
+      ScaleCase(header: SegyCase(valueUnit: 8, mantissa: -1, units: 8), unit: auRecorded),
       ScaleCase(header: SegyCase(n: 1, valueUnit: 6, mantissa: 10, exponent: -1, units: 6),
         unit: auVelocity),
-      ScaleCase(header: SegyCase(valueUnit: 7, mantissa: 2), unit: auAcceleration),
+      # Zero, or too large for a float64.
+      ScaleCase(header: SegyCase(n: 3, valueUnit: 1, units: 7), unit: auPressure),
       ScaleCase(header: SegyCase(valueUnit: 8, mantissa: 1, exponent: 400, units: 7),
         unit: auForce),
-      ScaleCase(header: SegyCase(valueUnit: 1, mantissa: 1, units: 6), unit: auRecorded),
-      ScaleCase(header: SegyCase(valueUnit: 6, mantissa: 2, units: 6), unit: auRecorded),
-      ScaleCase(header: SegyCase(valueUnit: 7, mantissa: 2, units: 2), unit: auRecorded),
-      ScaleCase(header: SegyCase(valueUnit: 8, mantissa: -1, units: 8), unit: auRecorded),
-      ScaleCase(header: SegyCase(valueUnit: 8, mantissa: 1, units: -1), unit: auRecorded)]
+      # To volts or millivolts: the sensor's sensitivity.
+      ScaleCase(header: SegyCase(valueUnit: 7, mantissa: 20, units: 2), unit: auAcceleration),
+      ScaleCase(header: SegyCase(n: 2, valueUnit: 6, mantissa: 20, units: 3), unit: auVelocity),
+      # Unknown, "other", A, m, W, and codes outside the table.
+      ScaleCase(header: SegyCase(valueUnit: 7, mantissa: 2), unit: auAcceleration),
+      ScaleCase(header: SegyCase(valueUnit: 8, mantissa: 2, units: -1), unit: auForce),
+      ScaleCase(header: SegyCase(valueUnit: 7, mantissa: 2, units: 4), unit: auAcceleration),
+      ScaleCase(header: SegyCase(valueUnit: 6, mantissa: 2, units: 5), unit: auVelocity),
+      ScaleCase(header: SegyCase(valueUnit: 1, mantissa: 2, units: 9), unit: auPressure),
+      ScaleCase(header: SegyCase(valueUnit: 7, mantissa: 2, units: -2), unit: auAcceleration),
+      ScaleCase(header: SegyCase(valueUnit: 7, mantissa: 2, units: 10), unit: auAcceleration),
+      ScaleCase(header: SegyCase(valueUnit: 7, mantissa: 2, units: 300), unit: auAcceleration)]
 
     var expected: array[cases.len, FileScale]
     var failures: seq[string] = @[]
@@ -200,7 +215,7 @@ proc main*() =
       let log = w.close()
       doAssert log.len == 0, $log[0]
       var f = openSeismic(path, keys = true)
-      let order = [2, 0, 3, 0]
+      let order = [6, 0, 9, 0]
       var picked: array[order.len, FileScale]
       f.fileScalesInto(order, picked)
       for i, trace in order:
@@ -228,6 +243,121 @@ proc main*() =
       f.close()
       removeFile(path)
     doAssert failures.len == 0, failures.join("\n")
+
+  block segy_transduction_resolved:
+    # Through a calibration: a constant to volts beside m/s² keeps 1 m/s² per
+    # count, a conflict only against a rule; contradicting headers give no
+    # factor, so the row is unresolved, or a rule's.
+    let path = getTempDir() / "processseg_cal_resolved.sgy"
+    var w = openSeismicWriter(path, SegyOutputOptions())
+    var k = initTraceKeys()
+    k.intervalUs = 2000
+    k.t0Ms = 0
+    k.status = tsLive
+    for (constant, units) in [(20, 2), (20, 6)]:
+      w.writeTrace(k, [1'f32, -1'f32], [headerOverride("trace.traceValueUnit", 7),
+        headerOverride("trace.transductionMantissa", constant),
+        headerOverride("trace.transductionUnits", units)])
+    let log = w.close()
+    doAssert log.len == 0, $log[0]
+    var f = openSeismic(path, keys = true)
+    let scales = scalesOf(f)
+    let meta = chunkMeta(f, 0 ..< f.len, scales = scales)
+    var rc = newSeq[RowCalibration](f.len)
+    let bare = initCalibrationPlan(initCalibration()).resolveInto(meta, rc)
+    doAssert rc[0].status == csConverted and rc[0].factor == 1 and rc[0].unit == auAcceleration
+    doAssert rc[0].sensitivityFrom == fsFile and not rc[0].conflict
+    doAssert rc[1].status == csUnresolved and rc[1].factor.isNaN
+    doAssert bare.converted == 1 and bare.unresolved == 1 and bare.conflicts == 0, $bare
+    let rule = CalibrationRule(descale: descale(1, duMicroVPerCount),
+      sensitivity: sensitivity(20, suVPerMPerS))
+    let ruled = initCalibrationPlan(initCalibration([rule])).resolveInto(meta, rc)
+    doAssert rc[0].factor == 1 and rc[0].unit == auAcceleration and rc[0].conflict
+    doAssert closeTo(rc[1].factor, 1e-6 / 20) and rc[1].unit == auVelocity
+    doAssert rc[1].sensitivityFrom == fsRule and ruled.conflicts == 1, $ruled
+    f.close()
+    removeFile(path)
+
+  block segy_random_headers:
+    # Against the reading of 0.20.0, bit for bit: the two kinds of
+    # contradiction are the only differences.
+    func quantity(code: int): AmplitudeUnit =
+      case code
+      of 1: auPressure
+      of 6: auVelocity
+      of 7: auAcceleration
+      of 8: auForce
+      else: auRecorded
+
+    func usable(x: float64): bool = x > 0 and x < Inf
+
+    func scale0200(n, valueUnit, mantissa, exponent, units: float64): FileScale =
+      # `segyScale` of 0.20.0.
+      result = initFileScale()
+      let base = pow(2.0, -n)
+      let q = quantity(int(valueUnit))
+      if q != auRecorded:
+        result = FileScale(descale: base, sensitivity: NaN, unit: q, physical: true)
+      else:
+        let volts = case int(valueUnit)
+          of 2: 1.0
+          of 3: 1e-3
+          of 0: (if n != 0: 1.0 else: NaN)
+          else: NaN
+        if not volts.isNaN: result.descale = base * volts
+        let c = mantissa * pow(10.0, exponent)
+        if c.usable:
+          let tu = int(units)
+          let tq = quantity(tu)
+          if tq != auRecorded:
+            if volts.isNaN:
+              (result.descale, result.unit, result.physical) = (base * c, tq, true)
+            else:
+              (result.sensitivity, result.unit) = (volts / c, tq)
+          elif tu in [2, 3]:
+            result.descale = base * c * (if tu == 2: 1.0 else: 1e-3)
+
+    var r = initRand(20)
+    proc unitCode(r: var Rand): int =
+      if r.rand(9) == 0: r.rand(-32768 .. 32767) else: r.rand(-2 .. 11)
+    var otherUnit, otherConstant, same = 0
+    for i in 0 ..< 200_000:
+      let n = (if r.rand(1) == 0: 0 else: r.rand(-40 .. 40))
+      let valueUnit = r.unitCode
+      let units = (if r.rand(3) == 0: valueUnit else: r.unitCode)
+      var mantissa, exponent = 0
+      case r.rand(4)
+      of 0: discard
+      of 1: # 1, written with any mantissa that can
+        exponent = -r.rand(9)
+        mantissa = 10 ^ (-exponent)
+      of 2: # beyond a float64, either way
+        mantissa = r.rand(-9 .. 9)
+        exponent = r.sample([-32768, -400, 400, 32767])
+      of 3:
+        mantissa = r.rand(-3 .. 3)
+        exponent = r.rand(-1 .. 1)
+      else:
+        mantissa = r.rand(int(int32.low) .. int(int32.high))
+        exponent = r.rand(-12 .. 12)
+      let stated = mantissa != 0 and abs(exponent) < 400 and
+        quantity(valueUnit) != auRecorded and quantity(units) != auRecorded
+      let isOne = exponent in -9 .. 0 and mantissa == 10 ^ (-exponent)
+      let got = filescales.segyScale(float64(n), float64(valueUnit), float64(mantissa),
+        float64(exponent), float64(units))
+      let header = SegyCase(n: n, valueUnit: valueUnit, mantissa: mantissa,
+        exponent: exponent, units: units)
+      if stated and (units != valueUnit or not isOne):
+        if units != valueUnit: inc otherUnit
+        else: inc otherConstant
+        doAssert sameScale(got.scale, initFileScale()) and got.reason.len > 0, $header
+      else:
+        inc same
+        let old = scale0200(float64(n), float64(valueUnit), float64(mantissa),
+          float64(exponent), float64(units))
+        doAssert sameScale(got.scale, old) and got.reason.len == 0, $header & ": " & $got
+    doAssert otherUnit > 1000 and otherConstant > 1000 and same > 100_000,
+      $(otherUnit, otherConstant, same)
 
   block seg2:
     writeSeg2()
