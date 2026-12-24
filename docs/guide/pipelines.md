@@ -73,11 +73,50 @@ flow.delete(0)
 - `plan.apply(samples, meta, ws)` runs in place, for batch jobs without a raw cache. `ws`
   must hold `plan.workspaceSize`: `apply` never grows it.
 
+## Geophone correction
+
+Use `geophoneOp` ahead of mutes, filters and gain. Supply the natural frequency and
+fractional critical damping as wired, and an index for each source trace. In the example,
+trace 0 uses the 15 Hz geophone, trace 1 is left alone, and trace 2 uses the 10 Hz geophone.
+The same table works when chunks select the traces in a different order.
+
+```nim
+import processSEG
+
+let sensors = [initGeophone(15, 0.70), initGeophone(10, 0.60)]
+let rowRules = [1'u8, 0, 2]
+let flow = initPipeline([geophoneOp(sensors, rowRules, lowestHz = 2, limitDb = 40)])
+let plan = flow.compile(float32, dtMs = 2, samples = 2001)
+doAssert plan.requiredMargin == 600
+```
+
+The index is keyed by `meta.rows.traceOf(row)`. Use zero for any trace with an unknown
+or inapplicable response. The list must reach every row the plan is applied to: `apply`
+raises `ValueError`, before any row changes, for a row whose trace lies past its end. A
+longer list is fine, so one list for the whole file serves every chunk. Identified
+hydrophones, accelerometers, dead, auxiliary and failed rows are left alone even when
+assigned a sensor. The operation preserves samples past each trace's live length. The
+least-squares line of a corrected trace is removed and not restored.
+
+Use the lowest useful frequency of the signal. For a generated pilot this is the lower
+of its two sweep endpoints. With a recorded pilot or no known lower bound, supply the
+frequency explicitly. The gain tapers to zero between that frequency and half of it.
+The limit caps amplitude gain while the correction still restores phase. Noise is raised
+as much as the signal. The correction has been tried on synthetic traces only, not on a
+field record.
+
+Apply correction before correlation when you have the raw record. For a file that
+arrives correlated, the cut at zero lag has already removed part of the wavelet at
+early arrivals. Allow context at each end, as given by `GeophonePlan.marginMs`, when
+correcting a cropped trace. On synthetic white noise, a trace cropped with that context
+had an rms error of 0.4 to 2.3 % with a 40 dB limit, up to 3.9 % from 1 Hz with no limit,
+and under 0.5 % with twice the context. A single short window can be further off.
+
 ## Zoom windows
 
-Filters and AGC need context beyond the samples on screen. `requiredMargin` is the number
-of samples to decode on each side (the sum of the filters' impulse lengths and the half
-AGC windows), and `decodeWindow` widens the shown range by it, clamped to the trace. The
+Filters, geophone correction and AGC need context beyond the samples on screen.
+`requiredMargin` gives the total context in samples on each side, and `decodeWindow`
+widens the shown range by it, clamped to the trace. The
 `Pipeline` gives the margin without compiling, so you can size the decode before building
 the plan for the window's width; a plan also takes any block narrower than its
 `samples`, so one compiled for whole traces works on a window too.

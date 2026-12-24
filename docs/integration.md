@@ -253,13 +253,15 @@ flow[2].agc.windowMs = 300                # a slider moved: edit the op, recompi
 - **Ops** are plain data: an `Op` variant built by `calibrateOp`, `uncalibrateOp`,
   `demeanOp`, `detrendOp`, `scaleOp`, `gainDbOp`, `clipOp`, `polarityOp`, `muteTopOp`,
   `muteBottomOp`, `filterOp` (`bandPassOp` for the common case), `iirOp`, `agcOp`,
-  `normalizeOp` and `gainCurveOp`.
+  `normalizeOp`, `gainCurveOp` and `geophoneOp`.
   Their parameters are grouped per kind (`op.agc.windowMs`, `op.filter.spec`,
   `op.mute.taperMs`) and edited in place; asking an op for another kind's parameters
   raises `ValueError` (test `op.kind` when the user can reorder the flow). A `Pipeline`
   supports `add`, `insert`,
   `delete`, `[]`, `[]=`, `len` and `items`. Nothing is checked until `compile`, whose
-  `ValueError` names the op (`op 1 (opFilter): ...`).
+  `ValueError` names the op (`op 1 (opFilter): ...`). The rules of a `geophoneOp` are one
+  per source trace, 0 to leave it alone: `apply` raises `ValueError`, before any row
+  changes, when the list ends before a row's trace.
 - **Order and cache.** `apply` runs every op on a tile of rows (about 256 KB) while it is
   in cache, then moves on. A per-panel normalization needs the whole panel, so it splits
   the plan into parts; its factor is applied at the start of the next part.
@@ -323,19 +325,21 @@ flow[2].agc.windowMs = 300                # a slider moved: edit the op, recompi
 
 ## Sample windows and edge effects
 
-Filters and AGC need context beyond the samples on screen. A zoomed view that decodes
-only samples `a..b` would show edge artefacts at both ends of the window.
+Filters, geophone correction and AGC need context beyond the samples on screen. A zoomed
+view that decodes only samples `a..b` would show edge artefacts at both ends of the window.
 
 - `plan.requiredMargin` gives the extra samples to decode on each side: the sum of the
-  filters' impulse-response lengths and the half AGC windows. `flow.requiredMargin(dtMs)`
-  gives the same number from the `Pipeline` without compiling it.
+  filters' impulse-response lengths, the geophone corrections' margins (2.4 cycles at the
+  lowest frequency) and the half AGC windows. `flow.requiredMargin(dtMs)` gives the same
+  number from the `Pipeline` without compiling it.
 - `decodeWindow(a .. b, m, traceLen)` is `max(0, a − m) .. min(traceLen − 1, b + m)`.
   The viewer decodes it (the prefetcher's `firstSample` and `cols`, or
   `readTracesInto`'s sample window; columns past a shorter trace's end come back zero
   and are outside its live length), builds the meta (`chunkMeta(c)` picks up
   `c.firstSample`), processes, and draws columns `a − w.a .. b − w.a`.
 
-At the true ends of a trace, processSEG does the edge handling itself:
+At the true ends of a trace, a filter does the edge handling itself (`geophoneOp` also
+removes the line and pads with zeros, but does not add the line back):
 
 1. remove the mean or a linear trend;
 2. pad each end for as long as the filter's impulse response: with zeros under a low-cut
@@ -385,7 +389,9 @@ for a 4-8-60-80 Hz band-pass, 0.06 % for a 0.5–1 Hz low-cut, 0.4 % for a zero-
 has a short `L` and more of the signal inside its ramp: 2.8 % on noise for 60–80 Hz at
 2 ms, 0.3 % at 1.5× the margin. Tested for FFT and IIR filters, zero and minimum phase; a
 minimum-phase margin holds 99.99 % of its causal impulse, since its whole error comes from
-the history before the window.
+the history before the window. For a geophone correction, on synthetic white noise, the rms
+error at the margin was 0.4 to 2.3 % with a 40 dB limit, up to 3.9 % from 1 Hz with no
+limit, and under 0.5 % at twice the margin; a single short window can be further off.
 
 What the margin does and does not promise:
 

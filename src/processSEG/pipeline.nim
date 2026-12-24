@@ -51,6 +51,12 @@
 ## `compile` refuses it after one, and a second calibration op.
 ## `plan.amplitudeUnits` says how to label the output.
 ##
+## **Geophone correction.** `geophoneOp` selects a geophone by source trace
+## index. Use it before other filters and mutes. Its list has an entry for
+## every row, 0 to leave one alone; `apply` refuses a list that ends before
+## a row's trace. Identified hydrophones, accelerometers and auxiliary
+## traces are left alone whatever their entry.
+##
 ## **Order and cache.** `apply` runs the ops on tiles of rows (about 256 KB
 ## of samples, a multiple of 8 rows): every op runs on one tile while it is
 ## in cache, then the next tile. For `src → dst`, a tile is copied into
@@ -59,9 +65,8 @@
 ## splits the flow there, and its factor is applied, fused, at the start of
 ## the next part.
 ##
-## **Margins.** `requiredMargin` is the sum of the ops' margins (filter
-## impulse lengths, half AGC windows): each op widens the context the next
-## one sees.
+## **Margins.** `requiredMargin` sums the filter and geophone margins and
+## the half AGC windows. Each op widens the context the next one sees.
 ##
 ## **Windows.** A plan for a zoom window is compiled for the window's width
 ## (smaller FFTs) with the record's length beside it,
@@ -84,7 +89,7 @@ import std/[atomics, math]
 import parseSEG
 import core/[basic, calibrate, mute, rows, types, workspace]
 import fft/plan
-import filter/[apply, design, iir]
+import filter/[apply, design, geophone, iir]
 import gain/[curves, gain]
 
 type
@@ -105,6 +110,7 @@ type
     opGainCurve   ## a time-variant gain (`gainCurveOp`)
     opCalibrate   ## recorded values to volts or physical units (`calibrateOp`)
     opUncalibrate ## the inverse, back to recorded values (`uncalibrateOp`)
+    opGeophone    ## per-trace geophone correction (`geophoneOp`)
 
   PlanAmplitude* = enum
     ## What a plan's output amplitudes are (`amplitudeUnits`), for input in
@@ -155,6 +161,12 @@ type
     tMinMs*, tMaxMs*: float64
       ## Endpoints in milliseconds on the trace axis. NaN upper end uses the record end.
 
+  GeophoneParams* = object
+    ## A table of sensors, indexed from 1 by the trace's correction choice.
+    geophones*: seq[Geophone]
+    rowRules*: seq[uint8] ## By `meta.rows.traceOf(row)`. 0 leaves the trace alone.
+    lowestHz*, limitDb*: float64
+
   Op* = object
     ## One operation of a `Pipeline`. Build it with the operation builders and
     ## edit its parameters through the matching accessors, for example
@@ -173,6 +185,7 @@ type
     of opNormalize: normParams: NormalizeParams
     of opGainCurve: curveParams: GainCurveParams
     of opCalibrate, opUncalibrate: calibrationParams: Calibration
+    of opGeophone: geophoneParams: GeophoneParams
 
   Pipeline* = object
     ## An ordered list of `Op`s; see the module documentation.
@@ -181,7 +194,11 @@ type
   StepKind = enum
     stDemean, stDetrend, stScale, stClip, stPolarity, stMuteTop, stMuteBottom,
     stFilter, stIir, stAgc, stNormTrace, stNormPanel, stGainCurve, stCalibrate,
-    stUncalibrate
+    stUncalibrate, stGeophone
+
+  GeophoneStep[T: SampleType] = object
+    plans: seq[GeophonePlan[T]]
+    rowRules: seq[uint8]
 
   Step[T: SampleType] = object
     case kind: StepKind
@@ -197,6 +214,7 @@ type
     of stNormTrace, stNormPanel: norm: NormalizePlan
     of stGainCurve: curve: GainCurvePlan[T]
     of stCalibrate, stUncalibrate: calib: CalibrationPlan
+    of stGeophone: geophone: GeophoneStep[T]
 
   PipelinePlan*[T: SampleType] = object
     ## A compiled `Pipeline` for one `dtMs` and trace length; see the module
@@ -253,6 +271,7 @@ accessors(norm, normParams, NormalizeParams, {opNormalize}, "normalization")
 accessors(gainCurve, curveParams, GainCurveParams, {opGainCurve}, "gain curve")
 accessors(calibration, calibrationParams, Calibration, {opCalibrate, opUncalibrate},
   "calibration")
+accessors(geophone, geophoneParams, GeophoneParams, {opGeophone}, "geophone correction")
 
 # ----------------------------------------------------------------- builders --
 
@@ -335,6 +354,19 @@ func uncalibrateOp*(cal: Calibration): Op =
   ## Compile at most one inverse calibration, before scale, gain, clip, AGC,
   ## normalization or gain curve.
   Op(tag: opUncalibrate, calibrationParams: cal)
+
+func geophoneOp*(geophones: openArray[Geophone], rowRules: openArray[uint8],
+    lowestHz: float64, limitDb = 40.0): Op =
+  ## Corrects the selected geophone traces. Each entry in `rowRules` selects
+  ## a sensor from 1 to `geophones.len`, or 0 to leave the trace alone.
+  ## Entries are in source trace order (`TraceRows.traceOf`) and must reach
+  ## every row the plan is applied to: `checkApply` and `apply` raise
+  ## `ValueError` for a row whose trace lies past the end of the list. A
+  ## longer list is fine. Auxiliary, dead, failed, identified hydrophone and
+  ## identified accelerometer rows are left alone whatever their entry. The
+  ## least-squares line of a corrected trace is removed and not restored.
+  Op(tag: opGeophone, geophoneParams: GeophoneParams(geophones: @geophones,
+    rowRules: @rowRules, lowestHz: lowestHz, limitDb: limitDb))
 
 # ----------------------------------------------------------------- pipeline --
 
@@ -449,11 +481,29 @@ proc compileOp[T](op: Op, dtMs: float64, samples, recordSamples: int): Step[T] =
   of opUncalibrate:
     Step[T](kind: stUncalibrate, calib: initCalibrationPlan(op.calibration))
 
+  of opGeophone:
+    let params = op.geophone
+    for trace, rule in params.rowRules:
+      if int(rule) > params.geophones.len:
+        raise newException(ValueError, "geophone rule " & $rule & " for trace " & $trace &
+          " is outside the table of " & $params.geophones.len & " geophones")
+    var plans = newSeqOfCap[GeophonePlan[T]](params.geophones.len)
+    for g in params.geophones:
+      plans.add initGeophonePlan(T, g, dtMs, samples, params.lowestHz, params.limitDb)
+    Step[T](kind: stGeophone, geophone: GeophoneStep[T](plans: plans, rowRules: params.rowRules))
+
 func margin[T](s: Step[T]): int =
   case s.kind
   of stFilter: s.filter.requiredMargin
   of stIir: s.iir.requiredMargin
   of stAgc: s.agc.requiredMargin
+  of stGeophone:
+    # All sensors in the stage share one cutoff and therefore one margin.
+    var padding = 0
+    for plan in s.geophone.plans:
+      padding = plan.requiredMargin
+      break
+    padding
   else: 0
 
 func workspaceSize[T](s: Step[T]): WorkspaceSize =
@@ -464,6 +514,11 @@ func workspaceSize[T](s: Step[T]): WorkspaceSize =
   of stNormTrace: s.norm.workspaceSize
   of stNormPanel: s.norm.workspaceSize # panelStatsWorkspace for a percentile
   of stGainCurve: s.curve.workspaceSize
+  of stGeophone:
+    var scratch = WorkspaceSize()
+    for plan in s.geophone.plans:
+      scratch = max(scratch, plan.workspaceSize)
+    scratch
   else: WorkspaceSize()
 
 proc compile*(p: Pipeline, T: typedesc[SampleType], dtMs: float64,
@@ -530,7 +585,8 @@ proc requiredMargin*(p: Pipeline, dtMs: float64): int =
   ## it does not depend on the trace length, so a viewer can size a zoom
   ## window's decode before building the plan for its width. Raises
   ## `ValueError` as `compile` for an op that sets a margin (a filter, an
-  ## IIR filter or an AGC); other ops are not checked here.
+  ## IIR filter, geophone correction or an AGC). For geophone correction
+  ## only the sampling interval and lowest frequency determine the margin.
   if not dtMs.finite or dtMs <= 0:
     raise newException(ValueError, "dtMs must be finite and positive, got " & $dtMs)
   for i, op in p.ops:
@@ -542,6 +598,9 @@ proc requiredMargin*(p: Pipeline, dtMs: float64): int =
       of opIir:
         result += initIirPlan(float64, op.iir.spec, dtMs, 1, op.iir.phase,
           op.iir.trend).requiredMargin
+      of opGeophone:
+        if op.geophone.geophones.len > 0:
+          result += geophoneMargin(dtMs, op.geophone.lowestHz)
       of opAgc:
         let a = op.agc
         result += initAgcPlan(a.windowMs, dtMs, 1, a.mode, a.target,
@@ -623,8 +682,9 @@ proc checkApply*[T](plan: PipelinePlan[T], src, dst: RowBlock[T],
     meta: ChunkMeta) =
   ## Checks that `plan` can be applied from `src` (no rows: in place) into
   ## `dst` with `meta`, as `apply` does before touching a sample: the shapes,
-  ## `dtMs`, the width, and that `src` and `dst` are the same block or do
-  ## not overlap. Raises `ValueError` otherwise.
+  ## `dtMs`, the width, that `src` and `dst` are the same block or do not
+  ## overlap, and that the rules of a `geophoneOp` reach every row's trace.
+  ## Raises `ValueError` otherwise.
   if plan.parts.len == 0:
     badApply("a PipelinePlan must come from compile")
   meta.checkShape(dst)
@@ -642,6 +702,13 @@ proc checkApply*[T](plan: PipelinePlan[T], src, dst: RowBlock[T],
   if dst.cols > plan.samples:
     badApply("the block has " & $dst.cols & " columns, the plan takes " &
       $plan.samples & " samples")
+  for s in plan.steps:
+    if s.kind == stGeophone:
+      for row in 0 ..< dst.len:
+        let trace = meta.rows.traceOf(row)
+        if trace >= s.geophone.rowRules.len:
+          badApply("row " & $row & " is trace " & $trace & ", past the end of the geophone " &
+            "op's list of " & $s.geophone.rowRules.len & " rules (0 leaves a trace alone)")
 
 func partCount*[T](plan: PipelinePlan[T]): int {.inline, raises: [].} =
   ## Number of sequential stages, split before each per-panel normalization
@@ -691,6 +758,16 @@ proc runStep[T](s: Step[T], b: RowBlock[T], meta: ChunkMeta,
   of stGainCurve: applyGainCurve(s.curve, b, meta, ws)
   of stCalibrate: discard calibrate(s.calib, b, meta)
   of stUncalibrate: discard uncalibrate(s.calib, b, meta)
+  of stGeophone:
+    for row in 0 ..< b.len:
+      let trace = meta.rows.traceOf(row)
+      doAssert trace < s.geophone.rowRules.len, "a row without a geophone rule: use checkApply"
+      let rule = int(s.geophone.rowRules[trace])
+      if rule != 0:
+        let keys = meta.keys(row)
+        if meta.isLive(row) and keys.sensorType notin 6'u8 .. 9'u8 and
+            keys.sensorClass != scHydrophone:
+          s.geophone.plans[rule - 1].applyGeophone(b.row(row, meta.liveSamples(row, b.cols)), ws)
 
 proc runPart*[T](plan: PipelinePlan[T], src, dst: RowBlock[T], meta: ChunkMeta, part: int,
     factor: float64, ws: var Workspace) {.raises: [].} =
@@ -743,8 +820,9 @@ proc apply*[T: SampleType](plan: PipelinePlan[T], b: RowBlock[T],
   ## Runs `plan` on the block `b` in place. `ws` must hold
   ## `plan.workspaceSize` (`ws.reserve(plan)`; an `AssertionDefect`
   ## otherwise). Raises `ValueError`, before any sample changes, when `b`
-  ## does not match `meta`, is wider than `plan.samples`, or the rows'
-  ## `dtMs` is not the plan's. Allocates nothing.
+  ## does not match `meta`, is wider than `plan.samples`, the rows' `dtMs` is
+  ## not the plan's, or a `geophoneOp` has no rule for a row's trace.
+  ## Allocates nothing.
   plan.applyBlocks(RowBlock[T](), b, meta, ws)
 
 proc apply*[T: SampleType](plan: PipelinePlan[T], src, dst: RowBlock[T],
@@ -858,9 +936,11 @@ proc appliedResponseInto*(flow: Pipeline, T: typedesc[SampleType],
   ##
   ## The impulse row is live, at `t0Ms = 0` and offset 0, with no file
   ## scales: a calibration uses the table alone, a mute sees offset 0, a gain
-  ## curve sees time from 0. Raises `ValueError` when the flow will not
-  ## compile (`dtMs`, `samples`, or an op). `hz` and `gain` have the same
-  ## length (an `AssertionDefect` otherwise).
+  ## curve sees time from 0. A geophone correction uses trace 0's rule and
+  ## removes the fitted line. Raises `ValueError` when the flow will not
+  ## compile (`dtMs`, `samples`, or an op) or a `geophoneOp` has an empty list
+  ## of rules. `hz` and `gain` have the same length (an `AssertionDefect`
+  ## otherwise).
   ##
   ## This compiles a plan on every call, so it allocates the plan and the
   ## impulse trace. The rotation state stays in registers. `ws` is grown to the

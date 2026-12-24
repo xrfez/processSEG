@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `GeophonePlan` restores a velocity geophone's low-frequency gain and phase with a
+  configurable lift limit, a smooth low cut, and a margin in milliseconds.
+  `geophoneOp` applies the correction to selected traces in a processing pipeline. Its
+  list has a rule for every row's trace, 0 to leave one alone; `apply` refuses a list that
+  ends sooner. The least-squares line of a corrected trace is removed and not restored.
+  Noise is raised as much as the signal. Tried on synthetic traces only.
 - Inspect Delaunay triangles and interpolation weights for scattered velocity
   places. Outside the hull use the nearest edge or corner.
 - Build a velocity field from those places on a line or an inline ×

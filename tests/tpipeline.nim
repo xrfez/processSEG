@@ -87,6 +87,8 @@ proc main*() =
         p.applyGainCurve(x, meta)
       of opCalibrate: discard initCalibrationPlan(op.calibration).calibrate(x, meta)
       of opUncalibrate: discard initCalibrationPlan(op.calibration).uncalibrate(x, meta)
+      of opGeophone:
+        doAssert false, "per-trace geophone rules are exercised by tgeophone"
 
   proc maxDiff[T](a, b: Tensor[T]): float64 =
     for r in 0..<a.shape[0]:

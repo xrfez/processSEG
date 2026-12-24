@@ -26,6 +26,7 @@
 ## - `processSEG/fft/fk`: `FkPlan`, the f-k amplitude of a gather;
 ## - `processSEG/filter/design`: `FilterSpec`, cos² trapezoid, Butterworth and notch responses;
 ## - `processSEG/filter/apply`: `FilterPlan`, zero-phase FFT filtering with edge handling;
+## - `processSEG/filter/geophone`: `GeophonePlan`, velocity response correction;
 ## - `processSEG/filter/iir`: `IirPlan`, Butterworth biquads, zero and minimum phase;
 ## - `processSEG/gain/gain`: fixed dB gain, normalization (`NormalizePlan`), AGC (`AgcPlan`);
 ## - `processSEG/gain/curves`: time-variant gain (`GainCurve`, `GainCurvePlan`);
@@ -101,6 +102,7 @@ import processSEG/core/[types, rows, workspace, basic, mute, shift, timeshift, u
 import processSEG/core/leaptime
 import processSEG/fft/[plan, spectrum, hilbert, spectrogram, fk]
 import processSEG/filter/[design, apply, iir]
+import processSEG/filter/geophone
 import processSEG/gain/[gain, curves, stats]
 import processSEG/[pipeline, adapters, batch, filescales]
 import processSEG/core/pool
@@ -126,4 +128,4 @@ export taper, sweep, pilot, correlate, vstack, slice, measuregrid, patch, fold, 
     amplitude, units,
     calibrate, sweeptrack, sweepedge, crosscorrelate, matchpeak, vibqc, recfilter, synth,
     exclusion, signalend, leaptime, sweepshape
-export midpoints
+export midpoints, geophone
