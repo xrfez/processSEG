@@ -227,5 +227,4 @@ proc main*() =
     doAssert readFile(root / "docs" / "api.md").replace("\r\n", "\n") == apiText(root),
       "docs/api.md is out of date: run `nim apidoc`"
 
-when isMainModule:
-  main()
+when isMainModule: main()

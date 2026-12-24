@@ -8,8 +8,7 @@
 ## round trips and refusal checks below.
 
 import std/[assertions, math, os, strutils, tempfiles]
-when defined(posix):
-  import std/posix
+when defined(posix): import std/posix, utils/fulldisk
 import processSEG/velocity/[formats, model]
 
 template raisesWith(want: string, body: untyped) =
@@ -34,23 +33,6 @@ proc checkPicks(actual, expected: openArray[VelocityPick]) =
       "the place changed at pick " & $i
     doAssert a.velocity.knots == b.velocity.knots,
       "the times or velocities changed at pick " & $i
-
-when defined(posix):
-  var rlimitFsize {.importc: "RLIMIT_FSIZE", header: "<sys/resource.h>".}: cint
-
-  template withFullDisk(body: untyped) =
-    ## Every write to a file fails in `body` (a file size limit of 0).
-    var old: RLimit
-    doAssert getrlimit(rlimitFsize, old) == 0
-    var none = old
-    none.rlim_cur = 0
-    signal(SIGXFSZ, SIG_IGN) # a failed write, not a signal
-    doAssert setrlimit(rlimitFsize, none) == 0
-    try:
-      body
-    finally:
-      doAssert setrlimit(rlimitFsize, old) == 0
-      signal(SIGXFSZ, SIG_DFL)
 
 proc filesIn(dir: string): int =
   for _ in walkDir(dir): inc result

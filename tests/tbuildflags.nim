@@ -13,8 +13,7 @@ const Cases = [
   ("--os:windows -d:nativeCpu", "-mtune=native"),
   ("--os:linux", "-march=x86-64-v3"),
   ("--os:linux -d:nativeCpu", "-march=native -mtune=native"),
-  ("--os:linux -d:baselineCpu", ""),
-]
+  ("--os:linux -d:baselineCpu", "")]
 
 proc cpuFlags(dir, options: string): string =
   ## The -march, -mcpu and -mtune flags of a build of `dir`/probe.nim with `options`.
@@ -57,5 +56,4 @@ proc main*() =
       break
   doAssert release == "checked", "config.nims has no nimRelease command"
 
-when isMainModule:
-  main()
+when isMainModule: main()

@@ -50,7 +50,7 @@ proc check(path: string) =
   for line in text.splitLines:
     if inTriple.len > 0:
       # String contents stay at column 0; they are not statements.
-      if line.strip.endsWith(inTriple):
+      if line.count(inTriple) mod 2 == 1:
         inTriple = ""
       continue
     if tq in line or sq in line:
