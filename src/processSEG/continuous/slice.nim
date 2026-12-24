@@ -961,7 +961,7 @@ func otherInterval*(plan: SlicePlan): lent seq[int] {.inline, raises: [].} =
   plan.otherInterval
 
 func sliceKeys*(plan: SlicePlan, trace: int): TraceKeys =
-  ## The keys of output trace `trace` (decision D14), for parseSEG's writer:
+  ## The keys of output trace `trace` for parseSEG's writer:
   ## the receiver's keys; `record`, source line, point, point index and
   ## coordinates from the shot, whatever the segments' headers hold; offset
   ## and midpoint from the coordinates (NaN without them);

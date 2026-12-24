@@ -122,6 +122,10 @@ task fmt, "Format codebase via nimpretty":
       for f in nimSources(dir):
         exec "nimpretty --indent:2 --maxLineLen:100 " & quoteShell(f)
 
+task apidoc, "Generate the Markdown API reference":
+  mkDir ".scratch"
+  selfExec "r --hints:off --out:.scratch/apidoc tools/apidoc.nim"
+
 task docs, "Generate HTML documentation":
   ## Emits HTML documentation into htmldocs directory.
   selfExec "doc --project --outdir:htmldocs src/processSEG.nim"

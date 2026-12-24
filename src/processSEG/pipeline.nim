@@ -291,7 +291,7 @@ func muteBottomOp*(curve: MuteCurve, taperMs = 0.0): Op =
   Op(tag: opMuteBottom, muteParams: MuteParams(curve: curve, taperMs: taperMs))
 
 func filterOp*(spec: FilterSpec, trend = trLinear): Op =
-  ## A zero-phase FFT filter with the D4 edge handling (`FilterPlan`).
+  ## A zero-phase FFT filter with the padding and trend handling of `FilterPlan`.
   Op(tag: opFilter, filterParams: FilterParams(spec: spec, trend: trend))
 
 proc bandPassOp*(corners: Corners, trend = trLinear): Op =

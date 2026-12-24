@@ -288,3 +288,28 @@ The windowed estimate needs long windows at low SNR (about 10⁵ samples per win
 hundred samples on 100 traces does the same. Coherence counts each row over its
 `liveSpan`, so mutes and padding are not taken for signal or noise; residual moveout and
 amplitude changes along the gather count as noise.
+
+## Estimating a receiver position
+
+Pass `fitStation` equal-length arrays in gather order. Use eastings and northings in metres,
+pick times in milliseconds, and a `use` mask selecting picks from one arrival branch.
+The fit uses fixed shot positions and one apparent velocity. On crossing lines it tests
+several starts because mirrored receiver positions can fit the same arrivals.
+
+To select the last branch, keep picks beyond the upper estimate of the last crossover
+plus a bound on the receiver's position error. The shots still need enough azimuth
+coverage to constrain both coordinates. If the suggested move exceeds that bound,
+recompute offsets and the mask at the suggestion and fit again. Interpret the second
+verdict and displacement relative to that suggestion. Measure the total move from the
+original position to the final fit. Discard the suggestion if the second fit refuses.
+
+The joint 95% ellipse reflects pick scatter for independent, approximately normal errors.
+Systematic shot delays can resemble a position error. In the synthetic tests, a delay
+gradient of 20 ms/km produced apparent moves of about 24–44 m with a receiver in place.
+See the [receiver-fit tests](../../tests/tstationfit.nim) for the ring and square layouts.
+
+The bend check can catch picks from two branches, even after the fit trims some of them.
+With 200 picks on crossing lines and 4 ms noise, the mixed-branch test requires at least
+147 of 150 fits to refuse for the setup it describes. A sparse gather or a few picks
+before the crossover can hide the bend. See the
+[API reference](../api.md#processsegqcstationfit) for the verdicts and reported evidence.

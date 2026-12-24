@@ -1,1017 +1,12799 @@
 # processSEG API reference
 
-`import processSEG` gives the surface listed here, module by module in the order of
-`src/processSEG.nim`. It does not re-export parseSEG, except the leap-second table
-(`core/leaptime`): that table is one process-wide table shared with parseSEG. Import
-both (`import parseSEG, processSEG`) for files, `TraceKeys`, `TraceRows` and the tensor API. This page is the
-reference, one line per name or overload group; for task-oriented guides with tested
-examples see [`guide/`](guide/README.md), and for the contract with a viewer (who reads the
-file, threads, stale buffers, zoom windows) see [`integration.md`](integration.md). The
-doc comments (`nim docs`, into `htmldocs/`) hold the details: formulas, edge cases, limits.
-`tests/tdocs.nim` checks that every name the umbrella exports appears on this page.
-
-## Conventions
-
-These hold throughout; a row below only mentions what departs from them.
-
-- **Bad arguments raise `ValueError`; data never does.** A constructor (`init*Plan`,
-  `compile`, `bandPass`, `lmoMute`, `cdpBinning`, ...) validates its parameters and raises
-  `ValueError` naming the problem. A block form raises `ValueError` when the tensor or
-  block does not match the `ChunkMeta` (row count, C-contiguity, a width over
-  `plan.samples`, another `dtMs`), **before any sample changes**. A buffer of the wrong
-  length passed to a single-row kernel is a defect (`AssertionDefect`, or `IndexDefect` with
-  bound checks on), not an exception. A workspace reserved too small is one in every build
-  mode, `-d:danger` included (`IndexDefect` from `scratch`, or the `AssertionDefect` of a
-  plan's own check): no kernel writes past its scratch. Applying a valid plan to any data
-  never raises: NaN and Inf stay in their own row.
-- **`{.raises: [].}` kernels.** The single-row kernels (`openArray[T]`: `demean`, `agc`,
-  `applyFilter`, `shiftSamples`, `timeShift`, `nmoInto`, `plan.pick`, `forward`, ...), the accessors of
-  plans and metas, and the per-trace primitives (`lmoTime`, `binOf`, `staticMs`,
-  `checkGeometry`, `acc.add`) are declared `{.raises: [].}`, so they can be called from a
-  parseSEG `ChunkTransform` or another non-raising context. Three row kernels check an
-  argument and raise `ValueError`: `clip` (its limits), `taperPads` (a ramp that does not
-  fit) and `percentileAbs` (`p` outside 0 .. 100). The block forms raise only the argument
-  `ValueError` above.
-- **Argument order.** One rule for every block, single-trace and pool form:
-  `verb([pool,] [plan,] src[, dst], meta, operands..., results..., ws, options = ...)`.
-  - A compiled plan (`PipelinePlan`, `FilterPlan`, `IirPlan`, `AgcPlan`, `NormalizePlan`,
-    `GainCurvePlan`, `FirstBreakPlan`, `CorrelationPlan`, `SlicePlan`, `SpectrumPlan`,
-    `FftPlan`) comes first, so `plan.verb(...)` reads as the plan applied:
-    `plan.applyFilter(b, meta, ws)`, `plan.pickInto(b, meta, picks, ws)`. A call without
-    a plan starts with its data: `b.applyNmo(meta, velocity, params, ws)`.
-  - The rows (`RowBlock` or tensor), then a separate output block, then the `ChunkMeta`
-    (a single-trace form has no meta: `plan.agc(x, ws)`).
-  - Then what the operation needs besides the data (parameter objects, velocities, statics,
-    picks, a window length), then the caller's arrays it fills per row (picks, amplitudes,
-    SNR, gains).
-  - The `Workspace` is the last required argument; defaulted options follow it.
-  - Plan constructors: `initXPlan(T, what it does..., dtMs, samples, options)`.
-- **NaN means unknown.** Keys are read as parseSEG stores them, NaN where the headers
-  cannot give a value (an offset without geometry, an unknown SEG-D `t0Ms`). processSEG
-  never substitutes a default: anything derived from an unknown key is NaN (a tick, a
-  static, a pick time), and the kernels leave such rows alone. `dtMs` itself is checked to
-  be finite and positive.
-- **Units.** Time in ms, frequency in Hz, gain in dB, velocity in distance units per
-  second, with distance in the file's coordinate units (`summary.coordinateUnits`); no
-  feet/metres conversion happens. Amplitudes are as recorded until a calibration converts
-  them, per row, to V, m/s, m/s², Pa or N (`core/calibrate`).
-- **Time axis.** Sample `j` of row `r` is at `t0Ms[r] + (firstSample + j) · dtMs`
-  (`ChunkMeta.sampleTimeMs`), where `firstSample` is the origin of a decoded sample window
-  (0 for whole traces).
-- **Live rows.** A row is live when its trace's `status` is `tsLive` or `tsUnknown` and it
-  is not a failed row (`ChunkMeta.isLive`). Processing touches the live rows only, each up
-  to its live length (`numSamples − firstSample`, clamped to the block width:
-  `liveSamples`); dead, auxiliary and failed rows and the zero padding past a trace's end
-  are left as they are, and are left out of statistics, spectra and stacks.
-- **Workspaces, no allocation.** Kernels that need scratch take a `Workspace` and expose
-  `workspaceSize`; `ws.reserve(size)` grows it (a no-op when it fits). Once it is
-  reserved, applying a plan, a pool job, statistics, spectra, moveout, statics, NMO and
-  stacking allocate nothing, nor does reading a sweep's shape (`measureShape` with the
-  caller's `HilbertPlan` and a workspace of `hp.shapeWorkspace`, itself no allocation). What
-  allocates: the constructors (`compile`, `init*Plan`,
-  `newProcessPool`, `initVelocityField`, `initStackAccumulator`, the velocity parsers),
-  `reserve` when it grows, `bruteStack`, `bruteStackInto`, `finishBruteStack`,
-  `fitShot` (a little scratch per call), `centredOn` (wide longitude spans only),
-  scratch storage for `expectedRange`, `stationLines` and `applyRule` (the last two also return the
-  `seq`s the caller keeps), and results returned as
-  `seq` (`flaggedRows`, `knots`).
-- **Sample types.** Every kernel is generic over parseSEG's `SampleType` (`float32` or
-  `float64`). Plans that hold tables in the sample type take it as their first argument
-  (`initFilterPlan(float32, ...)`, `flow.compile(float64, ...)`) and apply to that type
-  only; `AgcPlan`, `NormalizePlan` and `NmoParams` serve both. Sums run in float64.
-- **Forms.** Most operations come as a single-row kernel on `var openArray[T]` (the caller
-  passes the live part, `b.row(r, n)`), a `RowBlock[T]` form and a `Tensor[T]` form, both
-  with a `ChunkMeta`. The block and tensor forms work in place. A `PipelinePlan` also
-  applies `src → dst` (the raw buffer kept, the copy fused into the first op). Procs ending
-  in `Into` fill a caller's buffer of the stated length and allocate nothing.
-- **Threads.** Plans, metas and blocks are immutable or raw views with no
-  reference-counted parts: any number of threads may share one plan, each with its own
-  `Workspace` and disjoint rows (`RowBlock.sub`, `ChunkMeta.sub`). Nothing touches a
-  global except the plan `generation` counter and the leap-second table
-  (`useLeapTable`, the same table parseSEG uses).
-
-## core/types: `ChunkMeta`
-
-The metadata of a block of rows: parseSEG's `TraceRows` view plus `dtMs`, `firstSample`,
-the failed rows and, optionally, a caller's per-row `FileScale` column. It copies no header
-value.
-
-| Proc | What |
-|---|---|
-| `ChunkMeta`; `initChunkMeta(rows: TraceRows, dtMs, firstSample = 0, failed: openArray[int] = [], scales: openArray[FileScale] = []): ChunkMeta` | Builds and validates a meta once. `ValueError` when the view has no keys (`hasKeys`), `dtMs` is not finite and positive, `firstSample < 0`, `failed` is not ascending within `0 ..< rows.len`, or `scales` is neither empty nor one per row. `failed` and `scales` are not copied: they must outlive the meta. |
-| `m.hasFileScales`, `m.fileScale(row): lent FileScale` | Whether the meta points at a `FileScale` column (`fileScalesInto`), and a row's entry in place, for a calibration. |
-| `m.rows`, `m.len`, `m.dtMs`, `m.firstSample`, `m.failedCount`, `m.failedRow(i)` | The fields, read-only. |
-| `m.keys(row): lent TraceKeys` | Row `row`'s keys in place (parseSEG's `keysAt`). |
-| `m.isFailed(row)`, `m.isLive(row)` | A failed row (O(log n)); a live row (status `tsLive`/`tsUnknown`, not failed). |
-| `m.liveSamples(row, cols)` | The live length of the row in a block `cols` wide. |
-| `m.t0Ms(row)`, `m.sampleTimeMs(row, col)` | The time of the trace's sample 0, and of a column of the block (NaN when `t0Ms` is). |
-| `sameInterval(dtMs, planDtMs): bool` | A block's interval fits a plan's: equal within a relative 1e-9 (a header's 2000 µs / 1000 and a computed 1000 / 500 Hz can differ in the last bit). Every block form checks its meta's `dtMs` with it. |
-| `samplesInLength(lengthMs, dtMs): int`, `lengthOfSamples(samples, dtMs): float64` | A time length is N × dt: 12000 ms at 1 ms is 12000 samples (the last at 11999 ms). `samplesInLength` cuts a length that is not a whole multiple of `dtMs` down to whole samples, with a relative 1e-6 tolerance for float rounding; 0 for a length or interval that is not finite and positive, or a count over 2³¹ − 1. |
-| `m.sub(rows: Slice[int]): ChunkMeta` | The meta of some rows (row 0 is `rows.a`), sharing the view, failed list and file scales: split work with `RowBlock.sub`. |
-| `checkShape(m, samples: Tensor[T])`, `checkShape(m, b: RowBlock[T])` | `ValueError` unless one row per row of `m` (and, for a tensor, rank 2 and C-contiguous). |
-| `SampleType` | parseSEG's `float32 \| float64`, re-exported. |
-| `StopCheck`; `Stopped` | `StopCheck` is `proc (): bool {.gcsafe, raises: [].}`. True: abandon the job. Nil means never stop. Passed last, default nil, to a long kernel that can be abandoned between units of work. `Stopped` (`-1`) is the result of a call its stop check abandoned; the output is then unspecified. |
-
-## core/rows: `RowBlock`
-
-| Proc | What |
-|---|---|
-| `RowBlock[T]`; `rowBlock(samples: Tensor[T])`, `rowBlock(data: openArray[T], rows, cols)` | A raw, zero-copy view of `[rows, cols]` row-major storage. `ValueError` for a tensor that is not rank 2 and C-contiguous, or a size mismatch. Never make one from a temporary. |
-| `b.len`, `b.cols`, `b.rowPtr(row)` | Rows, samples per row, a row's storage. |
-| `b.row(r)`, `b.row(r, n)` (templates) | Row `r`, or its first `n` samples, as an `openArray[T]` in place (pass to a `var openArray[T]` kernel). |
-| `b.sub(rows: Slice[int]): RowBlock[T]` | Some rows as a block of their own, for threads. |
-
-## core/workspace: `Workspace`
-
-| Proc | What |
-|---|---|
-| `WorkspaceSize` (`f32`, `f64`, `u32`: element counts); `a + b`, `max(a, b)` | The scratch a plan needs; `+` for buffers used together, `max` for steps run one after another. |
-| `Workspace`; `initWorkspace()` | Grow-only per-thread scratch; cannot be copied (move it into its thread). |
-| `ws.reserve(size)`, `ws.reserve(plan)`, `ws.capacity`, `ws.fits(size)` | Grow to hold `size`, or what any plan with a `workspaceSize` needs (a no-op when it does; contents not kept; `ValueError` for a negative size); what it holds; whether `reserve` would allocate. |
-| `ws.scratch(float32 \| float64 \| uint32, n, at = 0): ptr UncheckedArray[T]` | `n` elements from element `at`, for your own kernels; valid until the next `reserve`. |
-
-## core/basic: demean, detrend, scale, clip, polarity, pad taper
-
-Each op has a row kernel `op(x: var openArray[T], ...)` and block forms
-`op(b: RowBlock[T], meta, ...)` and `op(samples: var Tensor[T], meta, ...)` on the live rows.
-
-| Proc | What |
-|---|---|
-| `demean(x)` | Subtract the mean. For float32, subtract the rounded float64 mean and then its rounding remainder, both in float32. A nonfinite mean has a zero remainder. |
-| `detrend(x)` | Subtract the least-squares line (also removes the mean). |
-| `scale(x, factor)` | Multiply by `factor` (block forms: `ValueError` unless finite). |
-| `clip(x, lo, hi)` | Limit to `lo .. hi`; NaN stays NaN. `ValueError` for `lo > hi` or a NaN limit. |
-| `reversePolarity(x)` | Negate. |
-| `cosTaperInto(ramp)`, `taperPads(x, ramp)` | A rising cos² ramp (never exactly 0 or 1), and the taper of the pads at both ends of a padded trace, never its data (`ValueError` when `2·ramp.len > x.len`). Building blocks for your own padded kernels. |
-
-## core/mute: top and bottom mutes
-
-| Proc | What |
-|---|---|
-| `MuteKind` (`mkTime`, `mkTable`, `mkLmo`); `MuteCurve`, `c.kind` | The mute time per trace, by one of three shapes. |
-| `timeMute(tMs)`, `tableMute(offsets, timesMs)`, `lmoMute(velocity, t0Ms = 0, padMs = 0)` | One time; linear in `\|offset\|` between knots, flat beyond; `t0Ms + \|offset\|/velocity + padMs`. Validated (`ValueError`). |
-| `c.muteTimeMs(offset)` | The curve's time at an offset (sign ignored; NaN for a NaN offset where it matters). |
-| `muteTop(x, startCol, taperCols)`, `muteBottom(x, endCol, taperCols)` | Row kernels in fractional columns: zero before `startCol` (after `endCol`) with a sin² taper on the muted side. |
-| `muteTop(b \| samples, meta, curve, taperMs = 0)`, `muteBottom(...)` | Each live row muted at its curve time, on its own time axis. |
-
-## core/units: amplitude units, sensitivities, descales
-
-Values are entered with their units and held in SI. Enter a sensor's sensitivity as it holds
-wired to the recorder (the damped figure for a shunted geophone); it holds in the flat band
-above the sensor's natural frequency only. Guide: [calibration](guide/calibration.md).
-
-| Proc | What |
-|---|---|
-| `AmplitudeUnit` (`auRecorded`, `auVolt`, `auVelocity`, `auAcceleration`, `auPressure`, `auForce`) | A row's unit: as recorded, V at the recorder's input, m/s, m/s², Pa, N (a vibrator's ground force). `$` gives the symbol. |
-| `SensitivityUnit` (`suVPerMPerS`, `suVPerInPerS`, `suVPerMPerS2`, `suVPerG`, `suVPerBar`, `suVPerPa`, `suMicroVPerPa`, `suDbReVPerMicroPa`, `suVPerN`, `suVPerKN`, `suVPerLbf`); `quantityOf(unit)` | The units a sensitivity is entered in (`$`: `V/(m/s)`, `dB re 1 V/µPa`, `V/kN`, ...), and what each measures (1 lbf = 4.4482216152605 N). |
-| `Sensitivity`; `sensitivity(value, unit)` | A sensor's sensitivity **as wired to the recorder** (a geophone's damped figure), used as it is. `ValueError` unless finite and positive (finite in dB). |
-| `openCircuitSensitivity(value, unit, coilOhms, shuntOhms, inputOhms = Inf, inSeries = 1, inParallel = 1)` | The as-wired value from the open-circuit one: `n·S₀ · R_L / (n·R_c/m + R_L)`, `R_L = shunt ∥ input` (`Inf`: none). `ValueError` for bad resistances. |
-| `s.isSet`, `s.form` (`SensitivityForm`: `snNone`, `snAsWired`, `snOpenCircuit`), `s.unit`, `s.voltsPerUnit`, `s.valueIn(unit)`, `$s` | Read back: the effective SI value (NaN when not set), in any unit of the same quantity (`ValueError` otherwise), and as text with how it was entered. |
-| `DescaleUnit` (`duVPerCount`, `duMilliVPerCount`, `duMicroVPerCount`, `duNanoVPerCount`); `Descale`; `descale(value, unit)` | A recorder's volts per count. `ValueError` unless finite and positive. |
-| `d.isSet`, `d.voltsPerCount`, `d.valueIn(unit)`, `$d` | Read back (NaN when not set). |
-| `FileScale` (`descale`, `sensitivity`, `unit`, `physical`); `initFileScale()`; `$f` | What a file's headers say about one trace's scale, in SI (NaN where they say nothing), as `fileScalesInto` reads them. |
-| `MassUnit` (`muKilogram`, `muPound`, `muTonne`); `Mass`; `mass(value, unit)` | A mass entered with its unit (a vibrator's reaction mass or baseplate; 1 lb = 0.45359237 kg). `ValueError` unless finite and positive. |
-| `m.isSet`, `m.kilograms`, `m.valueIn(unit)`, `$m` | Read back (NaN when not set; `valueIn` raises `ValueError` then). |
-
-## core/calibrate: recorded values to volts or physical units
-
-Per row, `factor = descale / (10^(gain/20) · sensitivity)` (`ctVolts`: without the
-sensitivity). Each factor comes from the most specific matching rule (station > channel >
-channel set > component > sensor type > the catch-all rule) or from the file's `FileScale`
-column, in the order `fileFactors` sets; disagreements are flagged, never silent. Live rows
-without the factors their target needs, or whose factor is out of range (it or its inverse
-beyond a float32), become NaN; dead rows are converted when they can be and kept otherwise;
-auxiliary rows go to volts (`scaleAuxiliary`); failed rows are not touched. Guide:
-[calibration](guide/calibration.md).
-
-| Proc | What |
-|---|---|
-| `CalibrationTarget` (`ctPhysical`, `ctVolts`), `FileFactors` (`ffFallback`, `ffFirst`, `ffIgnore`) | What to convert to; how the file's factors rank against the rules (default: specific rules, then the file, then the catch-all). |
-| `RuleMatch` (`sensorType`, `component`, `channelSet`, `channel`, `station`: unset by default), `$m` | Which rows a rule applies to: SEG-D sensor type, component, 0-based channel set, channel, receiver station (`some stationKey(line, point, index)`, index 0: any). |
-| `CalibrationRule` (`match`, `descale`, `sensitivity`, `gainDb`), `$r` | Any of the three factors for the matched rows; `gainDb` (NaN: none) is a recorder gain the descale does not hold, divided out. |
-| `Calibration` (`rules`, `target`, `fileFactors`, `scaleAuxiliary`); `initCalibration(rules = [], target = ctPhysical, fileFactors = ffFallback, scaleAuxiliary = true)`, `$c` | Plain data: the rules and how to apply them. |
-| `CalibrationPlan`; `initCalibrationPlan(cal)`, `plan.target` | Validated and indexed. `ValueError` (naming the rule) for a rule without a factor, a gain that is not finite or whose linear factor is not, a criterion out of range, two rules with the same criteria and values, or two catch-alls. |
-| `FactorSource` (`fsNone`, `fsRule`, `fsFile`), `CalibrationStatus` (`csConverted`, `csUnresolved`, `csKept`), `RowCalibration` (`factor`, `unit`, `status`, `descaleFrom`, `sensitivityFrom`, `descaleRule`, `sensitivityRule`, `gainRule`, `conflict`, `mismatch`) | How one row is calibrated: its factor (1 when kept, NaN when unresolved), unit, where each factor came from, and the flags. |
-| `CalibrationSummary` (`units`, `converted`, `unresolved`, `kept`, `noDescale`, `noSensitivity`, `conflicts`, `mismatches`), `$s` | Counts over the rows of a call. |
-| `plan.resolveInto(meta, rows: var openArray[RowCalibration]): CalibrationSummary` | Per row, without touching a sample: for a viewer's labels, warnings, or a GPU uniform. |
-| `plan.calibrate(b \| samples, meta)`, `plan.calibrateInto(src, dst, meta)` (blocks or tensors) | Apply in place, or `src → dst` (raw kept; kept rows and padding copied). Return the summary (discardable). |
-| `plan.uncalibrate(b \| samples, meta)`, `plan.uncalibrateInto(src, dst, meta)` | The inverse: the plan's units back to recorded values, for writing counts. |
-| `scaleRows(b \| samples, meta, factors)`, `scaleRowsInto(src, dst, meta, factors)` | The plain per-row kernel: every row that is not failed times its factor, up to its live length (NaN fills; `ValueError` for an infinite factor or a wrong count). |
-| `scaleInto(src, dst, factor)` | Row kernel: `dst[i] = src[i] · factor`. |
-| `RatioRange` (`rows`, `minDb`, `maxDb`); `ratioDbInto(a, b, meta, dst): RatioRange` | Per row, how much larger data comes out under plan `a` than under `b`, in dB (NaN where either does not convert, or to another unit): compare two candidate tables. |
-
-## fft/plan: `FftPlan`
-
-| Proc | What |
-|---|---|
-| `fftLanes` (8) | Most traces a batch runs. `lanesFor` never returns more. Workspaces stay sized for this. |
-| `lanesFor(nfft, T)`, `lanesFor(plan)` | Width of a batched transform: float32 8 below 262144, else 4; float64 8 below 65536, 4 below 262144, else 2. Where the width differs from 8, an optimised build can differ in the last place from the previous release. |
-| `isFastLen(n)`, `nextFastLen(n, even = true)` | 2·3·5-smooth lengths; the next one up (even by default: about twice as fast). |
-| `FftPlan[T]`; `initFftPlan(T, n)`, `p.len`, `p.bins`, `p.workspaceSize(batched = true)` | A real FFT of length `n` (`ValueError` unless smooth); `n div 2 + 1` bins. |
-| `p.forward(x, re, im, ws)`, `p.inverse(re, im, x, ws)` | One trace: unscaled forward, inverse scaled by 1/n. |
-| `p.forwardLanes(x, re, im, ws)`, `p.inverseLanes(re, im, x, ws)` | `lanesFor(p)` interleaved traces at once (SIMD across traces). |
-| `p.forwardLanes(lanes, x, re, im, ws)`, `p.inverseLanes(lanes, re, im, x, ws)` | An explicit width 1, 2, 4 or 8 (not above `fftLanes`). |
-| `gatherLanes(b, first, x, lanes = fftLanes)`, `scatterLanes(x, b, first, lanes = fftLanes)` | Rows of a block into and out of the interleaved lane layout. |
-
-## fft/spectrum: `SpectrumPlan`
-
-| Proc | What |
-|---|---|
-| `SpectrumPlan[T]`; `initSpectrumPlan(T, dtMs, windowLen, taperFraction = 0.1, nfft = 0, demean = true)` | Windowed amplitude spectra: demeaned, Tukey-tapered, zero-padded to `nfft` (0: the next power of two). |
-| `sp.bins`, `sp.windowLen`, `sp.nfft`, `sp.binHz(k)`, `sp.sides(k)`, `sp.workspaceSize` | Its axes, the one-sided factor of bin `k` (1 at 0 Hz and at Nyquist, else 2), and scratch. |
-| `sp.averageAmplitudeInto(b \| samples, meta, firstCol, amp: var openArray[float64], ws, rows = 0 .. high(int)): int` | The power-averaged amplitude spectrum of the window `firstCol ..< firstCol + windowLen` over the live rows in `rows`; returns the rows used (rows with NaN or Inf are left out). A sinusoid of amplitude A on a bin reads A. |
-| `sp.addPowerRows(b, meta, firstCol, row0, row1, acc, ws): int` | Adds the scaled power of rows `row0 .. row1` into `acc` (`bins` values), the quantity the average sums. Returns how many were added. A row that is not live, that has no live sample past `firstCol`, or whose window holds a NaN or an infinity is left out. |
-| `sp.amplitudeInto(x, amp, phase, ws)` | One window of one trace: amplitude and phase (radians). |
-| `amplitudePhaseInto(re, im, amp, phase)` | Modulus and phase of a raw `forward` spectrum, unscaled. |
-| `DbReference` (`dbPeak`, `dbAbsolute`); `toDbInto(amp, db, reference = dbPeak, floorDb = -120, refAmplitude = 1)` | 20·log10 of the amplitudes, 0 dB at the peak or at `refAmplitude` (`dbAbsolute`; 1 by default, so present callers are unchanged), clamped at `floorDb`. `dbPeak` ignores `refAmplitude`. |
-| `unwrapPhaseInto(phaseDeg, shown, dst)` | Unwrap along shown finite bins. A gap is not crossed: the next drawn bin restarts from the last drawn value, and a step over 180° is ±360. NaN where not drawn. Same length or `AssertionDefect`. |
-| `circularMeanDeg(angles): tuple[meanDeg, resultant]` | Circular mean of angles in degrees, in (−180, 180], and the mean resultant length 0..1. NaN and infinite angles are left out; none left gives `(NaN, 0)`; cancelling angles (opposite) give `(NaN, ~0)`. |
-| `removeDelayInto(unwrapped, hz, shown, dst): float64` | Least squares `p = a + b·f` on drawn finite bins; `dst = p − (a + b·f)`, NaN elsewhere. Returns the delay in ms, `−b·1000/360`; NaN if fewer than 2 bins or the denominator is below `1e-12·max(1, Σf²)`. |
-| `SpectrumAccumulator[T]`; `initSpectrumAccumulator(T, dtMs, windowLen, nfft = 0, taperFraction = 0.1, demean = true)` | A power sum of `averageAmplitudeInto` over several calls. Same window as `initSpectrumPlan`. |
-| `acc.bins`, `acc.windowLen`, `acc.nfft`, `acc.dtMs`, `acc.binHz(k)`, `acc.used`, `acc.workspaceSize`, `acc.clear` | Its axes, the rows added, its scratch, and a reset of the sum. |
-| `acc.add(b \| samples, meta, firstCol, ws, rows = 0 .. high(int)): int` | Adds `amp²·rows` of that window. The same `ValueError`s as `averageAmplitudeInto`. Returns the rows added. Nothing allocates after init. |
-| `acc.amplitudesInto(dst)` | `sqrt(power/used)`, 0 if none. A sinusoid of amplitude A on a bin reads A. |
-
-## fft/hilbert: `HilbertPlan`
-
-| Proc | What |
-|---|---|
-| `HilbertPlan[T]`; `initHilbertPlan(T, samples, nfft = 0)`, `hp.samples`, `hp.nfft`, `hp.workspaceSize` | The Hilbert transform of traces of up to `samples` samples, zero padded to `nfft` (0: `nextFastLen(2·samples)`, so nothing wraps). `ValueError` for `samples < 1` or an `nfft` below `2·samples` or not smooth. |
-| `hp.hilbertInto(x, h, ws)` | `H[x]`, the imaginary part of the analytic signal (`H[cos] = sin`; 0 Hz and Nyquist to zero), `x.len` values. |
-| `hp.envelopeInto(x, env, ws)` | The envelope `\|x + i·H[x]\|`. |
-| `hp.analyticInto(x, dtMs, env, phaseDeg, hz, ws, floorDb = -60)` | Envelope, phase in (−180, 180] and instantaneous Hz from one Hilbert. Phase is NaN where the envelope is 0. Hz is the circular mean of the two one-sample phase steps around the sample. A clean tone reads from 0 to +Nyquist. Hz is NaN at the first and last samples and where the envelope at the sample or either neighbour is 0 or below `peak·10^(floorDb/20)` (`floorDb = -Inf`: no floor). In `hz`, a zero trace is all NaN. The sample interval `dtMs` is required and must be finite and positive. Outputs are float64, length `x.len`. Both overloads use `hp.workspaceSize` and allocate nothing. |
-| `FrequencyOptions` (`halfWidthSamples`, `floorDb`, `minAgreement`) | The window radius in samples must be nonnegative (default 0). Zero selects the two-step estimate. `floorDb` is the envelope floor in dB relative to the trace peak (default −60), at or below 0 and not NaN; −Inf turns the floor off. `minAgreement` is in the range 0 to 1 inclusive (default 0.95) and applies only with a positive radius; a zero radius ignores it. Invalid settings cause an `AssertionDefect`. |
-| `hp.analyticInto(x, dtMs, env, phaseDeg, hz, ws, frequency)` | With a positive radius, sum `z[k+1]·conj(z[k])` over the adjacent sample pairs in the centered window clipped to the trace. Convert the sum's angle to Hz using `dtMs`. The sample's envelope must reach `peak·10^(floorDb/20)` and the sum's magnitude divided by the sum of the step magnitudes must reach `minAgreement`. The gate compares the ratio as computed, so for `minAgreement` above about 0.999999 rounding can decide which samples pass and gaps can differ between builds. A sample outside either gate or a window with zero total weight gives NaN in `hz`. Envelope and phase use the same calculation as the other overload. |
-
-## fft/spectrogram: `SpectrogramPlan`
-
-| Proc | What |
-|---|---|
-| `SpectrogramPlan[T]`; `initSpectrogramPlan(T, windowLen, hop, dtMs, samples, nfft = 0)` | The short-time Fourier amplitudes of traces of up to `samples` samples: Hann frames of `windowLen` samples centred on columns `0, hop, 2·hop, ...`, zero padded to `nfft` (0: the next power of two of the window). `ValueError` for `windowLen < 2`, `hop < 1`, `samples < 1`, a bad `dtMs` or `nfft`. |
-| `sg.frames`, `sg.bins`, `sg.windowLen`, `sg.hop`, `sg.nfft`, `sg.samples`, `sg.dtMs`, `sg.frameCol(frame)`, `sg.binHz(k)`, `sg.workspaceSize` | Its axes: frame `i` centred on column `i·hop`, bin `k` at `k / (nfft·dt)`. |
-| `sg.spectrogramInto(x, amp, ws)` | Every frame's amplitudes into `amp` (`frames·bins`, frame after frame), scaled so that a sinusoid of amplitude A on a bin reads A (a frame cut by the trace's ends by its own Σw). |
-| `sg.averageWorkspace`; `sg.averageSpectrogramInto(b \| samples, meta, amp, ws, rows = 0 .. high(int), stop: StopCheck = nil): int` | Power average of `spectrogramInto` over the live rows, same scale. A float64 row with a NaN, an infinity, a subnormal, or a nonzero sample below 1e-100 or above 1e140 is left out before the transform; a frame with a NaN or infinity drops that trace. Returns the rows used, or `Stopped` when `stop` said to abandon (`amp` then unspecified). Checked once per live row; nil never stops. The plan and the workspace stay usable. `openArray[openArray]` is not a Nim parameter, so this takes a `RowBlock` and a `ChunkMeta`, as every other block form does. |
-| `averagedRow(x, n): bool`; `amplitudesFinite(x, n): bool` | The two row rules of the averaged spectrogram, exported for the pool form: `averagedRow` is false for a float64 row whose `n` input samples leave the safe range (a NaN, an infinity, a subnormal, or a nonzero sample below 1e-100 or above 1e140); `amplitudesFinite` is false when the row's `n` amplitudes hold a NaN or an infinity. Both take a pointer to the first value |
-
-## fft/fk: `FkPlan`
-
-| Proc | What |
-|---|---|
-| `FkAxes` (`nFreq`, `nK`, `dfHz`, `dkPerTrace`); `FkPlan[T]`; `initFkPlan(T, dtMs, traces, samples, taperFraction = 0.1)` | f-k of `traces` live rows by `samples` columns. Tukey both axes. Time padded to `nextFastLen(samples)`, traces to `nextFastLen(2·traces)`. `ValueError` for fewer than 4 traces, fewer than 8 samples, a bad `dtMs` or taper. |
-| `plan.axes`, `plan.nFreq`, `plan.nK`, `plan.dfHz`, `plan.dkPerTrace`, `plan.traces`, `plan.samples`, `plan.dtMs`, `plan.workspaceSize` | Axes (zero k at `nK div 2`, positive k is later on later traces) and scratch (piece buffers, the shared spectrum `2·traces·nFreq`, and the live-row indices; the float32 f64 region grows by that list, and the total can also be smaller than before). `dkPerTrace` is cycles per trace; cycles/km stay in the viewer. |
-| `fkRows(meta, cols, firstCol, nCols, rows = 0 .. high(int)): int` | Live rows that enter the window: the `traces` to build the plan for. |
-| `plan.fkAmplitudeInto(b \| samples, meta, firstCol, amp, ws, rows = 0 .. high(int), stop: StopCheck = nil): int` | Unscaled modulus, `nK·nFreq`, frequency fastest. Returns the live rows used, or `Stopped` when `stop` said to abandon (`amp` then unspecified). Checked once per trace that enters and once per frequency of the spatial pass; nil never stops. The plan and the workspace stay usable. `ValueError` when the live count is not the plan's. A wrong `amp` length is an `AssertionDefect` (every other Into kernel), not the `ValueError` the audit suggested. The pool form is `fkAmplitudeInto(pool, plan, ...)` (no workspace, no stop). |
-| `fkPoolScratch(plan)`; `fkLeavesRange(b, meta, firstCol, nSamples, rows)`; `fkTimeRun(...)`; `fkFreqRun(...)` | The pieces both `fkAmplitudeInto` forms call. Not a second way to run the transform. |
-
-## filter/design: `FilterSpec`
-
-| Proc | What |
-|---|---|
-| `Corners` (`f1 < f2 ≤ f3 < f4`, Hz); `bandPass(c)`, `lowCut(f1, f2)`, `highCut(f3, f4)` | cos² trapezoid responses (`f2 = 0`: no low cut; `f3 = Inf`: no high cut). `ValueError` for corners out of order. |
-| `butterBandPass(lowHz, highHz, slopeDbPerOctave = 24, highSlopeDbPerOctave = NaN)`, `butterLowCut(hz, slope = 24)`, `butterHighCut(hz, slope = 24)` | Butterworth magnitudes, −6 dB corners, effective slopes in dB/octave (for `FilterPlan` or, as biquads, `IirPlan`). |
-| `Notch` (`freqHz`, `widthHz`); `spec.withNotch(freqHz, widthHz)`, `spec.withZeroDc` | Add a notch; set bin 0 to 0. |
-| `FilterSpec` (`kind`, `corners` or `lowHz`/`lowSlope`/`highHz`/`highSlope`, `notches`, `zeroDc`); `ResponseKind` (`rkTrapezoid`, `rkButterworth`) | The zero-phase response, plain data. |
-| `validate(spec, dtMs)`, `nyquistHz(dtMs)` | Check a (hand-built) spec against Nyquist (`ValueError`). |
-| `response(spec, f, dtMs)`, `responseInto(spec, dtMs, nfft, h)` | The gain at `f` Hz; per FFT bin. |
-| `impulseLength(spec, dtMs)`, `energyFraction` (0.999), `narrowestRampHz(spec)` | Samples each side of the impulse response holding 99.9 % of its energy (the zoom margin `L`); the narrowest feature. |
-
-## filter/apply: `FilterPlan` (zero-phase FFT)
-
-| Proc | What |
-|---|---|
-| `TrendRemoval` (`trNone`, `trMean`, `trLinear`) | What is removed before padding and added back after, scaled by the gain at 0 Hz. |
-| `FilterPlan[T]`; `initFilterPlan(T, spec, dtMs, samples, trend = trLinear)` | A filter for traces up to `samples` long: zero pads (a response that rejects 0 Hz, with `trLinear`) or odd-reflection pads of `L`, a pad-only taper, an FFT of at least `samples + 2L` (zeros) or `samples + 4L` (reflections). Zero pads are cut to `samples` when `L` is longer than the trace (a 0.02 Hz low-cut: nfft 6144 for 2001 samples, not 50 000; the output within 0.4 % of the uncut one). |
-| `plan.requiredMargin`, `plan.samples`, `plan.nfft`, `plan.spec`, `plan.dtMs`, `plan.binHz`, `plan.gainAt(k)`, `plan.workspaceSize` | Its margin `L`, size and response. |
-| `applyFilter(plan, x \| b, meta \| samples, meta, ws)` | Filter one trace, or the live rows in place (`lanesFor` at a time). |
-
-## filter/iir: `IirPlan` (Butterworth biquads)
-
-| Proc | What |
-|---|---|
-| `IirPhase` (`ipZero`: forward-backward, \|H\|²; `ipMinimum`: one causal pass, \|H\|) | The phase. |
-| `IirPlan[T]`; `initIirPlan(T, spec, dtMs, samples, phase = ipZero, trend = trLinear)` | A cascade for a `butter*` spec without notches; slopes in multiples of 12 dB/octave (zero phase) or 6 (minimum phase). |
-| `plan.requiredMargin`, `plan.samples`, `plan.phase`, `plan.order`, `plan.spec`, `plan.magnitudeAt(f)`, `plan.workspaceSize` | Its margin (before the window for minimum phase), size and response. |
-| `causalEnergyFraction` (0.9999) | The energy a minimum-phase margin holds. |
-| `applyFilter(plan, x \| b, meta \| samples, meta, ws)` | As the FFT plan; the block form filters `iirLanes` live rows at a time. |
-| `iirLanes` (24) | Traces per batch of the block form. |
-
-## gain/gain: fixed gain, normalization, AGC
-
-| Proc | What |
-|---|---|
-| `dbToFactor(dB)`; `scaleDb(x \| b, meta \| samples, meta, dB)` | 10^(dB/20); multiply by it (`ValueError` unless finite). |
-| `NormStat` (`normMax`, `normRms`, `normPercentile`), `NormScope` (`perTrace`, `perPanel`) | What normalization brings to its target, per trace or per block. |
-| `NormalizePlan`; `initNormalizePlan(stat, samples, scope = perTrace, target = 1, percentile = 99)` | A normalization; `p.stat`, `p.scope`, `p.target`, `p.percentile`, `p.samples`, `p.workspaceSize`. |
-| `normalize(plan, x \| b, meta \| samples, meta, ws)` | Normalize in place; an all-zero or non-finite trace (panel) is left alone. |
-| `plan.panelFactor(b, meta, ws): float64` | The one factor a `perPanel` normalization would apply (NaN: none), for a display-gain uniform. |
-| `AgcMode` (`agcRms`, `agcMeanAbs`); `AgcPlan`; `initAgcPlan(windowMs, dtMs, samples, mode = agcRms, target = 1, epsilon = 1e-9)` | AGC over a centred window of `2h + 1` samples. |
-| `p.requiredMargin` (h), `p.windowSamples`, `p.windowMs`, `p.mode`, `p.samples`, `p.target`, `p.epsilon`, `p.dtMs`, `p.workspaceSize` | Its window and size. |
-| `agc(plan, x \| b, meta \| samples, meta[, gain \| gains], ws)` | AGC in place; the forms with `gain`/`gains` keep each sample's gain (1 where untouched). |
-| `removeGain(x, gain)`, `removeGain(b \| samples, meta, gains)` | Divide by a kept gain: undo AGC. |
-
-## gain/curves: time-variant gain
-
-| Proc | What |
-|---|---|
-| `GainKnot` (`tMs`, `dB`), `GainCurveKind` (`gcKnots`, `gcPower`, `gcExponential`), `GainCurve`, `c.kind` | A gain against time. |
-| `knotGain(knots)`, `powerGain(power, refMs = 1000, minMs = 1)`, `exponentialGain(dbPerS)` | Linear in dB between knots; `(t/refMs)^power` (2: spherical divergence); dB per second. Validated. |
-| `c.gainDbAt(tMs)`, `c.factorAt(tMs)` | The gain at a time, in dB and as a factor. |
-| `heldGain(curve, untilMs, step = 1.02): GainCurve` | The curve on `0 .. untilMs`, flat after. Before 0 it holds the gain at 0 only when the first knot is at or after 0 (an exponential always; a knot curve is flat before its first knot). Exponential: two knots. Power: knots from `minMs` every `step` in time (1.02 is within 0.001 dB of `powerGain(2)`). Knots: the knots before `untilMs`, plus the gain there. `ValueError` if `untilMs` is not finite and > 0, `step` is not finite and > 1, the curve is unbuilt, or a power curve would take more than 100_000 knots. |
-| `GainCurvePlan[T]`; `initGainCurvePlan(T, curve, dtMs, samples, tMinMs = 0, tMaxMs = NaN)` | The curve tabulated over `tMinMs .. tMaxMs` (NaN: the record length); times outside the table are exact but slower. `p.samples`, `p.dtMs`, `p.curve`, `p.tableLen`, `p.tableMs`. |
-| `applyGainCurve(plan, x, startMs)`, `applyGainCurve(plan, b \| samples, meta)` | Multiply each live row by the curve at its own times (`t0Ms`, `firstSample`). |
-| `applyGainCurve(plan, b \| samples, meta, ws)`, `p.workspaceSize` | The same for blocks that may lie off the table (a zoom window, a recording delay): the factors off it are computed once per run of rows with one time axis, not per sample (the pipeline uses this form). Results off the table differ from the other form by a rounding. |
-
-## gain/stats: statistics for display gain
-
-| Proc | What |
-|---|---|
-| `TraceStats` (`rms`, `maxAbs`); `traceStats(x)` | RMS and max \|x\| of one trace's samples. |
-| `traceStatsInto(b \| samples, meta, stats)` | One per row; NaN for dead, auxiliary and failed rows. |
-| `PanelStats` (`rms`, `maxAbs`, `clip`, `rows`, `samples`); `panelStats(b \| samples, meta, ws, clipPercentile = 99, rows = 0 .. high(int))` | Over the live rows in `rows`, leaving out rows with NaN or Inf; `clip` is a percentile of \|x\| from a histogram (0.4 % relative resolution; NaN `clipPercentile` skips it). |
-| `panelStatsWorkspace` | The scratch `panelStats` needs (four 256 KB histograms). |
-| `percentileAbs(x, p, ws)`, `percentileWorkspace(samples)` | The exact percentile of \|x\| of one trace, and its scratch. |
-
-## core/shift: fractional shifts
-
-| Proc | What |
-|---|---|
-| `ShiftInterp` (`siLinear`, `siCubic`: 4-point Catmull-Rom) | Interpolation of fractional shifts (statics, LMO, NMO). |
-| `shiftSamples(x, shift, interp = siLinear)` | `x[j]` becomes the old `x[j + shift]`, zero outside; a NaN shift leaves `x` alone. |
-| `placedWhole(stored, wholeSamples)` | `stored` placed `wholeSamples` later: that many zeros before it; a negative number drops that many first samples. A new trace, longer or shorter (empty when the drop covers `stored`). A positive amount is later, not earlier as in `shiftSamples`. A positive amount past the range of a sample count raises `ValueError`. |
-| `SincHalf` | Taps each side of the Kaiser-windowed sinc (`placedSinc`, `sincInto`, `saSinc`). |
-| `placedSinc(stored, shiftMs, dtMs)` | `stored` moved later by `shiftMs`, a fraction of a sample included: Kaiser-windowed sinc, `SincHalf` (24) taps each side, beta 8, zeros outside `stored` (nothing wraps). Longer by the shift, shorter when negative. A non-positive `dtMs`, an empty `stored`, a NaN or infinite `shiftMs`, or a shift whose quotient by `dtMs` is beyond the range of a sample count returns a copy of `stored`. A fraction below 1e-9 above a whole sample is `placedWhole` (so it raises `ValueError` only for a whole number past the range of a count). 100.3 ms at 1 ms is not snapped to 100. |
-| `sincInto(src, dst, at, shift)` | `dst[j]` is `src` at sample `at + j + shift` (positive reads later, as `shiftSamples`; the opposite sign from `placedSinc`), zero outside `src`. Kaiser-windowed sinc, `SincHalf` taps each side, beta 8, the same weights as `placedSinc`. A NaN, infinite, or out-of-range shift leaves `dst` untouched. Allocates nothing. `src` and `dst` must not overlap. |
-
-## core/timeshift: whole-sample shift
-
-| Proc | What |
-|---|---|
-| `timeShiftInto(src, dst, shift)`, `timeShift(x, shift)` | `dst[j]` is the old sample at `j + shift` (positive: earlier, as `shiftSamples`). `shift` is a whole number of samples. Length kept. What leaves one end is clipped; the vacated end is zeros. NaN kept. `|shift| >= len` is all zeros. Empty and one-sample traces are fine. Nothing allocates. |
-| `wholeSamples(ms, dtMs)` | Whole samples in `ms` at interval `dtMs`: `ms / dtMs` rounded to nearest, ties away from zero (`1.5` is `2`, `-1.5` is `-2`). A non-finite `ms`, or a `dtMs` that is not a normal positive number (zero, negative, subnormal, NaN or infinite), is 0. Callers snap a millisecond shift with this. |
-
-## velocity/model: velocity functions and fields
-
-| Proc | What |
-|---|---|
-| `VelocityKind` (`vkConstant`, `vkGradient`, `vkKnots`), `VelocityFunction`, `f.kind`, `a == b` | An RMS velocity against two-way time. |
-| `constantVelocity(v)`, `gradientVelocity(v0, k)`, `rmsVelocity(knots)`, `intervalVelocity(tMs, vint)` | A constant; an interval velocity `v0 + k·t`; RMS knots interpolated linearly in V²·t; layers (built as RMS knots). Validated. |
-| `VelocityKnot` (`tMs`, `vrms`); `f.knots` | A knot; a copy of a knots function's knots. |
-| `f.vrmsAt(tMs)`, `f.vintAt(tMs)`, `f.vrmsInto(startMs, dtMs, vrms)` | RMS and interval velocity at a time; a column of RMS velocities. |
-| `dixIntervalInto(tMs, vrms, vint)`, `rmsFromIntervalInto(tMs, vint, vrms)` | Dix conversion and its inverse (NaN where Vint² < 0). |
-| `FieldKind` (`fk2D`, `fk3D`), `VelocityField`; `initVelocityField(locations, functions, dtMs, tMaxMs)`, `initVelocityField(inlines, crosslines, functions, dtMs, tMaxMs)`, `initVelocityField(picks, dtMs, tMaxMs)` | Functions at nodes (CDP numbers or distances in 2D, an inline × crossline grid in 3D) resampled onto one time grid; from picks, 2D or 3D is detected. Allocates nodes × samples × 8 bytes (50 000 nodes of 1501 times: 600 MB, filled in 0.2 s). |
-| `field.kind`, `field.len`, `field.dtMs`, `field.samples`, `field.tMaxMs`, `field.locations`, `field.crosslines` | Its nodes and grid (`locations`: 2D nodes, or the 3D inline axis; `tMaxMs`: the last grid time, after which the velocities stay constant). |
-| `field.vrmsAt(location, tMs)`, `field.vrmsAt(inline, crossline, tMs)`, `field.vrmsInto(location \| inline, crossline, startMs, dtMs, vrms)` | Interpolated RMS velocity (NaN for the other dimensionality or a NaN location). |
-| `VelocityPick` (`cdp`, `inline`, `crossline`, `velocity`) | A function at one place, as a velocity file holds it. |
-
-## velocity/formats: VELF, HANDVEL, CSV
-
-| Proc | What |
-|---|---|
-| `parseVelf(text)`, `parseHandvel(text)`, `parseVelocityCsv(text)` | Picks from Western VELF cards, ProMAX HANDVEL blocks, or `cdp,tMs,vrms` / `inline,crossline,tMs,vrms` CSV. `ValueError` naming the line: a bad number, times that do not increase, a NaN or infinite location, a velocity below `MinPickVelocity`. |
-| `MinPickVelocity` (100) | The least velocity a pick file may hold, in distance units per second: a smaller one is a misread file (a decimal comma in a CSV, a time and a velocity swapped, km/s). |
-| `parseVelocities(text)`, `readVelocities(path)` | The format detected (HANDVEL, VELF, else CSV); from a file (`IOError` when unreadable). |
-
-## velocity/moveout: overlays and LMO
-
-| Proc | What |
-|---|---|
-| `lmoTime(offset, velocity, t0Ms)`, `nmoTime(offset, velocity, t0Ms)` | `t0 + 1000·\|x\|/v`; `sqrt(t0² + (1000·x/v)²)`, in ms. |
-| `MoveoutKind` (`mvLinear`, `mvHyperbolic`), `Moveout`; `linearMoveout(velocity, t0Ms = 0)`, `hyperbolicMoveout(velocity, t0Ms = 0)`, `hyperbolicMoveout(f: VelocityFunction, t0Ms)` | A curve at a constant velocity (or a function's RMS velocity at `t0Ms`). |
-| `m.kind`, `m.velocity`, `m.t0Ms`, `m.timeMs(offset)` | Its parameters and its time at an offset. |
-| `moveoutTimesInto(rows \| meta, m, times)` | One time per row, ms, from each row's offset (every row, whatever its status; NaN for a NaN offset). |
-| `moveoutTimesInto(rows \| meta, field, t0Ms, times)`, `moveoutTimesInto(rows, field, locations, t0Ms, times)` | Hyperbolas with a field's velocity at each row's location (`ensemble`, or `inline`/`crossline`), or at caller locations. |
-| `moveoutTimesInto(rows \| meta, field, binning, t0Ms, times)`, `moveoutColumnsInto(meta, field, binning, t0Ms, cols)`, `checkSuits(field, binning)` | Hyperbolas with the field's velocity at the location of each row's bin (`binning.locationOf`): what a stack with `binning` corrects, also for bins from midpoints (`lineBinning`, `gridBinning`), whose numbers are not the header numbers. NaN for a row in no bin. `checkSuits` raises `ValueError` unless the field has nodes and is 2D for a 2D binning, 3D for a 3D one. |
-| `moveoutColumnsInto(meta, m \| field, [t0Ms,] cols)` | The same as fractional block columns, ready to draw: `(t − t0Ms)/dtMs − firstSample`. |
-| `applyLmo(b \| samples, meta, velocity, biasMs = 0, interp = siLinear)`, `removeLmo(...)` | Flatten first breaks in place: every live row earlier by `1000·\|x\|/v − biasMs`; and back. A display transform, not a pipeline op. |
-
-## statics/elevation: datum statics
-
-| Proc | What |
-|---|---|
-| `DatumStatics`; `datumStatics(datumZ, vReplacement)`, `d.datumZ`, `d.vReplacement` | A flat datum and a replacement velocity. |
-| `d.staticMs(k: TraceKeys)`, `d.staticMs(k, st: TraceStatics)` | One trace's datum static from its elevations (and, with parseSEG's `TraceStatics` header columns, its datum elevations and depths); NaN when an elevation is. |
-| `headerStaticMs(st)`, `headerStaticsInto(statics, staticsMs)` | The source + group static the headers record. |
-| `staticsInto(meta, d, staticsMs)`, `staticsInto(meta, d, statics, staticsMs)` | One static per row, ms. |
-| `applyStatics(b \| samples, meta, staticsMs, interp = siLinear)`, `applyStatics(b \| samples, meta, d, interp)` | Shift each live row by its static (the sample at t moves to t + static); the datum form computes them row by row. NaN statics leave a row alone. |
-
-## stack/nmo: NMO
-
-| Proc | What |
-|---|---|
-| `NmoParams`; `initNmoParams(interp = siLinear, maxStretch = 0.3, taperMs = 0)`, `p.interp`, `p.maxStretch`, `p.taperMs` | Interpolation and stretch mute (`maxStretch = Inf`: none). |
-| `nmoStretch(offset, vrms, t0Ms)` | `t/t₀ − 1` at a constant velocity. |
-| `nmoInto(src, srcStartMs, dst, dstStartMs, dtMs, offset, vrms, p): int` | The kernel: one row onto a zero-offset time axis (which may differ from the input's); returns the first unmuted column. A float32 row is interpolated in float32 (within 1e-6 of the float64 evaluation, relative to the samples' size). |
-| `vrmsToSloth(v)`, `nmoSlothInto(src, srcStartMs, dst, dstStartMs, dtMs, offset, sloth, p): int` | The same kernel fed the sloth `1/Vrms²` of each output sample: convert a velocity column once, in place, and correct many rows with it without a division per sample (the same samples as `nmoInto`). |
-| `nmoWorkspace(T, cols)` | The scratch of the block forms. |
-| `applyNmo(b \| samples, meta, f: VelocityFunction \| field: VelocityField, p, ws)` | NMO in place, each row from its own `t0Ms`; a field is read at each row's location. Rows with a NaN offset, `t0Ms` or location are left alone. |
-| `applyNmo(b \| samples, meta, field, binning, p, ws)` | NMO with the field read at the location of each row's bin, as `bruteStack` with that binning reads it: the preview of what will be stacked. Rows in no bin are left alone; `ValueError` when the field does not suit the binning. |
-
-## stack/binning: CMP bins
-
-| Proc | What |
-|---|---|
-| `BinningKind` (`bnCdp`, `bnLine`, `bnGrid`, `bnInlineCrossline`), `Binning` | A bin definition. |
-| `cdpBinning(firstCdp, count, step = 1)`, `lineBinning(x0, y0, azimuthDeg, binSize, count, firstCdp = 1, maxOffLine = Inf, cdpStep = 1)` | 2D: by header CDP (`ensemble`); by midpoints projected onto a line, bin `i` numbered CDP `firstCdp + i·cdpStep`. |
-| `gridBinning(x0, y0, azimuthDeg, crosslineSpacing, inlineSpacing, inlines, crosslines, firstInline = 1, firstCrossline = 1, clockwise = true, inlineStep = 1, crosslineStep = 1)`, `inlineCrosslineBinning(firstInline, inlines, firstCrossline, crosslines, inlineStep = 1, crosslineStep = 1)` | 3D: a rotated grid of midpoints, numbered in steps of `inlineStep` and `crosslineStep`; header inline and crossline numbers. `gridBinning` takes its spacings crossline first and its counts and first numbers inline first: pass them by name. |
-| `b.kind`, `b.len`, `b.inlines`, `b.crosslines`, `b.is3D` | Its size. |
-| `b.crosslineSpacing`, `b.inlineSpacing`, `b.azimuthDeg` | Bin sizes in coordinate units along and across the azimuth, and the azimuth in degrees clockwise from north (+y). For `surveyGrid` these are the resolved `binInline`, `binCrossline` and `azimuthDeg`. A line returns its `binSize` as `crosslineSpacing` and NaN as `inlineSpacing`. Header binnings return NaN for all three. |
-| `b.binOf(k: TraceKeys): int`, `binsInto(rows \| meta, b, bins)` | A trace's bin, −1 for none (NaN key, outside, off the line). |
-| `b.binAt(x, y): int` | The bin of a midpoint position (line and grid binnings; −1 for none, always −1 for header binnings); the maths `binOf` uses. |
-| `BinLocation` (`cdp`, `inline`, `crossline`, `x`, `y`); `b.location(bin)`, `b.locationOf(k: TraceKeys)` | What a bin stands for (NaN where undefined); the location of a trace's bin (all NaN when it is in none): where a stack reads a `VelocityField` for the trace. |
-
-## stack/stack: `StackAccumulator`
-
-| Proc | What |
-|---|---|
-| `StackAccumulator[T]`; `initStackAccumulator[T](bins, samples, dtMs, startMs = 0)`, `stackMemory(T, bins, samples)` | Sums and per-sample folds, and per bin a trace count and the midpoint sums: `bins × (samples × (sizeof(T) + 4) + 24)` bytes (`ValueError` for a negative size or one beyond `int`). A copy (`=copy`, `=dup`) is a full copy of the sums. |
-| `acc.bins`, `acc.samples`, `acc.dtMs`, `acc.startMs`, `acc.foldAt(bin, j)`, `acc.sumAt(bin, j)` | Its shape and contents. |
-| `acc.add(bin, x, first = 0, last = -1): bool`, `acc.addLive(bin, x): bool`, `liveSpan(x)` | Add a trace in any order (false: bin < 0 or a non-finite sample, nothing added); `addLive` counts the fold only between the first and last non-zero samples, so mutes do not count. |
-| `acc.addMidpoint(bin, cmpX, cmpY)`; `acc.tracesAt(bin)`, `acc.cmpXAt(bin)`, `acc.cmpYAt(bin)` | Per bin: the traces added (a fold map), and the mean of the midpoints given for them (NaN when none): where a bin of header numbers lies on the map. |
-| `acc.intervalUs`, `acc.skipped`, `acc.failed` | Read accessors for the last batch's exact header interval in µs and cumulative counts of skipped and undecodable traces. A copy keeps them, `merge` adds counts and keeps the last available interval, and `clear` resets all three to zero. |
-| `acc.merge(other)`, `acc.clear` | Add another thread's share (`ValueError` unless the bins, samples and time axis agree: the interval by `sameInterval`, the start within 1e-9 of a sample); zero it. |
-| `FoldNorm` (`fnNone`, `fnFold`, `fnSqrtFold`); `acc.stackInto(dst, norm = fnFold)`, `acc.foldInto(dst: var Tensor[int32])` | The normalized stack and the fold copied into caller tensors `[bins, samples]`; the accumulator stays open. |
-| `acc.finishInto(data, fold, norm = fnFold)` | Ends the accumulation without a copy: the sums are normalized in place and the accumulator's storage is moved into `data` and `fold` (a large stack is held once); `acc` is left with no bins. |
-
-## batch: brute stack of one or more files
-
-| Proc | What |
-|---|---|
-| `BruteStackOptions` (`flow`, `statics`, `staticsInterp`, `nmo`, `norm`, `samples`, `startMs`, `workers`, `chunkTraces`, `maxRingBytes`, `velocityCacheBytes`); `initBruteStackOptions(flow = initPipeline(), nmo = initNmoParams(), norm = fnFold, workers = 1)` | The processing and resources of a job. `statics` is an `Option[DatumStatics]`: `some(datumStatics(datumZ, vReplacement))` applies them before the flow, `none` (the default) applies none; the module re-exports std/`options`. `velocityCacheBytes` (8 MiB): each worker's cache of `VelocityField` columns, one per bin it met last, so shot-sorted input reads the field once per bin; it never changes the result. |
-| `bruteStack(f: SeismicFile, T, [traces: Slice[int] \| openArray[int],] binning, velocity: VelocityField \| VelocityFunction, opts = initBruteStackOptions(), progress: Progress = nil): StackResult[T]` | Statics, the flow and NMO inside parseSEG's prefetcher (`uniform = true`) on `opts.workers` threads; the calling thread stacks the corrected traces in order, so the result is the same bit for bit for any number of workers. `traces`: the whole file, a range, or a list of trace indices (a map selection, one channel set; stacked in list order, a trace listed twice counts twice). Blocks; `progress(done, total)` counts traces, and false raises `SegCancelledError`. `ValueError` for a file without keys, a trace outside the file, mixed intervals, a field that does not suit the binning or ends before the stack's last sample (`field.tMaxMs`), or bad options. |
-| `TraceCorrection(polarity: 1, shiftSamples: 0)` | Applied on the recorded time axis before datum statics, the pre-stack flow and NMO with its stretch mute. Defaults to unchanged. Use −1 to reverse the sign. A positive shift moves events earlier and a negative one later. Samples shifted off the trace are lost and gaps fill with zeros. |
-| `bruteStackInto(acc: var StackAccumulator[T], f, traces, binning, velocity, opts = initBruteStackOptions(), corrections: openArray[TraceCorrection] = [], progress: Progress = nil)` | Adds one range or list in order. A default accumulator takes its shape from the first call. Use the same binning throughout. Raises `ValueError` as `bruteStack`, also before adding for a different bin count, output length, interval or start time, a polarity outside ±1, a nonempty correction list of the wrong length, or conflicting corrections for the same trace. Repeats with equal corrections count once per occurrence. Progress counts positions in this call. If a first call is cancelled or raises before stacking a trace, a default accumulator stays unshaped. Otherwise cancellation or an error after reading starts keeps completed chunks. Discard the accumulator or start from a copy made before the call. |
-| `finishBruteStack(acc: var StackAccumulator[T], binning, norm = fnFold): StackResult[T]` | Applies `norm` once across all files (`bruteStackInto` ignores `opts.norm`). Allocates per-bin metadata, moves the tensors and resets `acc` for a new stack. Raises `ValueError` for a different bin count. |
-| `StackResult[T]` (`data`, `fold`, `binning`, `dtMs`, `intervalUs`, `startMs`, `binTraces`, `cmpX`, `cmpY`, `stacked`, `skipped`, `failed`) | The stack `[bins, samples]`, its fold and counts. Per bin: `binTraces`, the traces stacked into it (a fold map), and `cmpX`, `cmpY`, their mean midpoint (NaN for an empty bin). `intervalUs` is the input's interval in µs, which `stackKeys` writes (`dtMs · 1000` is not always whole microseconds; 0 in a result built by hand: `dtMs · 1000`). |
-| `bruteStackMemory(T, bins, samples, inSamples, workers, chunkTraces = 256, maxRingBytes = 4 shl 20, velocityCacheBytes = 8 shl 20)` | An estimate of the job's memory in bytes: one stack (it becomes the result), the prefetch ring and each worker's scratch and velocity columns. `ValueError` for bad arguments or a total beyond `int`. |
-| `writeStack(path, res, opts = SegyOutputOptions(traceSorting: 4)): DiagLog` | The stack as SEG-Y, one trace per bin, headers from `TraceKeys` (CDP or bin index, inline/crossline, centre or mean midpoint, fold in `numHorzStacked`); empty bins are dead traces. Each trace is `stackKeys` + `stackOverrides`. |
-| `stackKeys(res, bin): TraceKeys` | Bin `bin`'s stacked-trace keys (D14): CDP or bin index, inline/crossline, as midpoint the bin centre (line and grid binnings) or the mean midpoint of its traces (header CDP and inline/crossline binnings), offset 0, `startMs`, `intervalUs`, `tsDead` with no fold. For parseSEG's `writeTrace(w, keys, samples, overrides)`. |
-| `stackOverrides(res, bin): array[1, HeaderOverride]` | The fold as `trace.numHorzStacked` (largest per-sample fold, clamped to int16). |
-| `maxFold(res, bin): int32` | The largest per-sample fold of a bin. |
-
-## qc/geometry: geometry flags from the keys
-
-| Proc | What |
-|---|---|
-| `GeometryFlag` (`gfNoOffset`, `gfZeroOffset`, `gfNegativeOffset`, `gfNoCoordinates`, `gfOffsetMismatch`, `gfMidpointMismatch`), `GeometryFlags` | Findings on one trace. |
-| `GeometryQc` (`tolerance = 1`, `relTolerance = 0.01`) | Tolerances, absolute and relative to the distance. |
-| `GeometryCheck` (`flags`, `distance`, `offsetError`, `midpointError`); `checkGeometry(k, qc = GeometryQc())` | One trace's findings. |
-| `checkGeometryInto(meta \| rows, dst, qc = GeometryQc())` | One per row. Rows that are not live (dead, auxiliary; failed rows of a meta) get no flags and NaN values, in both forms. |
-| `badGeometry`; `flaggedRows(checks, flags = badGeometry): seq[int]` | The default flags (no, zero or mismatched offset); the rows with any of them. |
-
-## qc/firstbreak: first-break picking
-
-| Proc | What |
-|---|---|
-| `PickMethod` (`pmStaLta`, `pmEnergyRatio`, `pmCoppens`) | The picker. |
-| `FirstBreakParams` (`pickMethod`, `windowMs`, `ltaMs`, `stabilization`, `lowCutHz`, `highCutHz`, `slopeDbPerOctave`, `searchStartMs`, `searchEndMs`, `guideVelocity`, `guideT0Ms`, `beforeMs`, `afterMs`, `snrWindowMs`, `lowDb`, `highDb`) | Defaults set in the type: energy ratio, 20 ms window, no filter, no guide. |
-| `FirstBreakPlan[T]`; `initFirstBreakPlan(T, params, dtMs, samples)`, `plan.params`, `plan.dtMs`, `plan.samples`, `plan.workspaceSize` | A compiled picker (optional minimum-phase band-pass, fixed or LMO-guided window). |
-| `plan.requiredMargin` | The samples a zoom window must hold on each side of a row's search window to pick as the whole trace does, bit for bit: what the attribute and the confidence read before the window, plus the band-pass's margin. `plan.samples` for a plan that reads whole traces (no window, or `pmCoppens`). |
-| `FirstBreakPick` (`timeMs`, `col`, `snrDb`, `confidence`); `noPick()` | One pick: its time, its column in the block (an int; −1 without a pick, as `timeMs` and `snrDb` are NaN), confidence 0 .. 1 from the SNR (`lowDb` .. `highDb`). `FirstBreakPick()` is `noPick()`. |
-| `plan.pick(x, ws, offset = NaN, t0Ms = 0)`, `plan.pickInto(b \| samples, meta, dst, ws)` | Pick one trace, or every live row (others get `noPick`). The samples are not changed. With a search window, STA/LTA and the energy ratio read and band-pass only the window and its margins; zeros before a row's first and after its last non-zero sample are not data. |
-| `checkPick(plan, b, meta, picks)`; `pickInto(pool, plan, b \| samples, meta, dst)` | The checks of `pickInto` (`ValueError`); the picks with the rows split across a `ProcessPool`'s workers (identical results). |
-
-## qc/snr: signal-to-noise ratios
-
-| Proc | What |
-|---|---|
-| `SnrEstimator` (`seRatio`, `seExcess`) | `Ps / Pn` (signal + noise over noise: noise alone ≈ 0 dB) or `(Ps − Pn) / Pn` (signal over noise, unbiased). |
-| `WindowSnrParams` (`signalStartMs`, `signalEndMs`, `noiseStartMs`, `noiseEndMs`, `estimator`, `floorDb`, `minSamples`) | The two inclusive windows in ms. Defaults are 0 .. 40 after a pick and −60 .. −20 before it, `seRatio`, and at least 4 samples in each window after clipping to the live trace. `minSamples` must be positive. |
-| `DefaultSnrFloorDb` | −40 dB: returned for no signal, and every SNR clamped up to it (`floorDb = -Inf`: no clamp). |
-| `meanPower(x, cols[, removeMean])`, `powerSnrDb(signal, noise, estimator = seRatio, floorDb, stabilization = 0)`, `windowSnrDb(x, signal, noise, [minSamples: int, removeMean = false,] estimator, floorDb, stabilization)` | The column kernels use raw mean squared samples by default and accept any nonempty window for compatibility. Mean removal uses each window's own mean, over `n − 1` (so a one-sample window gives NaN). For the explicit minimum, a clipped window shorter than `minSamples` gives NaN, and so does `minSamples` below 1 (no exception). A zero noise power gives NaN unless stabilized. |
-| `windowSnrInto(b \| samples, meta, params, [refMs \| guide: Moveout,] dst, removeMean = false)` | The windowed SNR of every row, in dB. Windows are fixed on the trace axis, relative to a time per row, or relative to a moveout guide at each offset. NaN for non-live rows, missing reference times, short windows, or zero noise power. |
-| `WindowPowers` (`signal`, `noise`); `windowPowersInto(b \| samples, meta, params, [refMs \| guide: Moveout,] dst, removeMean = true)` | Writes two float64 mean powers per row into caller storage, using the same window rules as `windowSnrInto`. Each unmeasurable window gives NaN. With mean removal, a constant window has zero power. Allocates nothing. |
-| `unitSnrDb(powers, rows, estimator = seRatio, floorDb = DefaultSnrFloorDb)`; `unitSnrDb(b \| samples, meta, params, refMs, rows, removeMean = true)` | One dB value from the separately summed signal and noise powers of caller-selected, zero-based rows. The samples form uses one reference time per source row and centers each window by default. NaN for an empty unit, an unmeasurable component, or zero total noise power, including a DC-only unit after mean removal. An out-of-range or repeated row (listed twice) raises `ValueError`. Allocates nothing. |
-| `coherenceSnrWorkspace(cols)`; `coherenceSnrInto(b \| samples, meta, windowMs, dst, ws, floorDb = DefaultSnrFloorDb)` | The SNR of a flattened (NMO/LMO-corrected) gather per column, over a centred window: signal power over noise power per trace from the mean trace and the residuals (an unbiased estimator, the semblance relation). Rows count over their `liveSpan`. The time does not depend on the window; the scratch is `6·cols + 2` float64 (`ValueError` when `ws` holds less). |
-
-## qc/shotfit: per-shot refraction fit
-
-| Proc | What |
-|---|---|
-| `RefractionModel` (`rmTwoSegment`, `rmOffsetBinned`) | Two lines in \|offset\| (L1 fit), or a median per offset bin. |
-| `ShotFitParams` (`model`, `minConfidence`, `binWidth`, `localTraces`, `maxResidualMs`, `madFactor`, `correlate`, `windowMs`, `maxLagMs`, `lagToleranceMs`, `minCoherence`) | What is checked; defaults set in the type. |
-| `ShotFit` (`model`, `interceptMs`, `v1`, `v2`, `crossover`, `used`, `asymmetryMs`, `threshold`, `position`, `modelMs`, `residualMs`, `localMs`, `lagMs`, `coherence`, `suspect`) | One shot's fit; the per-row seqs are resized and reused. |
-| `fitShot(meta, picks, params, fit)`, `fitShot(b \| samples, meta, picks, params, fit)` | Fit one shot's rows; flag traces whose residual jumps against their neighbours, and (with samples) the odd ones out by cross-correlation. `asymmetryMs` hints at a misplaced source. |
-
-## qc/breakfit: robust start and trimmed model
-
-Which first-break picks a model is fitted to. `medianLineStart` ranks the confident picks by distance from the straight line of least median of squares (the best of `StartLines` lines through pairs of picks, a fixed generator). `trimmedModel` starts from the closer half of those and drops picks farther than `max(TrimFloorMs, TrimSigmas · sigma)`, refitting up to `TrimRounds` times. Not `trusted` with fewer than `MinTrimmedPicks` left. A start on a second segment is tried again from the kept picks and the nearest dropped ones (`MinSecondPicks`, `RestartSigmaShare`, `RestartSigmaFloorMs`). Times in ms. An empty input is NaN or an empty result, never an error. Parallel arrays of different lengths raise `ValueError`.
-
-| Proc | What |
-|---|---|
-| `ConfidentPick`, `MadToSigma`, `TrimSigmas`, `TrimFloorMs`, `TrimRounds`, `MinTrimmedPicks`, `StartLines`, `MinSecondPicks`, `SecondGain`, `SecondGainMs`, `RestartSigmaShare`, `RestartSigmaFloorMs` | The constants of the trim and of a second segment. `ConfidentPick` is `ShotFitParams.minConfidence`'s default. |
-| `ModelFn` | `proc (use: openArray[bool]): seq[float64] {.closure.}`: the caller's model at every trace, fitted to the picks `use` marks; empty when it cannot be fitted. |
-| `Trimmed` (`trusted`, `model`, `kept`, `used`, `sigmaMs`, `rounds`) | What `trimmedModel` found. `model` is empty unless `trusted`; `sigmaMs` is NaN for none. When the next set falls under `MinTrimmedPicks`, `used` is the rejected count while `kept` is still the set just fitted (12 confident picks, the fit matches 9: trusted=false, used=9, 10 trues in `kept`, model empty). |
-| `median(xs)`, `robustSigma(xs)` | The median (NaN when empty; the middle value, or the mean of the two middle); `MadToSigma` times the median absolute deviation about it. |
-| `lineFit(x, t, use)` | Least absolute deviations, `t = interceptMs + msPerUnit · x` (40 reweighted rounds). `ok` is false for fewer than two finite points `use` marks, all at one `x`, or a line that does not rise. `ValueError` when `x`, `t` and `use` differ in length. |
-| `medianIfCloser(dev, best)` | The median of `dev` when it can lie below `best`, else +Inf. Rearranges `dev` when that median is selected. A NaN is taken by a full sort. |
-| `medianLineStart(offs, pickMs, confident)` | Confident picks with a known offset, and their distance from the robust line, nearest first. Empty for fewer than two. `ValueError` when `offs`, `pickMs` and `confident` differ in length. |
-| `trimmedModel(offsetAbs, pickMs, confidence, fit)` | The trimmed model. The last call of `fit` is the model kept: a rejected restart refits the first set, so the caller's view of the last fit is that one. `ValueError` when `offsetAbs`, `pickMs` and `confidence` differ in length. |
-| `keepSecond(beyond, sigmaOne, sigmaTwo)` | A second segment stays when `beyond` is at least `MinSecondPicks` and `sigmaTwo` is below `SecondGain` of `sigmaOne`, by at least `SecondGainMs`. NaN sigmas do not. |
-
-## qc/breakrule: first-break quality control
-
-Judge first-break picks against model times in milliseconds. Per-trace arrays share the
-record's trace order. Pass a NaN time for an unknown pick or model time. Absolute offsets
-use the same distance unit throughout the record.
-
-| Proc or type | What |
-|---|---|
-| `guideWindowMs(sigmaMs)` | Guided search half-window in ms. Clamp `GuideSigmas * sigmaMs` to `GuideMinMs .. GuideMaxMs`. An unknown or non-positive sigma gives `GuideMaxMs`. |
-| `isComparable(pickMs, confidence, modelMs, bandMs)` | The pick reaches `ConfidentPick` and its absolute residual is strictly below the half-window `bandMs`. |
-| `isSupported(pickMs, confidence, modelMs, kept, sigmaMs)` | Whether a first-pass pick is kept by the trimmed fit, reaches `ConfidentPick` and lies within `max(TrimFloorMs, TrimSigmas * sigmaMs)` of the model time, including the boundary. All three must hold. A NaN sigma counts as 0, so the cut is `TrimFloorMs`. |
-| `stationLines(line, point, eligible)` | Group eligible rows by receiver line in ascending order, with unknown lines in one group first. Sort each group by receiver point, preserving file order if any point in the group is unknown. Use NaN for unknown lines and points. The three arrays have equal lengths. |
-| `expectedRange(offsetAbs, eligible, seen, supported)` | Only eligible traces with finite, non-negative offsets contribute to bins or supported picks. The largest such offset sets the width of the fixed `RangeBins` bins. Merge sparse bins using `RangeBinTraces`. The range reaches the farthest bin with a comparable guided pick on at least `RangeShare` of its traces, capped at `RangeSupportedPercentile` of supported offsets. With no such bin or a width that rounds to zero, use that percentile. With no supported offsets return NaN. The four arrays have equal lengths. |
-| `RuleGeometry` | Optional `eligible` mask, receiver `lines` from `stationLines`, `azimuth` in radians counter-clockwise from +x, `offsetAbs` and `rangeMax`, first-pass `firstMs` and `firstConf`, and own-fit `ownSigmaMs` and `ownComparable`. `guideWindowMs` is the half-window used to judge picks. Empty columns omit that geometry or evidence. An empty `lines` uses record order; NaN `rangeMax` leaves the range open. |
-| `applyRule(pickMs, confidence, modelMs, g, given = false, interceptMs = NaN): BreakRule` | Compare picks against model times. The three input arrays have equal lengths. Prefer a comparable guided pick, then a comparable first-pass pick. The first pass can also qualify as far off if it clears the intercept bound. `given` enables the supplied-model mismatch check. `interceptMs` is the model time at zero offset; NaN omits the earliest arrival bound. |
-| `BreakRule` | Per-trace `comparable`, `noBreak`, `beyond`, `farOff`, `offModel`, `offNeighbours`, `flagged` and `firstPick` masks, with corresponding `nComparable`, `nNoBreak`, `nBeyond`, `nFarOff`, `nOffModel`, `nOffNeighbours`, `nFlagged`, `nFirstPick` counts and `nInRange`. The result includes `limitMs`, `sigmaMs`, `misfitSigmaMs`, `stationLimitMs`, `stationSigmaMs`, `medianMs`, `constantMs`, `leanMs`, `earlyTowardDeg`, the applied `guideWindowMs`, `mismatch`, and `statement`. The early direction is in degrees counter-clockwise from +x. Unknown measurements are NaN. |
-| `LeanKind` (`lkNone`, `lkConstant`, `lkSide`) | `statement` is a set of findings. It can contain a constant shift, a directional lean, or both. It is empty on a mismatch or when there is no finding. |
-| `LimitFloorMs`, `LimitSigmas`, `StationSigmas`, `NeighbourCount`, `NeighbourReach`, `MinNeighbours`, `DriftMinTraces`, `FarOffMaxMs` | Thresholds for model residuals, station comparisons, drift shoulders and far-off picks. |
-| `MismatchSigmas`, `StatementFloorMs`, `StatementSigmas`, `LeanMinTraces`, `LeanMinSpanDeg`, `MinLeanEigen` | Thresholds for comparing a supplied fit, measuring a constant shift or lean, and deciding whether azimuth coverage supports a lean. |
-
-## qc/stationfit
-
-`fitStation(farX, farY, pickMs, use, x, y, params = StationFitParams()): StationFit`
-estimates one receiver's position from one arrival branch of its gather. Pass equal-length
-arrays in gather order and projected eastings and northings in metres. The model assumes
-fixed shots and a single apparent velocity. A common shift in the shot positions or timing
-errors that vary with azimuth can look like a receiver displacement. Reweighted least
-squares fit position, velocity and a zero-distance time term jointly. Shots on crossing
-lines admit mirrored receiver positions, so the fit runs from the four best points of a
-robust grid search and the result is the one that keeps the most picks, then the one with
-the least scatter. A length mismatch or invalid option raises `ValueError`.
-
-Set `use` for picks from one branch. To select the last branch, keep picks whose recorded
-offsets exceed an upper estimate of the last crossover plus a bound on the receiver's
-position error, all in metres. The remaining shots need enough azimuth coverage. If the
-suggested move exceeds that bound, recompute the offsets and mask from the suggested
-position and run `fitStation` again from there. The second verdict, `moveBy`, `bearing`
-and `sigmaBeforeMs` refer to the first suggested position. An `sfInPlace` verdict on
-the second run applies to that suggestion. Measure the total move from the original
-recorded coordinates to the final fitted position. If the second fit refuses, discard
-the suggestion.
-
-| `StationFitParams` field | Default and range |
-|---|---|
-| `minPicks` | `LeanMinTraces` (20), at least 5 picks with receiver azimuths. |
-| `minSpanDeg` | `LeanMinSpanDeg` (180°), from 0° to 360°. Span is 360° less the widest gap. |
-| `minAzimuthEigen` | `MinLeanEigen` (0.15), from 0 to 0.5. The smaller eigenvalue of the mean azimuth direction scatter matrix. |
-| `minMoveM` | 5 m, finite and nonnegative. |
-| `guideHalfWindowMs` | `GuideMaxMs` (100 ms), finite and positive. Set this to the half-window used to pick the gather. |
-| `outlierFloorMs`, `outlierSigmas` | `LimitFloorMs` (12 ms), finite and nonnegative, and `LimitSigmas` (3), finite and positive. Trim picks whose deviation from the median residual exceeds the larger of the floor and this many MAD-scaled standard deviations. |
-| `maxBendSigmas` | 4.5, positive. The limit for a detected bend of the times with distance, in standard errors. `Inf` disables bend refusal. |
-
-`StationFitWhy` records the outcome in `StationFit.why`.
-
-| Verdict | Meaning |
-|---|---|
-| `sfSuggested` | The fit improves on the recorded position and resolves a displacement within reach. |
-| `sfInPlace` | The recorded position lies in the 95% ellipse or the fitted displacement is within `minMoveM`. A large ellipse means that the move is not resolved, not that the position is confirmed. |
-| `sfTooFew` | The gather has too few usable picks or too few retained picks with azimuths. |
-| `sfOneSided` | Retained shots span less than `minSpanDeg`. |
-| `sfAlongLine` | The retained shots are collinear or their directions fail `minAzimuthEigen`. |
-| `sfNoBetter` | The data cannot resolve a fit with positive velocity that improves on the recorded position, a detected bend exceeds `maxBendSigmas`, or the recorded position is nonfinite (with `used` 0). |
-| `sfBeyondReach` | The displacement exceeds the guided half-window in seconds times the fitted velocity. |
-
-The bend check is a backstop and can miss mixed branches. `StationFit.bent` is true only
-when the fit returns `sfNoBetter` because a detected bend exceeds `maxBendSigmas`.
-The bend is a fifth term that flattens with distance, fitted to the residuals of all usable
-picks beside the other four. Residuals beyond the trim limit count as the limit, so gross
-outliers weigh little, while a second arrival line that was trimmed still shows. Bends are
-judged against a scatter of at least 0.1 ms. For synthetic shots on two crossing lines,
-with 200 picks and 4 ms noise, the limit refuses direct arrivals at 800 m/s overtaken by
-refracted ones at 2500 m/s with a 300 ms intercept, and fewer than one in a thousand
-gathers with one velocity. With 30 picks on crossing lines it misses about a quarter of
-mixed-branch gathers. Few picks before the crossover can hide the bend.
-
-`used` and `leftOut` count the last selection and the remaining rows, including masked
-rows, nonfinite data and trimmed picks. `spanDeg` gives the measured azimuth span when
-available. `reachM` also holds for `sfBeyondReach`. The remaining measurements are NaN
-on refusal.
-
-For `sfSuggested` and `sfInPlace`, `x` and `y` give the fitted position. `moveBy` is
-the displacement in metres and `bearing` is its direction clockwise from north in degrees
-(NaN for zero displacement). `semiMajorM` and `semiMinorM` give the joint 95% ellipse
-centred on the fitted position, with `ellipseBearing` the major-axis direction clockwise
-from north in the range [0°, 180°). The ellipse treats the intercept and velocity as free
-and reflects pick scatter under independent, approximately normal errors. Shot delays
-that slope across the spread can mimic a displacement outside the ellipse. At 20 ms/km,
-synthetic gathers with the receiver in place gave apparent moves of about 24 to 44 m
-across two setups, a ring of shots 200 to 2000 m away at 1800 m/s and a square with an
-850 m half-width at 2000 m/s. For a given layout, the move grows in proportion to the
-fitted velocity. Its size also depends on shot layout. After the false move the directional
-lean fell below the reporting threshold. `sigmaBeforeMs` and `sigmaAfterMs` give RMS
-residuals in ms on the same retained picks with velocity and intercept free at both
-positions. `velocity` is in m/s and `constantMs` is in ms.
-
-## qc/fold: fold maps of a survey
-
-Data in: a parseSEG `SurveyGeometry` (R and S records for the grid; X or O relations for the pre-plot fold); traces as `ChunkMeta` or `TraceRows` for the actual fold.
-
-| Proc | What |
-|---|---|
-| `surveyGrid(g, binInline = NaN, binCrossline = NaN, azimuthDeg = NaN, centre = true, trimStrays = true, maxBins = 1 shl 26): Binning` | A `gridBinning` covering the midpoint of every source–receiver pair: inlines along `azimuthDeg` (default: the receiver-line azimuth, median bearing between consecutive stations), bins `binInline` along them (`gridBinning`'s `crosslineSpacing`; default half the median receiver interval) by `binCrossline` across (default half the median source interval: the natural bin of an orthogonal survey). Extent: half the sum of the source and receiver extents on each axis; numbers from 1. `centre`: bin centres at the midpoints' dominant phase per axis (trimmed circular mean of source and receiver phases, Rayleigh test; none significant: the minimum corner), within half a bin of the corner; `false`: the corner. `trimStrays`: stations outside quartile fences (±3·max(IQR, 10 bins) per axis) are left out of the extent, their pairs counted `outside`. `maxBins`: the most bins the grid may have (a mistyped bin size asks for millions of times more, and out of memory cannot be caught). `ValueError` for a bad given value, no stations with coordinates, a default that cannot be measured, or more than `maxBins` bins (the message names the bin sizes and the extent). |
-| `FoldOptions` (`offsetBounds`, `azimuthSectors`, `sectorStartDeg`, `offsetRange`) | What is counted besides the fold: offset classes (ascending edges, n edges → n − 1 classes `[e_k, e_k+1)`), source → receiver bearing sectors (sector k from `sectorStartDeg + k·360°/n`), each bin's offset range. |
-| `FoldMap`; `initFoldMap(binning, opts = FoldOptions(), maxBins = 1 shl 26)` | Pairs per bin of a `Binning`, empty. `ValueError` for bad options, or a binning of more than `maxBins` bins (nothing is allocated). |
-| `clone(m): FoldMap` | An independent copy with its own counts. A `FoldMap` is moved, not copied: `=copy` and `=dup` are compile errors, because copied tensors would share their counts. |
-| `m.binning`, `m.options`, `m.fold` (`[inlines, crosslines]` int32), `m.offsetFold` (`[classes, inlines, crosslines]`), `m.azimuthFold` (`[sectors, inlines, crosslines]`), `m.offsetMin`, `m.offsetMax` (float32, NaN: empty bin), `m.binned`, `m.outside`, `m.noCoordinates`, `m.notLive`; `clear(m)` | The counts (tensors not asked for are empty), lent: a tensor assigned from one shares the map's storage, so `clone` it to keep a snapshot. `clear` zeroes them, keeping the storage. |
-| `preplotFold(g, binning, opts = FoldOptions(), domain = rdSource, maxBins = 1 shl 26): FoldMap` | The fold of every X relation (O with `rdReceiver`): midpoint bin by `binAt`, station coordinates from per-line sorted arrays with a run cursor (no hash lookup per pair). `ValueError` for a header binning, or more than `maxBins` bins. |
-| `addFold(m, meta \| rows)` | Adds the live traces (D12: live or unknown status, not a failed row), in any order and chunking: midpoint `cmpX/cmpY`, else half-way between `srcX/srcY` and `rcvX/rcvY` (parseSEG `applySurvey` fills them); offset from the coordinates, else `\|offset\|`; bearing from the coordinates only. Header binnings use `binOf`. No allocation; the rows overload raises `ValueError` without keys. |
-| `foldDifference(preplot, actual): Tensor[int32]` | Pre-plot − actual per bin (`[inlines, crosslines]`): positive where traces are missing, negative where traces fall that the pre-plot has fewer of (geometry errors). `ValueError` for maps over different bins. |
-
-## qc/record: field records against the XPS
-
-Data in: a parseSEG `SurveyGeometry` (X records) and one field record's traces (`ChunkMeta` or `TraceRows`).
-
-| Proc | What |
-|---|---|
-| `RecordMatch` (`rmAuto`, `rmSourceStation`, `rmFieldRecord`), `TraceMatch` (`tmAuto`, `tmStation`, `tmChannel`) | How the X record is found (header source station via `recordsAt`, the FFID choosing among repeats; or the FFID) and how traces match it (receiver station; or channel). Auto: by station when the headers have one; for the record also by FFID when the source station has no X record. A station whose line and point are both 0 (a header left empty) is none, as NaN. |
-| `StationRange` (`line`, `firstPoint`, `lastPoint`, `count`), `LineCompleteness` (`line`, `expected`, `live`, `missing`) | Consecutive missing X stations on a line; one receiver line's counts. |
-| `RecordCompleteness` (`fieldRecord`, `source`, `hasSource`, `recordMatch`, `traceMatch`, `xpsRecord`, `candidates`, `xpsSource`, `recordMismatch`, `sourceMismatch`, `traces`, `live`, `dead`, `aux`, `failed`, `expected`, `present`, `presentLive`, `missing`, `unlisted`, `duplicates`, `channelMismatch`, `noStation`, `missingStations`, `missingRanges`, `lines`), `$` | One record: the X record (−1: none or ambiguous) with the other key checked (`recordMismatch`: X number ≠ FFID; `sourceMismatch`: X source ≠ header source), trace counts, station counts (multi-component channels count once; `missing` = `expected − present`, a count as in `LineCompleteness` and the summary), the missing stations one by one (`missingStations: seq[StationKey]`, as the X record names them, for a map) and as ranges (`missingRanges: seq[StationRange]`), per-line counts; differing channel numbers are informational. |
-| `recordCompleteness(g, meta \| rows, recordMatch = rmAuto, traceMatch = tmAuto)` | Hashes the data's stations once, walks the X record's stations once. Failed rows (meta) are present, not live; auxiliary rows take no part, failed or not. The rows overload raises `ValueError` without keys. |
-| `CompletenessSummary` (`records`, `matched`, `unmatched`, `ambiguous`, `recordMismatches`, `sourceMismatches`, `xpsWithoutData`, `expected`, `present`, `presentLive`, `missing`, `unlisted`, `duplicates`), `summarize(g, records)` | Totals over many records, and the X records none matched. |
-
-## qc/amplitude: amplitude QC of field records
-
-| Proc | What |
-|---|---|
-| `AmplitudeFlag` (`afNonFinite`, `afDead`, `afConstant`, `afClipped`, `afSpiky`, `afDcOffset`, `afWeak`, `afNoisy`) | Why a trace stands out: NaN/Inf samples; every finite sample 0, or one non-zero value; two runs at the maximum (or one long one); samples far above their neighbours; a large mean; RMS far below or above the record's. |
-| `AmplitudeParams` (`startMs`, `endMs`, `clipRun = 3`, `clipTolerance = 0`, `spikeFactor = 10`, `spikeHalfWindowMs = 20`, `dcRatio = 0.2`, `outlierZ = 3.5`), `validate(params)` | The window on the trace axis (default: the whole trace) and the thresholds: a clip is a run of `clipRun` samples at `≥ (1 − clipTolerance)·max` or `≤ (1 − clipTolerance)·min` (each polarity at its own level when both reach the maximum magnitude within 1 %), flagged from two runs or one of `2·clipRun`; a spike deviates from the mean by more than `spikeFactor` × its neighbours' RMS deviation within ±`spikeHalfWindowMs` (itself left out); DC: `\|mean\| > dcRatio·σ`; outliers: `\|robustZ\| > outlierZ`. Inf turns `spikeFactor`, `dcRatio`, `outlierZ` off. `validate` raises `ValueError`. |
-| `TraceAmplitude` (`samples`, `rmsDb`, `maxDb`, `mean`, `nonFinite`, `clipped`, `spikes`, `robustZ`, `flags`) | One trace over its finite samples; `samples = 0` and NaN for a non-live row or an empty window (a finite window needs `t0Ms`). |
-| `traceAmplitude(x, dtMs, params = AmplitudeParams())` | One trace's samples (the window is not applied); allocates its scratch. |
-| `traceAmplitudeWorkspace(cols)`; `traceAmplitudeInto(b \| samples, meta, params, dst, ws)`; `traceAmplitudeInto(pool, b \| samples, meta, params, dst)` | Every row into `dst[row]`, the live samples in the window, with `2·cols + 1` float64 of scratch in `ws` (`ValueError` when it holds less); with a `ProcessPool`, rows split across its workers, each with its own workspace (identical results). No allocation. |
-| `RecordAmplitude` (`traces`, `medianRmsDb`, `madDb`, `counts`, `flagged`), `recordAmplitudeWorkspace(traces)`, `recordAmplitude(traces, params, ws)` | One record: median and MAD of `rmsDb` over the traces with samples, a finite RMS and neither dead nor constant; each one's `robustZ = (rmsDb − median) / (1.4826·MAD)` and `afWeak` / `afNoisy` (set or cleared), counts per flag. No allocation. |
-
-## qc/exclusion: noisy traces outside the exclusion area
-
-Data in: a gather's `ChunkMeta`, its `TraceAmplitude`s (`traceAmplitudeInto`), optionally its first-break picks (`qc/firstbreak`) and `ShotFit` (`qc/shotfit`).
-
-| Proc | What |
-|---|---|
-| `GatherDomain` (`gdCommonSource`, `gdCommonReceiver`); `gatherDomainOf(meta)` | A shot gather (the far end is the receiver) or a receiver gather (the far end is the source); the second when every seismic row has one receiver station and there is more than one source station. |
-| `SensorClass` (`scSingle`, `scPressure`, `scMotion`), `TraceRole` (`sensor`, `rotated`, `group`, `node`, `line`, `station`, `guessed`) | A trace's place in the statistics: pressure and motion are compared separately, an unrotated node's motion traces are one unit, rotated components are one group each; the far end's line and position along it. |
-| `traceRolesInto(meta, domain, rotated, dst)` | Roles from the keys: sensor class from SEG-D `sensorType` or the SEG-Y trace code (11 pressure, 12-14 motion, 15-17 rotated motion), nodes from the far-end station, lines from header line numbers, else coordinates, else station numbers, else one line. `rotated`: one flag per row, or empty. A non-live row gets group −1. `ValueError` for another length. |
-| `AreaChoice` (`acAuto`, `acFixedTime`, `acFixedRadius`, `acSteps`, `acOff`, `acTrend`), `AreaRule` (`arModel`, `arTrend`, `arRadius`, `arSteps`, `arFixedTime`, `arFixedRadius`, `arNone`), `AreaReason` (`rnNoPicks`, `rnFewPicks`, `rnNoOffsets`, `rnNoPosition`, `rnFewTraces`, `rnNoLoudness`, `rnOverrideNeedsModel`, `rnOverrideNeedsOffsets`, `rnFewArrivals`, `rnAllInside`, `rnUnknownSensors`, `rnNoStationIds`, `rnNoHeaderOffsets`, `rnBadModel`, `rnOneStation`), `OffsetOrigin` (`ooUnknown`, `ooHeaders`, `ooSurvey`), `LineSource` (`lsHeaders`, `lsCoordinates`, `lsStations`, `lsUnknown`) | What the user chose, which rule set the area, why a rule before it did not apply, where the offsets came from (for wording), and how the lines were found. |
-| `ExclusionParams` (`choice`, `minConfidence`, `trendTraces`, `levelDb`, `edgeMs`, `radius`, `steps`, `stepsOnAllLines`, `minArrivals`, `minFraction`, `neighbours`, `minNeighbours`, `neighbourZ`, `offsetOrigin`), `validate(params)` | The choice (automatic: model, radius, steps, none; the trend only as `acTrend`, experimental), the confidence of a usable pick, the stations without a pick a line's trend bridges (7; a piece of a line needs more consistent picks than that), the level drop that places the edge (6 dB), the fixed time, radius and step count (8) with `stepsOnAllLines` (default: the lines the shot reaches), the coherent arrivals needed (8 and 5 % of the rows), the neighbour window (7 each side, at least 4) and the neighbour z-score (3.5; Inf: none). `validate` raises `ValueError`. |
-| `NoiseState` (`nsJudged`, `nsInArea`, `nsUnusable`, `nsIncompleteNode`, `nsUngrouped`), `NeighbourState` (`nbJudged`, `nbInArea`, `nbUnusable`, `nbFewNeighbours`, `nbUngrouped`) | Per trace: whether it was judged, and if not why. |
-| `GroupNoise` (`sensor`, `component`, `units`, `judged`, `inArea`, `noisy`, `weak`, `louder`, `medianDb`, `madDb`, `edge`) | One group's counts in units, its level (`medianDb`, `madDb` of the judged units: what a folder compares across receiver gathers; NaN when the area covered the group) and its edge. |
-| `NoiseResult` (`domain`, `rule`, `reasons`, `offsetOrigin`, `edgeMs`, `radius`, `steps`, `lines`, `linesReached`, `linesFromHeaders`, `lineSource`, `agreement`, `excluded`, `judged`, `notJudged`, `arrival`, `inside`, `state`, `partial`, `neighbourDb`, `neighbourZ`, `louder`, `neighbourState`, `earlyBreak`, `groups`) | What was found; the per-row seqs are resized and reused. `agreement`: under `acTrend` with a model, the share of traces on which the two areas agree; NaN else. `earlyBreak`: a trace outside the area whose own confident pick is earlier than the edge, or inside it earlier than its arrival by more than pick noise (a burst before the break), a note, never a flag. The model is used only when it is physical (positive velocities, times rising with offset; else `rnBadModel`); a record whose far ends are all at one station has no area (`rnOneStation`). The trend (`acTrend` → `arTrend`) is a valley per line: earliest at the apex, not decreasing away from it, fitted to the picks consistent with it (module documentation). Experimental, with known failures: a late confident noise pick at a flank's outer end counts as consistent, so the trend ramps up to it and that line's near traces fall outside; a run of 6 or more burst picks just past the last visible break can win the flank and have the true apex cut; the vote between lines trusts station numbers that need not run along the line. |
-| `noiseWorkspace(rows)`; `noiseQc(meta, amps, picks, roles, amp, params, domain, res, ws)`; `noiseQc(meta, amps, picks, fit, roles, amp, params, domain, res, ws)` | The statistics outside the area: sets `robustZ`, `afNoisy` and `afWeak` of `amps` (as `recordAmplitude` does for the record) and fills `res`, with the neighbour finding. The second form takes the caller's `ShotFit`, so a record is neither picked nor fitted twice; `picks` may be empty. The first fits the shot itself (it allocates in `fitShot`). `ValueError` for mismatched lengths, invalid parameters or a workspace smaller than `noiseWorkspace(meta.len)`. After the first gather of a size the second form allocates nothing. |
-
-## qc/signalend: where a trace's signal ends
-
-The last time a trace's signal is still up, in ms. `blockLevels` is the largest `|sample|` of each block of about 100 ms (at least 2 samples); a NaN sample is left out, and a block of only NaN is 0. `lastLoudMs` sorts the finite levels and takes the one at index `int(n · 0.9)` (the largest when there are 10 or fewer). The end is the time of the last level at least a tenth of that, plus the block length. With `peakFloor`, the level must also reach that fraction of the loudest, and the blocks after it stay in while they stay at least half that level. `signalEndMs` runs that on the trace with `peakFloor` = `RippleFraction`, and not later than `len · dtMs`. Shorter than 4 samples is NaN. A longer trace whose blocks measure no end reads as ending at `len · dtMs` (`min` drops a NaN). `levels` and `timesMs` are parallel: different lengths raise `ValueError`. An empty pair is NaN, not an error.
-
-| Proc | What |
-|---|---|
-| `RippleFraction` | 1e-3: a block quieter than this fraction of the loudest is not signal (−60 dB). `signalEndMs` passes it as `peakFloor`. |
-| `blockLevels(x, dtMs)` | The largest `|sample|` of each block of about 100 ms, and the block's length in ms. NaN samples are left out. |
-| `lastLoudMs(levels, timesMs, blockMs = 0, peakFloor = 0)` | The time (ms) the signal ends. NaN when nothing was measured or the levels are silence. NaN levels are not measured. `ValueError` when `levels` and `timesMs` differ in length. |
-| `signalEndMs(x, dtMs)` | Where the signal of `x` ends, from its blocks. NaN when `x` is shorter than 4 samples; otherwise not later than `len · dtMs`. |
-
-## pipeline: `Op`, `Pipeline`, `PipelinePlan`
-
-| Proc | What |
-|---|---|
-| `OpKind` (`opDemean`, `opDetrend`, `opScale`, `opGainDb`, `opClip`, `opPolarity`, `opMuteTop`, `opMuteBottom`, `opFilter`, `opIir`, `opAgc`, `opNormalize`, `opGainCurve`, `opCalibrate`, `opUncalibrate`), `Op` | One operation as plain data: `op.kind`, and its parameters by kind through `op.factor`, `op.dB`, `op.clip`, `op.mute`, `op.filter`, `op.iir`, `op.agc`, `op.norm`, `op.gainCurve`, `op.calibration`, read or edited in place (`flow[2].agc.windowMs = 300`). Asking for another kind's parameters raises `ValueError`, in every build mode. |
-| `ClipParams`, `MuteParams`, `FilterParams`, `IirParams`, `AgcParams`, `NormalizeParams`, `GainCurveParams` | The parameter groups, edited in place (`flow[2].agc.windowMs = 300`). |
-| `demeanOp()`, `detrendOp()`, `scaleOp(factor)`, `gainDbOp(dB)`, `clipOp(lo, hi)`, `polarityOp()`, `muteTopOp(curve, taperMs = 0)`, `muteBottomOp(curve, taperMs = 0)`, `filterOp(spec, trend = trLinear)`, `bandPassOp(corners, trend)`, `iirOp(spec, phase = ipZero, trend)`, `agcOp(windowMs, mode, target, epsilon)`, `normalizeOp(stat, scope, target, percentile)`, `gainCurveOp(curve, tMinMs = 0, tMaxMs = NaN)` | The builders; nothing is checked until `compile` (`bandPassOp` checks its corners). |
-| `calibrateOp(cal: Calibration)`, `uncalibrateOp(cal)` | Recorded values to volts or physical units per row (`core/calibrate`), with the file's factors from the meta's `scales`; and back. `compile` refuses either after an op that changes amplitudes (scale, gain, clip, AGC, normalization, gain curve) and more than one of each; they convert dead rows, and auxiliary rows to volts, too. |
-| `Pipeline`; `initPipeline(ops = [])`, `p.len`, `p[i]` (`[]`, also `var`), `p[i] = op` (`[]=`), `p.add(op)`, `p.insert(op, i)`, `p.delete(i)`, `p.clear`, `items`, `pairs` | An ordered, editable list of ops. |
-| `PipelinePlan[T]`; `p.compile(T, dtMs, samples, recordSamples = 0)` | Validate and precompute every op for blocks up to `samples` wide; `ValueError` names the op (`op 1 (opFilter): ...`). `recordSamples`: the trace length when `samples` is a zoom window's width, so that gain-curve tables cover the whole record (`plan.recordSamples`). |
-| `plan.generation`, `plan.dtMs`, `plan.samples`, `plan.recordSamples`, `plan.len`, `plan.requiredMargin`, `plan.workspaceSize`, `ws.reserve(plan)` | A plan's id (never 0, increasing), size, zoom margin (sum of the ops'), scratch. Any block up to `samples` wide works. |
-| `PlanAmplitude` (`paRecorded`, `paCalibrated`, `paRelative`); `plan.amplitudeUnits` | What the output amplitudes are for recorded input: as recorded, in the calibration's per-row units (`resolveInto`), or relative (a gain op follows the calibration). |
-| `p.requiredMargin(dtMs)`, `decodeWindow(shown, margin, traceLen)` | The margin without compiling; the samples to decode for a zoom (shown ± margin, clamped). |
-| `plan.apply(b \| samples, meta, ws)`, `plan.apply(src, dst, meta, ws)` (blocks or tensors) | Run in place, or `src → dst` with the copy fused into the first op; tiles of about 256 KB. Never grows `ws`; `dst` is not resized. |
-| `appliedResponseInto(flow, T, dtMs, samples, hz, gain, ws)` | The response as applied: a unit impulse at `samples div 2` through `compile` and `apply`, FFT and IIR ops forced to `trNone` (the caller's flow is not edited). `gain[i] = \|Σ x[j] exp(−2πi·f·j·dt)\|` at arbitrary Hz, not only bin centres, by a complex rotation per sample snapped onto that angle (Θ(`samples` · `hz.len`) arithmetic; one sine and cosine per frequency). Not `response()` (design, no edges). The impulse row is live, `t0Ms` 0, offset 0, no file scales. `ValueError` if the flow will not compile. Compiles every call, so it allocates the plan and the impulse (the rotation state stays in registers); `ws` is grown if it does not hold the plan. |
-| `checkApply(plan, src, dst, meta)`, `plan.partCount`, `plan.partNeedsPanel(part)`, `plan.panelFactorOf(b, meta, part, ws)`, `plan.runPart(src, dst, meta, part, factor, ws)` | The pieces of `apply`, for a caller's own threads: a per-panel normalization splits the plan into parts. |
-
-## core/pool: `ProcessPool`
-
-| Proc | What |
-|---|---|
-| `ProcessPool`; `newProcessPool(workers = 4)`, `p.workers` | Persistent worker threads, each with its own `Workspace`. `ValueError` for `workers < 1`, `ResourceExhaustedError` when the OS refuses a thread. `=copy` and `=dup` are compile errors (move it); `=destroy` stops and joins the workers; `=wasMoved` empties it. |
-| `pool.apply(plan, b \| samples, meta)`, `pool.apply(plan, src, dst, meta)` (blocks or tensors) | `plan.apply` with the rows split across the workers; blocks until done, identical results. One job at a time; a second caller waits. |
-| `pool.ping` | An empty job: the per-job overhead. |
-| `pool.averageSpectrogramInto(sg, b \| samples, meta, amp, rows = 0 .. high(int)): int` | `averageSpectrogramInto` with rows in fixed batches of 16, summed in order on the calling thread. Same bits for any worker count; the grouped sum can differ from the serial running sum in the last bits. No workspace and no `stop`. |
-| `pool.averageAmplitudeInto(sp, b \| samples, meta, firstCol, amp, rows = 0 .. high(int)): int` | `averageAmplitudeInto` with rows in fixed batches of 16, summed in order on the calling thread. Same bits for any worker count; the grouped sum can differ from the serial running sum in the last bits (within about 1e-12 of the peak). Same rows left out. No workspace and no `stop`. `ValueError` before `amp` changes. |
-| `correlateInto(pool, plan: CorrelationPlan[T], src, dst: RowBlock[T] \| Tensor[T], meta)` | Vibroseis correlation with the rows split across the workers; checks as `checkCorrelate` on the caller's thread. |
-| `traceAmplitudeInto(pool, b \| samples, meta, params, dst)` | Amplitude QC (`qc/amplitude`) with the rows split across the workers, each reserving `traceAmplitudeWorkspace`. |
-| `pickInto(pool, plan: FirstBreakPlan[T], b \| samples, meta, dst)` | First-break picking (`qc/firstbreak`) with the rows split across the workers; checks as `checkPick` on the caller's thread. |
-| `fkAmplitudeInto(pool, plan: FkPlan[T], b \| samples, meta, firstCol, amp, rows = 0 .. high(int)): int` | f-k modulus (`fft/fk`) with the time pass split in runs of `fftLanes` traces and the spatial pass split by frequency. Same bits as `plan.fkAmplitudeInto` for any worker count, including a float64 window measured with `hypot` (decided once, before the jobs). `ValueError` as the serial form, on the caller, before any job. No `stop`. Returns the live rows used. |
-
-## adapters: metas from parseSEG reads
-
-| Proc | What |
-|---|---|
-| `intervalMs(rows: TraceRows)` | The rows' common interval from their keys' `intervalUs` (`ValueError` when unknown, 0 or mixed). |
-| `chunkMeta(c: PrefetchChunk[T], dtMs = NaN, scales = [])` | The meta of a prefetch chunk: its rows, interval, `firstSample` and `failedRows`, in place. `dtMs` overrides headers without an interval; `scales`, a `FileScale` per row (`fileScalesInto`), is pointed at, not copied. |
-| `chunkMeta(f, traces: Slice[int] \| openArray[int], [samples: Slice[int],] failed = [], dtMs = NaN, scales = [])` | The meta of a `readTracesInto` of a range or list (and sample window), with its `failedRows` list and file scales. |
-| `pilotFromTrace(f, trace, T = float64, t0Ms = NaN, dtMs = NaN): Pilot[T]` | A recorded pilot (aux sweep or ground-force trace) from a file: samples, interval and start time from its keys, `sweep` from the SEG-Y sweep fields (trace header, else binary) when they describe a linear or exponential sweep that the trace can be: valid at its interval, no longer than it, and reaching the upper half of its band in the samples (`energyAbove`; some controllers write 0.1 Hz). |
-
-## filescales: what a file says about its scale
-
-For SEG-Y, a trace value unit of Pa, m/s, m/s² or N gives `2^−N` of that unit per
-count. The transduction constant contradicts that value unit when its own unit is another
-one of these four, or the same unit with a constant other than 1. The trace then gets
-`initFileScale()`, and `scaleReport` includes the reason. Any other constant leaves the
-scale in effect: one in V or mV (taken as the sensor's sensitivity, and not read into
-`FileScale.sensitivity`), one in any other unit code, and one that is zero or not finite.
-
-| Proc | What |
-|---|---|
-| `fileScalesInto(f, traces: openArray[int] \| Slice[int], dst)`, `fileScalesInto(f, rows: TraceRows, dst)` | One `FileScale` per trace from its headers (SEG-D MP factor, Rev 3 descale multiplier and Sensor Info STY with its physical unit, STY read as mV per unit: an assumption, see the module; SEG-Y bytes 169-170, 203-212; SEG-2 DESCALING_FACTOR / STACK), for a meta's `scales`. SEG-Y headers that are all zero are unknown, not volts. Allocates a little scratch; `ValueError` for a wrong `dst` length or a trace outside the file. |
-| `ScaleGroup` (`first`, `count`, `channelSet`, `fields`, `scale`, `reason`); `scaleReport(f[, traces: Slice[int]])`, `$g` | The raw scale headers of the traces, grouped by distinct values (with the gain fields: SEG-Y 119-124, SEG-2 FIXED_GAIN, the SEG-D format code), and the resulting `FileScale`. `reason` explains a SEG-Y contradiction and is empty otherwise. The formatted report includes the reason when present. |
-| `segyUnitOverrides(unit): seq[HeaderOverride]` | The SEG-Y trace header values stating samples in `unit` (203-204 set: Pa 1, V 2, m/s 6, m/s² 7, N 8; 169-170 and 205-212 zero), for parseSEG's `writeTrace`; `fileScalesInto` reads them back as physical. |
-
-## vibroseis/taper: sweep-end tapers
-
-| Proc | What |
-|---|---|
-| `TaperShape` (`tpLinear`, `tpCosine`, `tpCos2`, `tpHamming`, `tpBlackman`, `tpBlackmanHarris`, `tpKaiser`, `tpGaussian`, `tpPower`) | Ramp shapes, each the rising half of its window. |
-| `SweepTaper` (`startMs`, `endMs`, `shape`, `param`); `initSweepTaper(startMs, endMs, shape = tpCos2, param = NaN)`, `noTaper()` | Start and end ramps in ms (0 or NaN: none); `param` is β, σ or the exponent, NaN by default also in an object built by hand: the shape's 6, 0.4 or 2. |
-| `taperWeight(shape, x, param = NaN)` | The ramp `w(x)`, `x` in 0 .. 1. |
-| `applyTaper(x: var openArray[T], dtMs, taper)` | Applies the ramps in place to a sweep of `x.len` samples (`x.len·dtMs` ms, a length of N × dt). |
-| `validate(taper)`, `checkFits(taper, sweepMs)` | `ValueError` for bad lengths or parameters, or ramps that overlap (`startMs + endMs > sweepMs`; meeting is allowed). |
-| `segyTaperType(shape \| taper)` | SEG-Y taper type: 1 linear, 2 cos², 3 other. |
-
-## vibroseis/sweep: sweep generation
-
-| Proc | What |
-|---|---|
-| `SweepLaw` (`slLinear`, `slDbPerOctave`, `slDbPerHz`, `slExponential`, `slTable`), `SweepPoint` (`tMs`, `fHz`) | How the frequency runs; a table point. |
-| `SweepSpec` (`law`, `f1Hz`, `f2Hz`, `lengthMs`, `dtMs`, `boostDb`, `table`, `startPhaseDeg`, `amplitude`, `taper`, `maxNyquistFraction`) | A sweep. |
-| `linearSweep(f1Hz, f2Hz, lengthMs, dtMs, taper = noTaper(), startPhaseDeg = 0, amplitude = 1, maxNyquistFraction = 0.8)`; `dbPerOctaveSweep(..., dtMs, boostDb, ...)`, `dbPerHzSweep(..., dtMs, boostDb, ...)`, `exponentialSweep(...)`, `tableSweep(points, dtMs, ...)` | Validated specs. A dB boost is of the amplitude spectrum, per octave or per Hz, and may add up to 300 dB over the band per octave, 150 dB per Hz. |
-| `validate(spec)` | `ValueError`: frequencies ≤ 0, above `maxNyquistFraction`·Nyquist or Nyquist, a length under one sample, a bad table, boost or taper. |
-| `sweepLen(spec)` | Samples: `lengthMs / dtMs` (a length is N x dt: the last sample is at `lengthMs - dtMs`); 0 for a spec whose interval or length `validate` rejects. |
-| `sweepSamples(spec, T = float64): seq[T]`, `sweepInto(spec, x: var openArray[T])` | The sweep, `amplitude·taper·sin(φ₀ + 2π∫f)`. |
-| `SweepHarmonic` (`order`, `amp`, `phaseDeg`) | One term of a distorted sweep: `amp·sin(order·φ + rad(phaseDeg))`, `φ` the fundamental's phase in radians (`startPhaseDeg` included), `rad` converting degrees to radians. Order 1, `amp` 1, phase 0 is the fundamental. |
-| `sweepHarmonics(spec, T = float64, harmonics = [], samples = 0): seq[T]`, `sweepHarmonicsInto(spec, x, harmonics = [])` | The sweep plus `harmonics` (empty: `sweepSamples`). `samples` 0 is `sweepLen`; a longer buffer is the sweep and then zeros. A term whose instantaneous frequency `order·f(t)` is at or above Nyquist is left out of that sample (cut, not folded, and not a reason to refuse the call; order 1 is never cut). `ValueError` for an invalid spec, an empty buffer, or a harmonic whose `order` is not finite and > 0 or whose `amp` or `phaseDeg` is not finite. |
-| `frequencyAt(spec, tMs)`, `phaseAt(spec, tMs)` | The instantaneous frequency (`f1Hz` and `f2Hz` exactly at the two ends, never outside them for the laws that run one way); the phase in radians (closed-form laws; NaN for the dB laws). |
-| `segySweepType(spec)` | SEG-Y sweep type: 1 linear, 3 exponential, 4 other. |
-
-## vibroseis/pilot: generated and recorded pilots
-
-| Proc | What |
-|---|---|
-| `Pilot[T]` (`samples`, `dtMs`, `t0Ms`, `sweep: Option[SweepSpec]`); `len`, `lengthMs` | A pilot: sample `j` at `t0Ms + j·dtMs` from the time break. (`std/options` is re-exported.) |
-| `generatePilot(spec, T = float64)` | The pilot of a sweep, from 0 ms, `sweep` set. |
-| `initPilot(samples, dtMs, t0Ms = 0, sweep = none(SweepSpec))`, `validate(pilot)` | A pilot from the caller's samples; `ValueError` for fewer than 2 samples, non-finite or all-zero samples, a bad `dtMs` or `t0Ms`, a sweep at another interval. |
-| `pilotFromRow(meta, data, row, t0Ms = NaN, sweep = none(SweepSpec))` | A recorded pilot from a block row: its live samples, `meta.dtMs`, `sampleTimeMs(row, 0)` as `t0Ms`. |
-| `pilotKeys(pilot): TraceKeys` | Keys for parseSEG's `writeTrace`: interval, start time, trace code 6 (sweep), auxiliary. |
-| `sweepOverrides(spec, binary = false): seq[HeaderOverride]` | The SEG-Y sweep fields (start/end Hz, length, type, taper lengths and type) as `trace.` overrides, or `binary.` fields for `HeaderEditor.setFileField`. The fields are whole Hz and ms: `ValueError` for a fractional value (it is not rounded) or one outside int16. |
-| `sweepFromHeaders(f1Hz, f2Hz, lengthMs, sweepType, taperStartMs, taperEndMs, taperType, dtMs, samples = 0): Option[SweepSpec]` | The sweep SEG-Y fields describe (linear or exponential only), or none unless it is valid at `dtMs` up to Nyquist and, with `samples`, no longer than the trace. |
-| `energyAbove(pilot, fHz): float64` | The fraction of the pilot's energy above `fHz`, from its samples' power spectrum. |
-| `resamplePilot(pilot, dtMs, cutoffFraction = 0.9, halfWidth = 32, bandLimit = false)` | Band-limited resampling (Kaiser-windowed sinc at `cutoffFraction` of the lower Nyquist; flat up to the passband edge `cutoffFraction − 2.736 / halfWidth`, 0.8145 by default, closed from `cutoffFraction + 2.736 / halfWidth`). `ValueError` when over 0.5 % of the samples' energy lies above the passband edge, whatever the sweep description says; `bandLimit` cuts it instead (and drops the description). The description is kept, with the passband edge as its `maxNyquistFraction`, only if still valid. Taps beyond the pilot's ends are made up for by rescaling. |
-| `InstrumentFilter` (`highCutHz`, `highSlopeDbPerOctave`, `lowCutHz`, `lowSlopeDbPerOctave`, `phase: IirPhase = ipMinimum`) | A recorder's filters as Butterworth responses (SEG-Y bytes 141-152). |
-| `applyInstrumentFilter(pilot, filter)` | The pilot through the recorder's filters from rest (causal for minimum phase), same length. |
-
-## vibroseis/recfilter: a reference through a recorder's filter
-
-| Item | Description |
-|---|---|
-| `RecordingFilter` (`kind: RecFilterKind` = `rfkNone` / `rfkLinearPhase` / `rfkMinimumPhase`; `taps`; `highCutHz`, `highSlopeDbPerOctave`, `lowCutHz`, `lowSlopeDbPerOctave` (0 Hz = off); `coefficients`; `family: RecFilterFamily` = `rffButterworth` / `rffChebyshev`; `highOrder`, `lowOrder`; `rippleDb`; `shiftSamples`) | A recorder's filter and its bulk delay, all typed by the caller. Linear phase: a symmetric FIR of `taps` coefficients designed from the cutoffs and roll-offs. Minimum phase: typed FIR `coefficients`, or a Butterworth/Chebyshev cascade of the given orders. `shiftSamples`: whole samples moved earlier after filtering. |
-| `applyRecordingFilter(pilot, filter)` | The pilot through the filter from rest, then shifted: the pilot's length, `dtMs` and `t0Ms`, the ring-out brought in by a positive shift kept, zeros shifted in by a negative one. `rfkNone` returns the pilot unchanged. `ValueError` as `checkFilter`, or when the output is not finite. |
-| `checkFilter(filter, dtMs, samples = 0)` | `ValueError` saying what is wrong (cutoff not below Nyquist, low-cut not below high-cut, slope, order, ripple, taps, coefficients, a shift of `samples` or more). |
-| `linearPhaseTaps(filter, dtMs)`, `linearDelaySamples(taps)`, `linearShiftSamples(taps)`, `coefficientsSymmetric(coefficients)` | The designed coefficients of a linear-phase filter; its delay `(taps − 1)/2` and the whole shift that backs it out, `floor((taps − 1)/2)` (an even count leaves half a sample); whether typed coefficients are symmetric. Typed `coefficients` replace the design under either kind. A low-cut below about `2·fs/taps` Hz cannot be designed with that many taps. |
-| `responseAt(filter, dtMs, hz): Complex64` | The complex gain of the whole filter at `hz` (shift not included). |
-| `bulkDelaySamples(filter, dtMs, fromHz, toHz)`, `suggestedShift(...)` | The least-squares delay over a band (exact for linear phase; the high-cut alone for a family) and it rounded: a suggestion for a minimum-phase filter, whose delay depends on frequency. |
-| `maxDesignTaps` (2047), `maxCoefficients` (16384), `maxOrder` (32), `minRippleDb` (0.001), `maxRippleDb` (12), `maxSlopeDbPerOctave` (1000) | The limits `checkFilter` enforces. |
-| `shiftResidualDeg(filter, dtMs, fromHz, toHz, shiftSamples)` | Mean and peak `\|phase\|` in degrees the filter leaves in the band after the shift. |
-
-## vibroseis/correlate: correlation and sweep deconvolution
-
-| Proc | What |
-|---|---|
-| `CorrelationMode` (`cmCorrelate`, `cmDeconvolve`) | `X·conj(P)`, or `X·conj(P)/(\|P\|² + ε)`. |
-| `initCorrelationPlan(T, pilot, dtMs, recordSamples, outSamples = 0, mode = cmCorrelate, epsPercent = 1, normalize = true)` | A plan for records of up to `recordSamples`; `outSamples` 0 is the listen time `recordSamples − pilot.len`. `ValueError` for a pilot at another `dtMs` (use `resamplePilot`), no listen time, a bad `outSamples` or `epsPercent`. |
-| `recordSamples`, `outSamples`, `pilotSamples`, `dtMs`, `mode`, `nfft`, `scale`, `workspaceSize` | Plan accessors; `scale` is the normalization (1/wavelet peak). |
-| `correlateInto(plan, x: openArray[T], y: var openArray[T], ws)` | One record. |
-| `correlateInto(plan, src, dst: RowBlock[T] \| Tensor[T], meta, ws)`, `checkCorrelate(plan, src, dst, meta)` | All rows but dead and failed ones, each to its live length; column `m` at the record's `t0Ms + m·dtMs` (the pilot's `t0Ms` removed exactly). `ValueError` for shapes, `dtMs`, `firstSample > 0`. |
-| `correlate(plan, src, meta): Tensor[T]` | Allocating form. |
-
-## vibroseis/vstack: `RecordStack`
-
-| Proc | What |
-|---|---|
-| `RecordStackMode` (`rsVertical`, `rsDiversity`), `DiversityWeight` (`dwInversePower`, `dwInversePowerSq`) | The plain sum, or weights `1/p` or `1/p²` from each trace's power `p` in a centred window. |
-| `RecordStackParams` (`mode = rsVertical`, `windowMs = 128`, `weight = dwInversePower`, `powerFloor = 0.01`, `clipLevel = 0`) | The window, weight, floor (× the trace's median window power) and clip (× its square root; 0 or Inf: none) apply to `rsDiversity`. |
-| `RecordStack[T]`; `initRecordStack[T](rows, samples, dtMs, params = RecordStackParams())`, `recordStackMemory(rows, samples, mode = rsVertical)` | Float64 sums and int32 per-sample counts of the output rows, 12 bytes a sample (20 for diversity). `ValueError` for a bad shape, interval or diversity option. |
-| `acc.rows`, `acc.samples`, `acc.dtMs`, `acc.params`, `acc.windowSamples`, `acc.workspaceSize`, `acc.countAt(row, j)` | Its shape, window (`2h + 1` samples), scratch (`3·samples + 1` float64, diversity only) and counts. |
-| `acc.add(outRow, x, ws): bool` | Add one trace to an output row, in any order (false: `outRow < 0` or a non-finite sample, nothing added). No allocation once `ws` holds `workspaceSize`. |
-| `acc.addRecord(b \| samples, [meta,] ws, rowMap = []): int` | Add a record's rows, row `r` to output row `rowMap[r]` (`-1`: skipped; empty: row `r`); with a meta only live rows, over their `liveSamples`. Returns the rows added; `ValueError` (nothing added) for a shape or map that does not fit, and with a meta for another interval than the stack's or a window (`firstSample > 0`). |
-| `acc.merge(other)`, `acc.clear` | Add another thread's share; zero it. |
-| `acc.stackInto(dst, norm = fnFold)`, `acc.foldInto(dst: var Tensor[int32])` | The stack `[rows, samples]`: the mean (diversity: `Σ w·x / Σ w`), × count (`fnNone`) or × √count (`fnSqrtFold`); the per-sample count. |
-
-## vibroseis/sweeptrack: vibrator signals against sweep time
-
-A signal (ground force, mass or baseplate acceleration) against its reference (the pilot),
-at points every `stepMs` along the sweep: harmonic k's complex amplitude over a whole number
-of periods of the reference (`cycles`, at least `minWindowMs`), with a cos⁴ weight in phase
-(orthogonal to every other harmonic for any sweep law). The reference's phase comes from its
-own analytic signal, demeaned and without its content below the band. Guide: [vibrator
-QC](guide/vibrator-qc.md), with the plot each call fills.
-
-| Proc | What |
-|---|---|
-| `TrackParams` (`harmonics = 5`, `cycles = 4`, `minWindowMs = 100`, `stepMs = 10`, `minReferenceDb = -40`, `maxHarmonicFraction = 0.8`, `maxFundamentalFraction = 0.8`, `harmonicBandHz = NaN`, `harmonicBandAuto = false`, `thd = thdFundamental`, `thdHarmonics = thFixed`), `validate(params)`, `trackedHarmonics(params)` | Highest harmonic order tracked (1 .. 16; THD sums 2 .. it), the window in periods (≥ 3) and its minimum length (where `cycles` periods are shorter, the smallest even number of periods that reaches it; 0 .. 1e6, 0: off), the points' spacing, where the sweep is (the reference's envelope within this of its peak), where harmonic k is measured (`k·f` below this fraction of Nyquist), where the fundamental is (its own fraction), a band edge in Hz (NaN: off) that makes THD sum the harmonics within it, up to 16 (`trackedHarmonics`: 16 then), what THD is relative to, which harmonics it sums. `ValueError` out of range. |
-| `ThdReference` (`thdFundamental`, `thdTotal`) | THD as `√(Σ_{k≥2} A_k²) / A_1`, or over `√(Σ_{k≥1} A_k²)`. |
-| `ThdHarmonics` (`thFixed`, `thAllThatFit`) | THD over every harmonic 2 .. `harmonics` (NaN where one is past the limit), or over those measured at the point (the count falls along the sweep). |
-| `SweepTrackPlan[T]`; `initSweepTrackPlan(T, params, dtMs, samples)`, `tp.params`, `tp.dtMs`, `tp.samples`, `tp.points`, `tp.stepSamples`, `tp.pointMs(point)`, `tp.workspaceSize` | Tracking of signals of up to `samples` samples; points every `stepSamples` from sample 0. |
-| `SweepReference`; `initSweepReference(tp)`, `tp.referenceInto(x, dst, ws)`, `r.span`, `r.flatSpan`, `r.extent`, `r.topFrequencyHz` (an estimate), `r.largestChordHz` (a lower bound), `r.isMeasured(point)`, `r.cyclesAt(point)` | A reference prepared once (its phase, frequency, extent and each point's window): the sweep's samples (empty when it has none: zeros, a NaN), its flat part between the tapers, both in ms, an estimate of the sweep's highest frequency and a lower bound of it, whether a point's window lies inside the sweep and its length in periods (0: not measured). |
-| `SweepExtent` (`startMs`, `endMs`, `flatStartMs`, `flatEndMs`; NaN: no sweep) | Where the sweep and its flat part lie, ms from the rows' first sample: the flat part from the reference's envelope averaged over a period (where it stops rising and starts falling; the sweep's end on a side where it never does). |
-| `SweepTrack` (`timeMs`, `referenceHz`, `frequencyHz`, `phaseDeg`, `amplitude`, `thdPct`, `thdCount`, `peak`, `extent`, `lastFundamentalMs`, `bandHz`, `fundamentalCut`); `initSweepTrack(tp)`, `t.len`, `t.harmonics` | One value per point, NaN where not measured: the reference's and the signal fundamental's instantaneous frequency, the phase to the reference (degrees, (−180, 180], positive when the signal leads), each harmonic's peak amplitude (`amplitude[order − 1]`: `[0]` is the fundamental, a ground force's *fundamental force*), THD % and the harmonics it sums (0 where NaN), the largest \|s\| per period of the band-limited signal (*peak force*); the reference's extent; the last point whose fundamental is measured, and whether the fundamental's frequency limit cut the track. |
-| `tp.trackInto(x, reference, track, ws)` | Every measure of `x` against `reference`. No allocation; never raises. |
-| `track.distortionInto(order, dst)` | `100·A_order / A_1` % per point. `ValueError` for an order outside `2 .. harmonics`. |
-| `compareTracksInto(a, b, phaseDeg, ratioDb)` | Signal `a` against `b` per point: the fundamentals' phase difference (wrapped) and ratio in dB. |
-| `wrapDeg(deg)` | An angle wrapped to (−180, 180]. |
-| `windowCycles(params, f)` | The window's periods at `f` Hz, the rule the tracks use (`cyclesAt`). Returns `cycles` until `minWindowMs·f/1000` exceeds it by more than 1e-9 (relative), then the smallest even count reaching `minWindowMs`. At each higher even count, the absolute tolerance of 1e-9 applies to half the count, so the window keeps that even count up to 2e-9 periods above it. Returns `cycles` for NaN or non-positive `f` or zero `minWindowMs`, and `high(int) - 1` for 1e18 periods or more (including infinite `f`). Never raises. |
-
-## vibroseis/sweepedge: the top frequency of a reference sweep
-
-The top frequency of a reference, read from its samples, and the uncertainty of that
-reading. The frequency law near the top is taken to where the sweep ends. The end ramp's
-shape is not assumed: the fall is fitted against powers of the time left and the cosine
-squared, and the data weigh them. `hz` is NaN when there is no reading.
-
-| Proc | What |
-|---|---|
-| `UncertainFraction` (0.006) | An uncertainty (three standard errors) above this fraction of the top frequency marks the reading uncertain. |
-| `TopReason` (`tpNone`, `tpNoSweep`, `tpTaperShort`, `tpNoTop`, `tpNotSure`) | Why a reading is uncertain, or why there is none. `tpNone`: no sentence, the reading is sure enough. `tpNoSweep`: the reference has no sweep to read. `tpTaperShort`: the end taper of the sweep is too short or too noisy to be fitted. `tpNoTop`: the sweep's frequency law gives no top. `tpNotSure`: the end of the sweep is not sure enough. |
-| `TopReading` (`hz`, `uncertaintyHz`, `uncertain`, `endMs`, `lastMs`, `rateHzS`, `why`) | The reading. `hz` NaN: none. `endMs` is where the sweep is taken to end (its top-frequency end). `uncertaintyHz` is three standard errors (Inf when there is no reading). `lastMs` is the last point of the fall that was fitted. `rateHzS` is the sweep's rate at its end, Hz per second. `why` is a `TopReason`. |
-| `notBefore(tEnd, tLast, dir)` | `tEnd` kept at or past `tLast`, the last point of the fall that was fitted, in the sweep's direction (`dir` 1: later in time, -1: earlier). |
-| `Weighed` (`tEnd`, `seSq`, `spread`, `best`) | The shapes' roots weighed by their fits: the weighted root (kept at or past the last point fitted), the weighted squared standard error of the roots that count, the standard deviation of the roots between the shapes, and the shape that fits best. |
-| `weighShapes(roots, sses, floors, rootSe, n, kCorr, tLast, dir)` | The shapes weighted by how well each fits. The end is never short of the last point fitted. `ValueError` when the arrays differ in length. |
-| `readTop(x, dtMs, track, extent)` | The reference's top frequency: the end of the sweep where its frequency is highest. `x` is the reference's samples (the first at 0 ms), `track` its frequency track and `extent` its measured sweep and flat part. Allocates per call. `ValueError` when `track.timeMs` and `track.referenceHz` differ in length. |
-| `lineTopHz(track, extent, params = TrackParams())` | The top of the line through the reference's frequency track over the flat part (`f` or `ln f` against time, the better fit), taken to the sweep's measured end with a cosine-squared taper's share (from `params.minReferenceDb`) added; the end is where the track beyond the flat part leaves the line by 1 % (a half window on), or `extent`'s end when the points stop a half window (`windowCycles`) short of it. Not rounded. NaN without a sweep or flat part, with fewer than 20 points of it, or for a top not finite and positive. Allocates per call. `ValueError` when `track.timeMs` and `track.referenceHz` differ in length, or for `params` `validate` refuses. |
-| `plausible(hz, chordHz, nyquistHz)` | Whether `hz` can be a top: above 0, below `nyquistHz`, and at least 0.995 of `chordHz` (the largest frequency measured; NaN: none). |
-| `markedTopHz(readHz, lineHz, libraryHz, chordHz, nyquistHz)` | The band's edge when a reading is marked uncertain: the median of the `plausible` ones of the three estimates; of two, their mean; NaN when none is. Allocates nothing. |
-| `roundedTop(est)` | `est` rounded to a whole hertz when within 0.5 % of one (220.4 reads 220), else to a tenth. NaN stays NaN. |
-
-## vibroseis/sweepshape: a reference's sweep, its ends and their frequencies
-
-A reference's sweep read from its own samples: where it starts and ends (its envelope at
-`SweepEndDb` and half its peak, taken on through a cos² taper, assumed), the frequencies there
-(the phase of the analytic signal fitted over 500 ms near each end, taken on to it) and its
-length; and two such sweeps compared within the `Sweep*` tolerances. A shape not read has a
-`why` and is never compared.
-
-| Proc | What |
-|---|---|
-| `SweepTimeSteps` (1.0), `SweepLengthShare` (0.01), `SweepLengthFloorMs` (50.0) | Two sweeps' lengths agree within the most of one tracked step, 1 % of the plan's length and 50 ms. A sweep's end against a trace's agrees within one step. |
-| `SweepHzSteps` (1.0), `SweepHzFloor` (0.5), `SweepBandShare` (0.01) | Two sweeps' start (end) frequencies agree within the most of the frequency moved through in one step at that end, 0.5 Hz and 1 % of the plan's band. |
-| `SweepEndDb` (-20.0) | The level below the peak (with half the peak) at which the ends are read. |
-| `ShapeReason` (`srNone`, `srNoSweep`, `srFewPoints`, `srNoHalfPeak`, `srNoPhase`) | Why a shape is not read. `srNone`: it is. `srNoSweep`: its envelope is nowhere within `TrackParams().minReferenceDb` dB of its peak (the track has no extent). `srFewPoints`: fewer than 3 points of it could be tracked. `srNoHalfPeak`: its envelope does not rise to half its peak. `srNoPhase`: its frequency could not be read off its phase (a NaN or Inf sample). |
-| `SweepShape` (`startHz`, `endHz`, `lengthMs`, `firstMs`, `lastMs`, `startStepHz`, `endStepHz`, `stepMs`, `lastCut`, `why`) | The frequencies at the sweep's first and last samples, its length (`lastMs − firstMs`, ms from the row's first sample), the frequency moved through in one tracked step at each end, the track's step, and `lastCut`: the envelope is still up at the row's last sample that is not zero. Numbers not read are NaN; `why` defaults to `srNoSweep`. |
-| `hp.shapeWorkspace` | The scratch `measureShape` needs with the `HilbertPlan` `hp`: the plan's own `workspaceSize`, then `hp.samples` values of its sample type. Reserve it with `ws.reserve(hp.shapeWorkspace)` (`ws.reserve(hp)` holds the plan's own part only). A func of the plan: allocates nothing, never raises. |
-| `measureShape(x, track, dtMs, hp, ws)` | The sweep of the reference `x` (at `dtMs`) whose own track is `track`. `hp` is the caller's `HilbertPlan[T]`, only read: `initHilbertPlan(T, max(x.len, 1))`, held beside `ws` for each reference length (a plan for more samples takes `x` too and reads the same sweep, but its last bits can differ). `ws` holds `hp.shapeWorkspace`. An empty `x` is `srNoSweep`, whatever the track (there is no plan of 0 samples, hence `max(x.len, 1)`). Allocates nothing; the plan and the workspace hold nothing reference-counted and may be moved to another thread and used there. `ValueError` for a `dtMs` not finite and positive, an `x` longer than the plan or a workspace too small. |
-| `ShapeDiff` (`lengthOff`, `startOff`, `endOff`, `fails`); `compareShapes(plan, pilot, traceEndMs)` | Which of the length, start and end frequency differ beyond the tolerances, and whether the pilot `fails`: another sweep than the plan. An end read outside the traces (the pilot's envelope still up within one step of `traceEndMs`, or its start taken on to before the row's first sample) fails nothing, nor does the length then. All false when either shape is not read. |
-
-## vibroseis/crosscorrelate: a signal against its reference
-
-| Proc | What |
-|---|---|
-| `CorrelationNorm` (`cnCoefficient`, `cnReference`, `cnNone`) | Divided by `√(Σs²·Σr²)` (1 for the reference's shape), by `Σr²` (the reference scaled by a peaks at a), or not. |
-| `CrossCorrelationPlan[T]`; `initCrossCorrelationPlan(T, maxLagMs, dtMs, samples, taperFraction = 0.1, nfft = 0)` | Correlation of rows of up to `samples` samples over the lags `−L .. L` (`L = maxLagMs / dtMs`), by FFT without wrap; the lag window's spectrum on `nfft` points (0: the next power of two of `2L + 1`), Tukey-tapered over `taperFraction` at each end. `ValueError` for a bad `dtMs`, `samples < 2`, a lag under one sample or past the samples, a bad taper or `nfft`. |
-| `cp.samples`, `cp.maxLag`, `cp.lags`, `cp.lagMs(i)`, `cp.dtMs`, `cp.nfft`, `cp.bins`, `cp.binHz(k)`, `cp.workspaceSize` | Its axes: `lags[i]` is lag `i − L` (`lagMs`), a delay τ peaks at +τ. |
-| `cp.crossCorrelateInto(x, reference, lags, [envelope,] ws, norm = cnCoefficient)` | `Σ x[j + m]·reference[j]` at the lags, and the envelope (the modulus of the whole correlation's analytic signal). NaN for a row without energy. |
-| `cp.lagSpectrumInto(lags, amp, phaseDeg, ws)` | The tapered lag window's amplitude and phase (degrees, from lag zero): the signal's phase relative to the reference against frequency (a delay τ: −360·f·τ). |
-| `cp.compareInto(a, b, ratioDb, phaseDeg, ws)` | `a` against `b` per bin: `10·log10(Ŝ_aa/Ŝ_bb)` dB and `arg Ŝ_ab` degrees, from the lag-windowed spectra. |
-
-
-## vibroseis/matchpeak: the correlation envelope's peak
-
-The match is the envelope's peak (a parabola through it and its two neighbours),
-the time shift is that peak's place, and the rotation is the correlation's phase
-there. A peak under `NoClearMatch` that does not stand `ClearPeakToSidelobe`
-times above the envelope elsewhere is no clear match. A peak at an end of the
-lags is no peak.
-
-| Proc | What |
-|---|---|
-| `NoClearMatch` (0.3), `ClearPeakToSidelobe` (4.5), `SidelobeGapMs` (20), `MinSidelobeSpanMs` (40), `PreciseShiftPeakToSidelobe` (20), `PreciseShiftMatch` (0.7) | A peak at or above `NoClearMatch`, or `ClearPeakToSidelobe` times the RMS beyond `SidelobeGapMs` (when at least `MinSidelobeSpanMs` of lags lie there), is clear. A shift is to 0.1 ms above `PreciseShiftPeakToSidelobe` or at `PreciseShiftMatch`; otherwise to the millisecond. |
-| `MatchVerdict` (`mvNothing`, `mvNoPeak`, `mvWeak`, `mvClear`) | No finite sample; the peak is at an end of the lags; under the clear thresholds; a clear interior peak. |
-| `Match` (`verdict`, `match`, `shiftMs`, `rotationDeg`, `at`, `offset`, `sidelobe`, `about`) | The reading: `match` at most 1 (NaN for `mvNothing`); `shiftMs` NaN unless `mvClear`; `rotationDeg` NaN until `rotationOf`; `at` is -1 for none; `offset` within half a sample; `about` when the shift is only good to a millisecond. |
-| `peakAt(y, i)` | The parabola through `y[i-1]`, `y[i]`, `y[i+1]`: offset from `i` (within half a sample) and height. A flat top, or `i` at an end, is the sample itself. `ValueError` when `i` is outside `0 ..< y.len` (an empty `y` too). |
-| `matchOf(envelope, lagsMs)` | The match and the shift. NaN samples are skipped. The clear test comes before the end test, so a weak peak on the last lag is `mvWeak`, not `mvNoPeak`. `ValueError` when the arrays differ in length. |
-| `rotationOf(c, dtMs, at, offset)` | The phase turn in degrees of the float32 correlation `c` (lag 0 in the middle) at sample `at`, taken `offset` towards the next sample. NaN when it cannot be read, including a `dtMs` that is not finite or not greater than 0. Allocates a Hilbert plan, a workspace and the analytic buffers. |
-
-## vibroseis/vibqc: vibrator QC of a record
-
-Guide: [vibrator QC](guide/vibrator-qc.md); the viewer's plot → call table:
-[integration.md](integration.md#vibrator-signature-analysis).
-
-| Proc | What |
-|---|---|
-| `VibSignal` (`vsReference`, `vsGroundForce`, `vsMass`, `vsBaseplate`, `vsWeightedSum`), `VibRole` (`vsReference .. vsBaseplate`), `defaultOrder` | A unit's signals: the four roles a row can have, and the ground force generated from M and B; the usual channel order (Ref, GF, M, B). |
-| `Polarity` (`poAsRecorded`, `poReversed`, `poAutomatic`) | How a role's row is taken: as it is, times −1, or reversed when its mean phase over the judged part is beyond ±90° (the ground force alone; M and B together from the ground force they make; not the reference). |
-| `VibUnit` (`rows`, `units`, `sensitivity`, `polarity`, `reactionMass`, `baseplateMass`); `initVibUnit(reference, groundForce = -1, mass = -1, baseplate = -1, reactionMass = Mass(), baseplateMass = Mass())`, `vibUnitsInOrder(count, firstRow = 0, order = defaultOrder, reactionMass, baseplateMass)` | One unit: each role's row (−1: none; the reference is required), the unit each row is in as passed, an optional sensitivity per role (a row in volts to m/s² or N), a polarity per role (as recorded by default), the masses. `vibUnitsInOrder` lays out `count` units whose channels follow each other in `order` (`ValueError` for a bad count or order). The library never assigns a role by position, nor from a row's status. |
-| `groundForceInto(mass, baseplate, reactionMass, baseplateMass, dst)` | `Mr·a_M + Mb·a_B`, the masses in kg: N for accelerations in m/s² (NaN for a mass not set). |
-| `LimitKind` (`lkPhase`, `lkThd`, `lkHarmonic`, `lkForceLow`, `lkForceHigh`, `lkPeakForce`, `lkMeanPhase`, `lkMeanThd`, `lkMeanForce`), `VibLimits` (`phaseDeg`, `thdPct`, `harmonicPct`, `forceLow`, `forceHigh`, `peakForce`, `meanPhaseDeg`, `meanThdPct`, `meanForceLow`; NaN: none; the judged part: `skipStartMs`, `skipEndMs`, NaN: the tapers; `fromMs`, `toMs`, NaN: no bound), `validate(limits)` | Optional limits per point and on the means over the sweep, checked over the judged part: the sweep without `skipStartMs` at its start and `skipEndMs` at its end (NaN: its tapers, from the reference's envelope), within `fromMs .. toMs`. `validate`: `ValueError` for a skip that is not NaN or a finite length ≥ 0. |
-| `judgedPart(extent, limits = VibLimits())`, `judgedInto(track, limits, dst)` | The judged part's first and last point time (`NaN .. NaN` without a sweep); per point, whether it lies in it (a viewer dims the others). |
-| `limitFlagsInto(track, limits, flags)`, `TrackSummary` (`points`, `phasePoints`, `thdPoints`, `meanPhaseDeg`, `meanAbsPhaseDeg`, `maxAbsPhaseDeg`, `meanThdPct`, `maxThdPct`, `meanForce`, `minForce`, `maxForce`, `maxPeak`, `exceeded`, `failed`, `reversed`); `summarize(track, limits = VibLimits())` | Each point's set of limits exceeded; a signal's statistics over the judged part (the points with a fundamental, a phase and a THD: a limit judges those; the mean phase circular, weighted by the fundamental), the points beyond each limit, the limits failed, and whether it was reversed (set by `analyzeVibrators`). |
-| `reversePolarity(track)`, `automaticPolarity(track, limits = VibLimits()): bool` | A track's measures for the signal times −1 (phases turned by 180°; no second pass); reverses a track whose mean phase over the judged part is beyond ±90°, and says whether it did. |
-| `WindowStats`, `WindowSummary`; `track.windowStats(limits, windowMs = 500, minFill = 0.5, originMs = NaN)` | The controller-style statistics of a track: per window aligned to the sweep's start, the mean \|phase\|, mean fundamental, largest peak and mean THD; over the sweep their average (mean of the windows) and worst window with its start time. Judged, measured points only; a window cut short is kept when its points span `minFill` of it. `ValueError` for a bad window length or fill. |
-| `shortEndMs(track, params, shortest, samples, dtMs)` | For a signal row shorter than the reference, estimates the window length at each track point from the local reference frequency `f` and `windowCycles(params, f)`. Returns the time (ms) of the last point whose estimated window ends at or before the row's last sample, `(shortest − 1)·dtMs`. Pass that time as `VibLimits.toMs`. When the frequency changes, the actual window can extend into zero padding. Returns NaN when `shortest` is outside `1 ..< samples` or no window fits. If a shorter row yields NaN, skip QC for that row or judge an empty interval (`fromMs > toMs`). Passing NaN to `toMs` removes the upper bound. Allocates nothing. |
-| `recordedPct(extent, traceEndMs, cutMs, marginMs)` | The share (%) of the sweep judged when the traces end before it: from its start to `cutMs` (NaN: the traces' end), never past `traceEndMs`, at least 0. NaN when `traceEndMs + marginMs` reaches the sweep's end, without a sweep, or for `traceEndMs` below 0 or NaN. |
-| `ForceAgreement` (`rangeDb`, `maxPhaseDeg`); `forceAgreement(recorded, formed, recordedTrack, formedTrack)`, `mismatch(agreement, maxRangeDb = 3.0, maxPhaseDeg = 10.0)` | Compares recorded ground force with the force formed from M and B on the same time grid. Pairs only windows that both `windowStats` kept at the same start time. Returns the range of the recorded / formed level ratio in dB where both means are positive and the largest absolute circular mean phase difference per window in degrees. Only phases inside both judged intervals count. Each measure is NaN without usable data. `mismatch` flags a range over 3 dB or a phase difference over 10°. A NaN measure triggers no warning. Allocates nothing. |
-| `UnitSignature[T]` (`signals`, `reference`, `tracks`, `units`, `summaries`, `flags`, `judged`, `reversed`, `weightedSum`); `vibratorWorkspace(tp)`; `tp.analyzeVibrators(b \| samples, meta, units, limits, results, ws)` | Every measure of every unit of a record: each signal, in its polarity, tracked against the unit's reference, the generated force, the summaries over the judged part (limits on the two ground forces), per-point flags, which points are judged, and the signals reversed. Sized on the first call, refilled without allocating after. `ValueError` (before any result changes) for a block that does not fit, another interval, a window, rows wider than the plan, limits `validate` refuses, a unit without a reference, a row outside the block, a sensitivity on the reference, on a row not in volts or of another quantity, one mass without the other, an automatic polarity on the reference, on M or B without the generated force or on one of them only, or M and B in different units. |
-
-## core/leaptime: GPS time and the leap-second table
-
-The table is one process-wide table shared with parseSEG (`useLeapTable` here is the
-same proc). This library does not read a file: pass the `.nif` text. Copies are not
-reclaimed, so do not swap in a loop. A float64 second near today is about a quarter
-microsecond coarse; `utcUsOfGps` keeps the microsecond. An instant inside an inserted leap second maps to the following POSIX second, so `utcUsToGpsUs` of the result differs from the input by one second there.
-
-| Proc | What |
-|---|---|
-| `LeapDate` (`year`, `month`, `day`), `LeapSecond` (`year`, `month`, `day`, `gpsMinusUtc`), `LeapTable` (`entries`, `checkedTo`) | A UTC date, one GPS−UTC offset, and the table: offsets in date order, complete through the end of `checkedTo`. |
-| `parseLeapTable(nifText)` | Parses a leap-second document. Problems (malformed NIF, a bad date, a step other than ±1) are returned, never raised. `table` may be partial when `problems` is not empty. |
-| `useLeapTable(table)`, `useLeapTableNif(nifText)`, `currentLeapTable()`, `defaultLeapTable()` | Installs a table for every converter in the process, or parses and installs when there are no problems (`useLeapTableNif` returns the problems; empty means in use; a bad text leaves the table unchanged). `currentLeapTable` is the one in use; `defaultLeapTable` is the shipped list (IERS, complete through 2026-06-30), not whatever was installed. `useLeapTable` raises `ValueError` when the table would not parse cleanly. |
-| `withLeap(table, date, step = 1)`, `leapKnownAt(utcUs)` | A copy with one leap at 00:00:00 UTC on the first of `date` (`step` ±1). Raises `ValueError` for an empty table, a date that is not a later first of a month, or a step other than ±1. `leapKnownAt` is false after `checkedTo`; converters still use the last offset. |
-| `gpsUsToUtcSeconds(gpsUs)`, `utcUsOfGps(gpsUs)` | UTC POSIX seconds, and UTC microseconds since 1970, of a GPS-epoch microsecond time. The seconds are about a quarter microsecond coarse near today; the microseconds are exact. An input within one day of either `int64` end saturates. |
-
-## continuous/slice: continuous recordings into records
-
-| Proc | What |
-|---|---|
-| `SliceShot` (`time`, `timeUs`, `timeUsKnown`, `id`, `srcLine`, `srcPoint`, `srcX`, `srcY`, `srcZ`, `srcIndex`); `initSliceShot(time, id, srcLine = NaN, ..., srcIndex = 0)`; `initSliceShotGps(gpsUs, id, ...)` | A source event. `initSliceShot` takes UTC POSIX seconds and does not set `timeUsKnown` (a float64 second near today is about a quarter microsecond coarse), so those shots plan exactly as before. `initSliceShotGps` takes microseconds since the GPS epoch and sets `timeUs` (exact UTC microseconds) and `timeUsKnown`; the planner uses them. Station and position when known (point index 0: unknown). |
-| `SliceWindow` (`startMs`, `lengthMs`) | The window at each shot: start relative to the shot (may be negative), length a whole number of samples. |
-| `SliceOrder` (`soReceiverGathers`, `soShotRecords`), `SliceAlign` (`saNearest`, `saLinear`, `saCubic`, `saSinc`) | Output order; sub-sample window starts kept (`saNearest`, a quick look) or shifted out. `saSinc` is a Kaiser-windowed sinc (`SincHalf` taps each side): use it before correlation. A margin the segment does not cover is zero, so the first and last half-length `saSinc` samples mix in those zeros. |
-| `SliceStreams`; `initSliceStreams(meta, [times, [receivers]])` | Once per dataset: the receivers of the segment rows and each segment's place on its receiver's sample grid (two sorts: 130 to 260 ms for a million rows). Times default to `TraceKeys.time`, less `t0Ms / 1000` when `timeOrigin` is `toFirstSample` (the time is then the first sample's, not time zero), receivers to the station (`stationKey(rcvLine, rcvPoint, rcvIndex)`: line and point to 1/100, with the point index), then `channel` and `component`; segments are never stitched across receivers. A value with no pointer into the meta: keep it, and plan from it on any thread. `ValueError` for mismatched array lengths, `dtMs` under 1e-4 ms, or a row of more than 2⁴⁸ samples. |
-| `streams.dtMs`, `streams.rowCount`, `streams.receiverCount`, `streams.receiverKeys(receiver)`, `streams.overlaps`, `streams.timingIssues`, `streams.untimed`, `streams.otherInterval` | The dataset's receivers and data problems, as a plan lists them. |
-| `SlicePlan`; `planSlices(streams, shots, window, order = soReceiverGathers, align = saNearest)` | Lays out every (receiver, shot) trace, at the cost of those traces alone (0.06 ms for a shot on 1000 receivers, whatever the number of segments). `ValueError` for a non-whole window or a non-finite shot time. |
-| `planSlices(meta, [times, [receivers,]] shots, window, order = soReceiverGathers, align = saNearest)` | `initSliceStreams` and `planSlices` in one call, for a plan made once (the streams are built again on every call). `ValueError` as both. |
-| `plan.len`, `plan.samples`, `plan.dtMs`, `plan.margin`, `plan.order`, `plan.align`, `plan.window`, `plan.shotCount`, `plan.receiverCount`, `plan.shotOf(trace)`, `plan.receiverOf(trace)`, `plan.receiverKeys(receiver)` | Its shape and trace layout. |
-| `SlicePiece` (`row`, `first`, `dst`, `count`); `pieces(plan, trace)`, `plan.rowsNeeded`, `plan.tracesNeeded`, `plan.maxColumn` | The rows and columns each trace reads (`row = -1`: a gap). `rowsNeeded`: the rows of the planning view any trace reads; `tracesNeeded`: their trace numbers, the only traces to read from the file (`chunkMeta(f, plan.tracesNeeded)`). |
-| `plan.fraction(trace)`, `plan.gapSamples(trace)`, `plan.untimed`, `plan.otherInterval` | Sub-sample remainder of the window start (−0.5 to 0.5); uncovered samples; live rows left out for having no finite time, or another sample interval than the meta's (data properties: reported, never raised). |
-| `SliceOverlap` (`earlier`, `later`, `first`, `samples`), `plan.overlaps`; `SliceTimingIssue` (`earlier`, `later`, `residual`), `plan.timingIssues` | Overlaps (the later segment wins, always); segments off the previous one's sample grid (tolerance max(0.01 sample, 1 µs)). |
-| `sliceKeys(plan, trace)` | The output trace's `TraceKeys` (D14): receiver keys; record, source line, point, index and coordinates from the shot alone; `time` = shot time, `t0Ms` = `startMs`; `intervalUs` exactly as the receiver's keys hold it (`dtMs · 1000` when they hold none). |
-| `sliceWorkspace(T, plan)`, `SliceReport`, `initSliceReport(plan)` | Scratch (only with interpolation) and a report sized for the plan. |
-| `extractInto(plan, data, dst, meta, report, ws)` (blocks or tensors) | Copies and stitches into `dst` (`plan.len × plan.samples`) from all rows of the planning view or only `rowsNeeded` (read as `tracesNeeded`); gaps zero. The same bits as the piecewise cut. Allocates nothing. |
-| `pieceSource(plan, pc, rowSamples)` | How many source samples piece `pc` needs and where they start: `pc.first ..< pc.first + pc.count` clipped to the row. The alignment margin is already in `first` (clipped at the segment's ends); do not subtract `margin` again. A gap piece needs nothing. |
-| `prepareSliceReport(plan, report)`, `beginSliceTrace(plan, trace, report)`, `addPiece(plan, trace, pc, samples, dst, report, ws, failed = false)`, `finishSliceTrace(plan, trace, dst, report, ws)` | Cut one trace from the columns `pieceSource` names, without holding the row from sample 0. `addPiece` zero-fills a gap piece and a failed row (a clipped margin is that gap piece; a failed row is recorded apart from coverage gaps). A data piece must be exactly the length `pieceSource` returns. `addPiece` and `finishSliceTrace` must share `dst`. `finishSliceTrace` applies the same shift as `extractInto`. Pieces of one trace in iterator order; traces in any order. Allocates nothing after `reserve`. `ValueError` for a bad trace, report, piece, length or `dst`. |
-| `checkSliceOverlap(plan, i, earlier, later, report)` | Writes `osMatch` or `osMismatch` for overlap `i` when both runs are given (a NaN equals a NaN). The earlier row's trimmed tail is in no piece, so the check stays `osNotRead` until then. |
-| `report.len`, `report.gapSamples(trace)`, `report.gapCount(trace)`, `gaps(report, trace)` (`SliceGap`: `first`, `count`) | Zero-filled coverage gaps per trace. A failed read is not one of these. |
-| `report.failedSamples(trace)`, `report.failedCount(trace)`, `failedPieces(report, trace)` (`SliceGap`: `first`, `count`) | Zero-filled runs whose row the caller marked failed, apart from coverage gaps. |
-| `OverlapStatus` (`osNotRead`, `osMatch`, `osMismatch`), `SliceOverlapCheck` (`status`, `differing`, `maxAbsDiff`), `report.overlapCheck(i)`, `report.mismatches` | Overlapping samples compared when both rows are read; a mismatch is a timing error. |
-| `driftCorrectTimes(times, t0, offset0, t1, offset1)`, `driftCorrectedTimes(...)` | Linear clock-drift correction of one receiver's times, in place or a copy, before `planSlices`. |
-
-## survey/measuregrid: local measuring grid in metres
-
-The local transverse Mercator grid has scale one on its central meridian and
-zero easting and northing at its origin. All coordinates and angles are `float64`.
-The projection uses a sixth-order Krüger series. A distance on the grid includes
-projection distortion, which grows away from the meridian.
-Positions within 300 km of the origin on each axis agree with an independent
-reference to 0.1 mm. Near the equator, accuracy is lost beyond about 75 degrees
-from the meridian, before the limit where NaNs begin.
-
-| Name | Meaning |
-| --- | --- |
-| `LonLat` (`lon`, `lat`) | Longitude east and latitude north in degrees. |
-| `initGridDef(meridian, originLatitude, semiMajorAxis, inverseFlattening): GridDef` | Finite meridian and latitude strictly between the poles, in degrees. Supply a positive finite semi-major axis in metres and finite inverse flattening greater than one, or zero for a sphere. Invalid definitions raise `ValueError`. |
-| `centredOn(points, semiMajorAxis, inverseFlattening): GridDef` | Centres on the shortest longitude arc and the latitude extent of the `LonLat` positions, rounded to 0.01°. Raises `ValueError` for empty input, non-finite coordinates, latitudes at or beyond the poles, a centre that rounds to a pole or an invalid ellipsoid. Sorts a temporary longitude array if the span relative to the first point exceeds 180°. |
-| `d.origin`, `d.semiMajorAxis`, `d.inverseFlattening` | The definition's `LonLat` origin and ellipsoid parameters. |
-| `initMeasureGrid(d): MeasureGrid` | Prepares the coefficients once per definition. |
-| `g.toGrid(p): tuple[x, y: float64]` | Projects a `LonLat` to easting and northing in metres. Both are NaN for non-finite inputs, latitudes at or beyond a pole, longitude differences of 90° or more after wrapping, or excessive easting. |
-| `g.toGridInto(lons, lats, x, y)` | Projects parallel arrays in order into separate easting and northing buffers. Same NaN rules per point. `x` and `y` may be the same buffers as `lons` and `lats`, whole; any other overlap, or `x` and `y` sharing storage, is not supported. All four lengths must match or it raises `ValueError` before writing. |
-| `g.toLonLat(x, y): LonLat` | Inverts metres to degrees with longitude in [−180°, 180°). Both angles are NaN for non-finite input or a point outside the inverse domain. |
-| `g.convergence(p)` | Clockwise degrees from true north to grid north at a `LonLat`. Subtract from a true bearing to get a grid bearing. NaN where `toGrid` fails. |
-
-## survey/patch: receiver patches of an X survey
-
-Data in: a parseSEG `SurveyGeometry` (R, S and X records). Distances are along the receiver
-lines (inline, the layout azimuth) and across them (crossline, 90° clockwise), relative to the
-record's source, in grid units.
-
-| Proc | What |
-|---|---|
-| `LineStation` (`point`, `index`, `inline`, `crossline`), `ReceiverLine` (`line`, `stations`, `pointStep`, `crossline`, `inlineMin`, `inlineMax`, `short`), `ReceiverLayout` (`azimuthDeg`, `interval`, `lineSpacing`, `minLineStations`, `lines`) | The receiver lines, sorted by crossline position; their stations by point. A `short` line (infill, relocated) is not a template line and not in the line spacing. |
-| `receiverLayout(g, azimuthDeg = NaN, interval = NaN, lineSpacing = NaN, minLineStations = 0)` | Azimuth: median bearing between consecutive stations of a line (point order); interval: median station distance; line spacing: median crossline gap between lines that are not short; each measured unless given. Short: fewer than `minLineStations` stations (0: half the median line's). `ValueError` for a bad given value, or one that cannot be measured. |
-| `layout.inlineOf(x, y)`, `layout.crosslineOf(x, y)` | Positions in the layout frame. |
-| `PatchSide` (`psInlineBack`, `psInlineForward`, `psCrosslineLeft`, `psCrosslineRight`), `PatchLine` (`line`, `stations`, `firstPoint`, `lastPoint`) | Sides of a patch; one receiver line of a record. |
-| `RecordPatch` (`record`, `source`, `sourceX`, `sourceY`, `channels`, `lines`, `noCoordinates`, `inlineMin`, `inlineMax`, `crosslineMin`, `crosslineMax`, `maxOffset`, `clipped`) | One X record: its lines and distinct stations per line, receiver extent relative to the source (NaN without coordinates), the sides where it stops short of the full patch. |
-| `Spread` (`min`, `q1`, `median`, `q3`, `max`), `spreadOf(values)`, `$` | Five-number summary (nearest rank, NaN skipped). |
-| `PatchDescription` (`layout`, `records`, `lines`, `channels`, `inlineHalfWidth`, `crosslineHalfWidth`, `maxOffset`, `boxInline`, `boxCrossline`, `clippedRecords`, `noSource`, `regular`, `templateLines`, `templateChannels`), `$` | The survey: spreads over records, the full patch (median half-widths: a record's farther side each way), and the lines × stations template of the unclipped records (exact when `regular`, else nominal). |
-| `describePatches(g, [layout \| azimuthDeg = NaN], clipTolerance = 0.75)` | Describes every X record. A side is clipped when the record's receivers stop short of the full patch by more than `clipTolerance` × interval (inline) or × line spacing (crossline). `ValueError` for a negative tolerance. |
-| `PatchEdge` (`peRoll`, `peShift`, `peStatic`), `PatchPlacement` (`ppCoordinates`, `ppNumbers`), `NumberMap` (`scale = 1`, `offset = 0`), `PatchBox` (`inlineMin`, `inlineMax`, `crosslineMin`, `crosslineMax`; infinite by default) | Edge modes (centred and clipped; shifted inside; one fixed spread), how the source is placed (by position, or receiver line/point = `scale` × source's + `offset`), a box in the layout frame. |
-| `PatchTemplate` (`lines`, `channels`, `lineOffset`, `stationOffset`, `edge = peRoll`, `staticBox`, `placement = ppCoordinates`, `lineMap`, `pointMap`; distance field: `inlineHalfWidth`, `crosslineHalfWidth`, `boxAzimuthDeg = NaN`, `inlineDistance`, `crosslineDistance`, `radius`, `maxOffset`, Inf: none), `initPatchTemplate(lines, channels, edge = peRoll)`, `initDistancePatch(inlineHalfWidth, crosslineHalfWidth, edge = peRoll, radius = Inf, maxOffset = Inf)`, `hasTemplate`, `hasDistance` | A lines × station-slots template centred on the source plus the offsets (in lines and stations), distance limits (a box along the receiver-line or a given azimuth, centred on the source plus distances; a radius about the box centre; a maximum offset), or both (their intersection). |
-| `PatchShot` (`record`, `source`), `patchShots(f: SpsFile \| g: SurveyGeometry, firstRecord = 1)` | The records to generate: S records in file order, or the geometry's sources in line/point order. |
-| `generateRelations(g, [layout,] shots, template): seq[SpsRelation]` | X records: per shot the template lines nearest the source (not short), on each the station slots around it (one slot per `pointStep`; a slot missing from R is a hole), plus short-line stations inside the patch; channels 1..n by ascending line and point, one record per run of consecutive stations. Distance limits alone take every R station inside (short lines too); with a template, its receivers inside. A shot whose source has no coordinates gets none (`ppCoordinates`, or distance limits), nor does one whose source line or point is not a finite number (any mode). `peShift` moves a distance box inside the receivers' extent (bounding box in the box frame); it takes a template or distance limits, not both. `ValueError` for neither (roll, shift), an empty template, shift with both, a non-finite offset or map, a negative or NaN limit. Write with parseSEG `writeSps`; O records with `receiverRelations`. |
-| `RecordAgreement` (`record`, `listed`, `generated`, `common`, `missing`, `extra`), `jaccard(a)`, `listedFraction(a)` | One record in two relation sets, by distinct receiver stations; `missing`: listed, not generated; `extra`: generated, not listed (receivers dropped in the field). |
-| `compareRelations(listed, generated: SurveyGeometry): seq[RecordAgreement]` | Per X record of either, ascending (index 0 and 1 alike). |
-
-## synth: synthetic traces and gathers
-
-In-memory samples only: this module never opens a file. A direct wave, a refraction
-and ground roll are linear events at different velocities and frequencies; a reflection
-is a hyperbola. Guide: [synthetic records](guide/synthetic.md).
-
-| Proc | What |
-|---|---|
-| `ricker(tauMs, freqHz)` | The Ricker wavelet, 1 at its centre, peak frequency `freqHz` (the amplitude spectrum peaks there). |
-| `addRicker(x, dtMs, centreMs, freqHz, amp = 1, t0Ms = 0, firstSample = 0)`, `addSinusoid(x, dtMs, freqHz, amp = 1, phaseRad = 0, t0Ms = 0)` | Add a wavelet or `amp·sin(2π·f·t + phaseRad)` into a trace. `addRicker` takes `firstSample`: its column `j` is at `t0Ms + (firstSample + j)·dtMs`. `addSinusoid` has no `firstSample`: column `j` is at `t0Ms + j·dtMs`. The Ricker is not added more than 3 periods from its centre. `ValueError` for a bad `dtMs` or `freqHz`, for a non-finite `amp`, `t0Ms` or `centreMs` (`addRicker`) or `amp`, `phaseRad` or `t0Ms` (`addSinusoid`), and for `firstSample < 0` (`addRicker`). |
-| `addNoise(x, sigma, seed = DefaultNoiseSeed)`, `addNoise(samples, sigma, seed = DefaultNoiseSeed)`; `DefaultNoiseSeed` (`1`) | White Gaussian noise of standard deviation `sigma` (`std/random`: `initRand(seed)`, then `gauss`). The same seed, length and `sigma` give the same samples on one machine and one Nim version. Not guaranteed across Nim versions (`std/random` can change) or platforms (`gauss` calls `ln`, which C libraries may round differently); a noise file that must be identical everywhere is generated once and stored. A left-out seed is `DefaultNoiseSeed`, so it repeats too. Two traces with the same seed, or none, get the same noise: give each trace its own seed. The tensor form seeds row `r` with `seed + r` (wrapping in int64). Seed 0 draws the same noise as 2147483647 (`initRand` replaces 0): avoid 0. `sigma` 0 leaves the samples unchanged. `ValueError` when `sigma` is not finite and ≥ 0. |
-| `linearMs(t0Ms, velocity, offset)`, `hyperbolicMs(t0Ms, velocity, offset)` | Travel time in ms: `t0 + 1000·\|offset\| / velocity`, and `sqrt(t0² + (1000·\|offset\| / velocity)²)`. The same values as `lmoTime` and `nmoTime`. |
-| `addLinear(samples, offsets, dtMs, t0Ms, velocity, freqHz, amp = 1, shiftsMs = [], traceT0Ms = [], firstSample = 0, liveCols = [])`, `addHyperbola(...)` | A Ricker at that travel time on every row, plus `shiftsMs[row]` when given. Column `j` is at `traceT0Ms[row] + (firstSample + j)·dtMs` (empty `traceT0Ms`: 0). Only the first `liveCols[row]` columns are written (empty: the whole row). A NaN offset or time adds nothing on that row. `ValueError` for a bad interval, frequency, velocity or amplitude, a non-finite `t0Ms` or `firstSample < 0`, a gather that is not rank 2 and C-contiguous, an array whose length is neither empty nor one per row, or a `liveCols` entry outside `0 ..` the row width (checked before any row is written). |
+The public names from `import processSEG`. Generated by `nim apidoc` from doc comments. For tasks and examples, see the [documentation index](index.md).
+
+## parseSEG/common/leapseconds
+
+### `useLeapTable`
+
+```nim fragment
+proc useLeapTable(t: LeapTable)
+```
+
+Makes `t` the table every converter and every reader uses from then on. Raises `ValueError` when `t` would not parse cleanly (no entries, a bad date, a step other than ±1, an offset outside −1000..1000, a first entry after 1980-01-06 or with an offset other than 0 or `LeapStartOffset`). Each replaced installed copy stays reachable for the life of the process so readers can finish using it without taking a lock. The shipped table remains available through `defaultLeapTable`. Keys already read keep the instants they were given.
+
+Raises ValueError.
+
+### `currentLeapTable`
+
+```nim fragment
+proc currentLeapTable(): LeapTable
+```
+
+A snapshot of the table converters and readers use. The shipped table is current until `useLeapTable`.
+
+Raises nothing.
+
+### `defaultLeapTable`
+
+```nim fragment
+proc defaultLeapTable(): LeapTable
+```
+
+The shipped table, parsed from the embedded `data/leapseconds.nif`.
+
+Raises nothing.
+
+### `parseLeapTable`
+
+```nim fragment
+proc parseLeapTable(nifText: string): tuple[table: LeapTable,
+    problems: seq[string]]
+```
+
+Parses a leap-second document. Validation failures and malformed NIF are `problems`, never exceptions. A document longer than 1 MB is refused. `table` may be partial when `problems` is not empty.
+
+Raises nothing.
+
+### `withLeap`
+
+```nim fragment
+proc withLeap(t: LeapTable; date: LeapDate; step = 1): LeapTable
+```
+
+A copy of `t` with one leap that takes effect at 00:00:00 UTC of `date`. By convention that is the day after 30 June or 31 December; the first of any month is accepted (the day after that month's previous end). `step` is +1 or −1, added to the last offset. `checkedTo` is unchanged. Raises `ValueError` when `t` has no entries, `date` is not a real first of a month after the last entry, or `step` is not ±1.
+
+Raises ValueError.
+
+### `leapKnownAt`
+
+```nim fragment
+proc leapKnownAt(utcUs: int64): bool
+```
+
+True when `utcUs` (UTC microseconds since 1970) falls on or before the end of `currentLeapTable.checkedTo`. Converters still return the last offset after that date; this is how a caller warns.
+
+Raises nothing.
+
+### `LeapTable`
+
+```nim fragment
+LeapTable = object
+  entries*: seq[LeapSecond]
+  checkedTo*: LeapDate       ## Through the end of this UTC date the list is complete.
+```
+
+Leap seconds in date order, and the last date the list is known complete.
+
+### `LeapSecond`
+
+```nim fragment
+LeapSecond = object
+  year*, month*, day*: int
+  gpsMinusUtc*: int          ## GPS − UTC from 00:00:00 UTC of `year`-`month`-`day`.
+```
+
+The UTC date a GPS−UTC offset starts, and that offset in whole seconds.
+
+### `LeapDate`
+
+```nim fragment
+LeapDate = object
+  year*, month*, day*: int
+```
+
+A UTC calendar date (proleptic Gregorian).
+
+## parseSEG/segy/samples
+
+### `SampleType`
+
+```nim fragment
+SampleType = float32 | float64
+```
+
+The element types samples decode to.
+
+## processSEG/adapters
+
+[Module doc comments](../src/processSEG/adapters.nim)
+
+### `intervalMs`
+
+```nim fragment
+proc intervalMs(rows: TraceRows): float64
+```
+
+The sample interval of the rows, in ms, from their keys' `intervalUs`. Raises `ValueError` when the view has no keys or no rows, when an interval is unknown (NaN, or 0 as in SEG-Y headers that leave it unset: pass `dtMs` to `chunkMeta` then), or when two rows disagree (a mixed chunk: prefetch with `uniform = true` or split with `uniformRuns`).
+
+Raises ValueError.
+
+### `chunkMeta`
+
+```nim fragment
+proc chunkMeta[T: SampleType](c: PrefetchChunk[T]; dtMs = NaN;
+                              scales: openArray[FileScale] = []): ChunkMeta
+```
+
+Wraps a prefetch chunk's rows, sample interval, `firstSample` and failed row positions. The meta is valid until the chunk is filled again. A finite `dtMs` overrides the header interval in milliseconds. Pass one `FileScale` per row or leave `scales` empty. The scales must outlive the meta. Raises `ValueError` as `intervalMs` and `initChunkMeta` do.
+
+### `chunkMeta`
+
+```nim fragment
+proc chunkMeta(f: SeismicFile; traces: Slice[int]; failed: openArray[int] = [];
+               dtMs = NaN; scales: openArray[FileScale] = []): ChunkMeta
+```
+
+Wraps the trace range in the order decoded by `readTracesInto`. `failed` lists the row positions it left zero. Scales are empty or one per row. Both buffers must outlive the meta. NaN `dtMs` uses the header interval. Raises `ValueError` as `intervalMs` and `initChunkMeta` do, or when the range lies outside the file.
+
+Raises ValueError.
+
+### `chunkMeta`
+
+```nim fragment
+proc chunkMeta(f: SeismicFile; traces: openArray[int];
+               failed: openArray[int] = []; dtMs = NaN;
+               scales: openArray[FileScale] = []): ChunkMeta
+```
+
+The meta of a list of traces (a gather, a sort order), in list order; see the `Slice` form. The view keeps a pointer to `traces`: the list must outlive the meta and keep its size.
+
+Raises ValueError.
+
+### `chunkMeta`
+
+```nim fragment
+proc chunkMeta(f: SeismicFile; traces: Slice[int]; samples: Slice[int];
+               failed: openArray[int] = []; dtMs = NaN;
+               scales: openArray[FileScale] = []): ChunkMeta
+```
+
+The meta of the sample window `samples` of `traces`, as `readTracesInto(f, traces, samples, dst, failed)` decodes it: column 0 is trace sample `samples.a`. Otherwise as the form without a window.
+
+Raises ValueError.
+
+### `chunkMeta`
+
+```nim fragment
+proc chunkMeta(f: SeismicFile; traces: openArray[int]; samples: Slice[int];
+               failed: openArray[int] = []; dtMs = NaN;
+               scales: openArray[FileScale] = []): ChunkMeta
+```
+
+The meta of the sample window `samples` of a list of traces; see the `Slice` forms.
+
+Raises ValueError.
+
+### `pilotFromTrace`
+
+```nim fragment
+proc pilotFromTrace(f: SeismicFile; trace: int;
+                    T: typedesc[SampleType] = float64; t0Ms = NaN; dtMs = NaN): Pilot[
+    T]
+```
+
+The pilot recorded in trace `trace` of `f` (opened with keys): its samples, its interval (from its keys unless `dtMs` is given) and its start time (`TraceKeys.t0Ms` unless `t0Ms` is given). For SEG-Y, the sweep fields of the trace header (bytes 127-140) give `sweep` when they describe a linear or exponential sweep that this trace can be (`sweepFromHeaders` with its interval and length), else those of the binary header; other standards give none. A description the samples contradict is dropped too: some controllers write the frequencies in 0.1 Hz, and a sweep reaches the upper half of its band (at least 5 % of the trace's energy must lie above half the top frequency; `energyAbove`). Raises `ValueError` for a trace outside the file, a file without keys, an unknown interval or start time without an override, or a pilot `validate` rejects; parseSEG's errors for a trace that cannot be read.
+
+## processSEG/batch
+
+[Module doc comments](../src/processSEG/batch.nim)
+
+### `BruteStackOptions`
+
+```nim fragment
+BruteStackOptions = object
+  flow*: Pipeline ## Pre-stack flow, after statics, before NMO. A
+                  ## `perPanel` normalization works per prefetch chunk
+                  ## (`chunkTraces`, cut where the interval changes), so its
+                  ## factors depend on the chunking: prefer `perTrace` here.
+  statics*: Option[DatumStatics] ## Datum statics, applied before the flow:
+                                 ## `some(datumStatics(...))`; `none`: no statics.
+  staticsInterp*: ShiftInterp ## Interpolation of the statics shifts.
+  nmo*: NmoParams            ## NMO interpolation and stretch mute.
+  norm*: FoldNorm            ## Normalization of the stack.
+  samples*: int              ## Stack samples; 0: the longest input trace's.
+  startMs*: float64          ## Time of the stack's sample 0.
+  workers*: int              ## Prefetch (and processing) threads.
+  chunkTraces*: int          ## Traces per prefetch chunk.
+  maxRingBytes*: int         ## Prefetch ring cap (parseSEG's default: 4 MiB).
+  velocityCacheBytes*: int   ## Each worker's cache of `VelocityField`
+                             ## columns, one per bin it met last (8 MiB;
+                             ## 0: one column). A bin’s column is reused while
+                             ## it is cached. Cache size leaves results unchanged.
+```
+
+The processing and the job's resources. Start from `initBruteStackOptions` and change fields.
+
+### `TraceCorrection`
+
+```nim fragment
+TraceCorrection = object
+  polarity*: int = 1         ## +1 keeps the sign, -1 reverses it.
+  shiftSamples*: int ## Whole samples, positive earlier, negative later, zero unchanged.
+                     ## Samples shifted off the trace are lost. Gaps fill with zeros.
+```
+
+One entry per selected trace. Applied on the recorded time axis before datum statics, the pre-stack flow and NMO with its stretch mute.
+
+### `StackResult`
+
+```nim fragment
+StackResult[T] = object
+  data*: Tensor[T]           ## `[bins, samples]`, normalized.
+  fold*: Tensor[int32]       ## `[bins, samples]`, the per-sample fold.
+  binning*: Binning          ## The bins (`location` gives each bin's numbers).
+  dtMs*: float64             ## Sample interval, in ms.
+  intervalUs*: float64       ## The same in µs, as the input's keys hold it, for
+                             ## the writer (`stackKeys`): `dtMs · 1000` is not
+                             ## always the whole microseconds `dtMs` came from.
+                             ## 0 (a result built by hand): `dtMs · 1000` is used.
+  startMs*: float64          ## Time of sample 0, in ms.
+  binTraces*: seq[int32]     ## Traces stacked into each bin: a fold map.
+  cmpX*, cmpY*: seq[float64] ## The mean midpoint of the traces stacked into each bin: where a bin
+                             ## of header numbers lies on the map. NaN for a bin with no trace, or
+                             ## whose traces have no midpoint.
+  stacked*: int              ## Traces stacked.
+  skipped*: int              ## Live traces not stacked (see the module documentation).
+  failed*: int               ## Traces that could not be decoded.
+```
+
+A brute stack: `data[bin, j]` at time `startMs + j·dtMs`.
+
+### `initBruteStackOptions`
+
+```nim fragment
+proc initBruteStackOptions(flow = initPipeline(); nmo = initNmoParams();
+                           norm = fnFold; workers = 1): BruteStackOptions
+```
+
+Options with the flow `flow`, NMO `nmo`, normalization `norm` and `workers` threads; no statics, the input's length from 0 ms, chunks of 256 traces, a 4 MiB ring and 8 MiB of velocity columns per worker.
+
+Raises nothing.
+
+### `bruteStackMemory`
+
+```nim fragment
+func bruteStackMemory(T: typedesc[SampleType];
+                      bins, samples, inSamples, workers: int; chunkTraces = 256;
+                      maxRingBytes = 4 shl 20; velocityCacheBytes = 8 shl 20): int
+```
+
+An estimate of the memory a `bruteStack` holds, in bytes: the stack (`stackMemory`, once: it becomes the result), the prefetch ring and the consumer's chunk (chunks of `chunkTraces` rows of `max(inSamples, samples)` samples), and each worker's scratch (taken as 16 lane rows of a 4× padded trace, which bounds the FFT filters' scratch, plus 1 MiB for a percentile histogram, an output trace and the cache of velocity columns: up to `velocityCacheBytes` and no more than every bin's, as a `VelocityField` takes; a function takes one column. A flow of several long filters may need more: `plan.workspaceSize` is exact). Raises `ValueError` for a negative size, `workers`, `chunkTraces` or `maxRingBytes` that are not positive, or a total beyond `int`.
+
+### `bruteStackInto`
+
+```nim fragment
+proc bruteStackInto[T](acc: var StackAccumulator[T]; f: SeismicFile;
+                       traces: openArray[int]; binning: Binning;
+                       velocity: VelocityField | VelocityFunction;
+                       opts = initBruteStackOptions();
+                       corrections: openArray[TraceCorrection] = [];
+                       progress: Progress = nil)
+```
+
+Adds the selected traces in list order. A default accumulator takes its shape from the first call. Keep the same binning for all calls. An empty `corrections` leaves traces unchanged. Otherwise pass one `TraceCorrection` per list position and keep the array unchanged until the call returns. Repeats with equal corrections count once per occurrence. Progress counts selected positions in this call, including repeats. Raises `ValueError` as `bruteStack`, also before adding for conflicting corrections to a repeated trace, bad polarity or correction count, or a different bin count, sample count, interval or start. If a first call is cancelled or raises before stacking a trace, a default accumulator stays unshaped. Otherwise cancellation or an error after reading starts keeps completed chunks. Discard the accumulator or start from a copy made before the call. Choose the normalization once at `finishBruteStack` (`opts.norm` is unused here).
+
+### `bruteStackInto`
+
+```nim fragment
+proc bruteStackInto[T](acc: var StackAccumulator[T]; f: SeismicFile;
+                       traces: Slice[int]; binning: Binning;
+                       velocity: VelocityField | VelocityFunction;
+                       opts = initBruteStackOptions();
+                       corrections: openArray[TraceCorrection] = [];
+                       progress: Progress = nil)
+```
+
+As the list form, with corrections starting at the first trace of the range.
+
+### `finishBruteStack`
+
+```nim fragment
+proc finishBruteStack[T](acc: var StackAccumulator[T]; binning: Binning;
+                         norm = fnFold): StackResult[T]
+```
+
+Applies `norm` once across all accumulated files, allocates per-bin metadata and moves the tensors into the result. Resets `acc` for a new stack. Pass the binning used for every file. Raises `ValueError` for a different bin count.
+
+### `bruteStack`
+
+```nim fragment
+proc bruteStack(f: SeismicFile; T: typedesc[SampleType]; traces: Slice[int];
+                binning: Binning; velocity: VelocityField;
+                opts = initBruteStackOptions(); progress: Progress = nil): StackResult[
+    T]
+```
+
+A brute stack of the traces `traces` into the bins of `binning`, with NMO velocities from `velocity` at each bin (a 2D field by the bin's CDP, which a 2D binning gives; a 3D field by its inline and crossline). Blocks while `opts.workers` prefetch threads apply the statics, flow and NMO. The calling thread sums traces in selection order, so worker count leaves the result bit-identical. `progress(done, total)` counts traces on the calling thread. Returning false cancels while `done < total`. Raises `ValueError` when the file has no keys, a trace is outside the file, the live traces have no single sample interval, the field does not suit the binning or ends before the stack's last sample (`field.tMaxMs`), an option is invalid or the flow does not compile, and `SegCancelledError` when `progress` cancels.
+
+### `bruteStack`
+
+```nim fragment
+proc bruteStack(f: SeismicFile; T: typedesc[SampleType]; traces: Slice[int];
+                binning: Binning; velocity: VelocityFunction;
+                opts = initBruteStackOptions(); progress: Progress = nil): StackResult[
+    T]
+```
+
+A brute stack with one velocity function for every bin; see the field form.
+
+### `bruteStack`
+
+```nim fragment
+proc bruteStack(f: SeismicFile; T: typedesc[SampleType]; traces: openArray[int];
+                binning: Binning; velocity: VelocityField;
+                opts = initBruteStackOptions(); progress: Progress = nil): StackResult[
+    T]
+```
+
+A brute stack of a list of traces (a map selection, one component, one channel set), read and stacked in list order: `traces[i]` is a trace index, and a trace listed twice is stacked twice. `progress` counts list positions. The list is copied. Otherwise as the range form.
+
+### `bruteStack`
+
+```nim fragment
+proc bruteStack(f: SeismicFile; T: typedesc[SampleType]; traces: openArray[int];
+                binning: Binning; velocity: VelocityFunction;
+                opts = initBruteStackOptions(); progress: Progress = nil): StackResult[
+    T]
+```
+
+A brute stack of a list of traces with one velocity function; see the other list form.
+
+### `bruteStack`
+
+```nim fragment
+proc bruteStack(f: SeismicFile; T: typedesc[SampleType]; binning: Binning;
+                velocity: VelocityField; opts = initBruteStackOptions();
+                progress: Progress = nil): StackResult[T]
+```
+
+A brute stack of the whole file; see the form with `traces`.
+
+### `bruteStack`
+
+```nim fragment
+proc bruteStack(f: SeismicFile; T: typedesc[SampleType]; binning: Binning;
+                velocity: VelocityFunction; opts = initBruteStackOptions();
+                progress: Progress = nil): StackResult[T]
+```
+
+A brute stack of the whole file with one velocity function.
+
+### `maxFold`
+
+```nim fragment
+proc maxFold[T](res: StackResult[T]; bin: int): int32
+```
+
+The largest per-sample fold of bin `bin`; 0 for a bin nothing was stacked into. Raises `ValueError` for a bin outside the stack or an inconsistent result.
+
+### `stackKeys`
+
+```nim fragment
+proc stackKeys[T](res: StackResult[T]; bin: int): TraceKeys
+```
+
+The keys of bin `bin`'s stacked trace: the CDP number (or the 1-based bin index for 3D bins), inline and crossline, as the midpoint the bin centre (line and grid binnings) or the mean midpoint of the bin's traces (`cmpX`, `cmpY`: header CDP and inline/crossline binnings; NaN for an empty bin), offset 0, `startMs` as `t0Ms`, `intervalUs` as the interval (`dtMs · 1000` when it is 0), and `tsDead` for a bin with no fold, else `tsLive`; every other key unknown. Pass them, with `stackOverrides`, to parseSEG's `writeTrace(w, keys, samples, overrides)` to write a stack your own way (other options, extra overrides, a selection of bins); `writeStack` does exactly that for every bin. Raises `ValueError` as `maxFold`.
+
+### `stackOverrides`
+
+```nim fragment
+proc stackOverrides[T](res: StackResult[T]; bin: int): array[1, HeaderOverride]
+```
+
+The SEG-Y header fields of bin `bin` that `TraceKeys` cannot hold: the fold, as the largest per-sample fold in `numHorzStacked` (bytes 33-34, clamped to int16). Raises `ValueError` as `maxFold`.
+
+### `writeStack`
+
+```nim fragment
+proc writeStack[T](path: string; res: StackResult[T];
+                   opts = SegyOutputOptions(traceSorting: 4)): DiagLog
+```
+
+Writes a stack as SEG-Y at `path`, one trace per bin in bin order, for a stack of any input standard (parseSEG's writer of traces from `TraceKeys`; `opts` sets the revision, byte order, sample format and textual header). Each trace holds its bin's location (CDP number, or the 1-based bin index for 3D bins; inline and crossline; the bin centre, or for bins of header numbers the mean midpoint of their traces, as the CDP X/Y), offset 0, `startMs` as the delay, the interval (`intervalUs`, exact for the input's whole microseconds), and as the fold (`numHorzStacked`, bytes 33-34) the largest per-sample fold; a bin with no fold is a dead trace (code 2). The binary header's trace sorting is `opts.traceSorting`, and 4 (CDP stack) when that is 0 (so `SegyOutputOptions(revision: ...)` still says stack). `openSeismic` reads the keys back. Each trace is `stackKeys` with `stackOverrides`.
+
+Returns the writer's diagnostics: a failed rename of the finished file into place is a fatal entry there, not a raise (check `isFatal`). Raises `ValueError` for `opts` the writer refuses or an empty stack, `SegFormatError` for a value the sample format cannot hold, `IOError` when the output cannot be created or written; no output is left on a raise.
+
+## processSEG/continuous/slice
+
+[Module doc comments](../src/processSEG/continuous/slice.nim)
+
+### `SliceOrder`
+
+```nim fragment
+SliceOrder = enum
+  soReceiverGathers,        ## Trace `r · shotCount + s`: one receiver, all shots.
+  soShotRecords              ## Trace `s · receiverCount + r`: one shot, all receivers.
+```
+
+The order of the output traces.
+
+### `SliceAlign`
+
+```nim fragment
+SliceAlign = enum
+  saNearest,                ## Start at the nearest stream sample; no interpolation.
+  saLinear,                 ## Shift it out by linear interpolation (one sample margin).
+  saCubic,                  ## Shift it out by cubic (Catmull-Rom) interpolation (two samples).
+  saSinc                     ## Shift it out with a Kaiser-windowed sinc (`SincHalf` taps each side).
+```
+
+Controls fractional-sample alignment. Interpolation uses zero for margin samples outside coverage. A sinc-aligned trace can therefore include contributions from those zeros near the start and end.
+
+### `SliceShot`
+
+```nim fragment
+SliceShot = object
+  time*: float64             ## UTC POSIX seconds of the source's time zero.
+  timeUs*: int64             ## UTC microseconds since 1970 when `timeUsKnown`.
+  timeUsKnown*: bool         ## Set by `initSliceShotGps`. A float shot has no exact microseconds.
+  id*: float64               ## Its record (FFID) number: the output `record`.
+  srcLine*, srcPoint*: float64 ## Source station line and point numbers. NaN marks an unknown number.
+  srcX*, srcY*, srcZ*: float64 ## Source coordinates in the survey grid. NaN marks an unknown coordinate.
+  srcIndex*: int16           ## The source point index; 0: unknown.
+```
+
+A source event. Build it with `initSliceShot` or `initSliceShotGps` (unknown fields NaN).
+
+### `SliceWindow`
+
+```nim fragment
+SliceWindow = object
+  startMs*: float64          ## Start relative to the shot time, ms; may be negative.
+  lengthMs*: float64         ## Length, ms: the listen time, or listen + sweep for
+                             ## uncorrelated vibroseis data. A whole number of samples.
+```
+
+The window cut at each shot.
+
+### `SlicePiece`
+
+```nim fragment
+SlicePiece = object
+  row*: int                  ## The input row (of the planning meta); −1 for a gap.
+  first*: int                ## The source row's first column read. Zero for a gap.
+  dst*: int ## The first output column; with interpolation the pieces
+            ## reach `margin` columns before 0 and after `samples`.
+  count*: int                ## The number of columns.
+```
+
+A run of output columns of one trace and where it comes from.
+
+### `SliceOverlap`
+
+```nim fragment
+SliceOverlap = object
+  earlier*, later*: int      ## The rows, by start time.
+  first*: int                ## The earlier row's first column the later covers.
+  samples*: int              ## The overlapping samples (the later row's from 0).
+```
+
+Two segments of one receiver that overlap: the later one wins.
+
+### `SliceTimingIssue`
+
+```nim fragment
+SliceTimingIssue = object
+  earlier*, later*: int      ## The rows, consecutive in time on one receiver.
+  residual*: float64 ## Misfit in samples, between −0.5 and 0.5. Reported above the larger of
+                     ## 0.01 sample and the sample fraction corresponding to 1 microsecond.
+```
+
+A segment whose start is off the previous segment's sample grid.
+
+### `SlicePlan`
+
+```nim fragment
+SlicePlan = object
+```
+
+Which rows and columns make up every output trace; see the module documentation. Built by `planSlices`; read-only.
+
+### `SliceGap`
+
+```nim fragment
+SliceGap = object
+  first*, count*: int        ## First zero-filled output column and run length.
+```
+
+A run of zero-filled output columns.
+
+### `OverlapStatus`
+
+```nim fragment
+OverlapStatus = enum
+  osNotRead, ## Not compared: a row is not in `rowsNeeded` or not live, or
+              ## the block is narrower than the overlap.
+  osMatch,                  ## Both rows hold the same samples.
+  osMismatch                 ## They differ: a timing error.
+```
+
+The outcome of comparing an overlap's samples.
+
+### `SliceOverlapCheck`
+
+```nim fragment
+SliceOverlapCheck = object
+  status*: OverlapStatus     ## Whether the overlap was compared and whether the samples matched.
+  differing*: int            ## The samples that differ.
+  maxAbsDiff*: float64       ## The largest difference.
+```
+
+The comparison of one overlap (`plan.overlaps[i]`).
+
+### `SliceReport`
+
+```nim fragment
+SliceReport = object
+```
+
+What `extractInto` found: gaps and failed reads per trace, and overlap comparisons. Sized by `initSliceReport`; reused without allocating.
+
+### `SliceStreams`
+
+```nim fragment
+SliceStreams = object
+```
+
+The receivers of a set of segment rows and where every segment sits on its receiver's sample grid: all that `planSlices` works out before it looks at a shot. Built once per dataset by `initSliceStreams`; see the module documentation. It copies what it needs from the meta (no pointer into the file or the keys), so it can be kept as long as the rows stay the same, and read from several threads at once.
+
+### `initSliceShot`
+
+```nim fragment
+func initSliceShot(time, id: float64; srcLine = NaN; srcPoint = NaN; srcX = NaN;
+                   srcY = NaN; srcZ = NaN; srcIndex = 0'i16): SliceShot
+```
+
+A shot at UTC POSIX seconds `time` with record number `id`, and its source station and position when known. `timeUsKnown` stays false: a float64 second near today is about a quarter microsecond coarse, so the exact microsecond is not known, and the planner keeps this float path.
+
+Raises nothing.
+
+### `initSliceShotGps`
+
+```nim fragment
+proc initSliceShotGps(gpsUs: int64; id: float64; srcLine = NaN; srcPoint = NaN;
+                      srcX = NaN; srcY = NaN; srcZ = NaN; srcIndex = 0'i16): SliceShot
+```
+
+A shot whose time break is `gpsUs`, microseconds since the GPS epoch (1980-01-06T00:00:00 GPS), converted with the current leap table. An instant inside an inserted leap second maps to the following POSIX second, so `utcUsToGpsUs` of the result differs from the input by one second there. `timeUs` is the exact UTC microseconds and `time` those seconds as float64 (about a quarter microsecond coarse near today). The same source fields as `initSliceShot`.
+
+Raises nothing.
+
+### `initSliceStreams`
+
+```nim fragment
+proc initSliceStreams(meta: ChunkMeta; times: openArray[float64];
+                      receivers: openArray[int]): SliceStreams
+```
+
+Builds receiver sample grids once for the dataset. Each input array has one entry per row. `times` supplies time zero in UTC POSIX seconds and equal `receivers` IDs group segments. Copies the information needed for later planning and retains no view into `meta`. The streams can be used for planning on another thread with normal Nim ownership rules. Raises `ValueError` for wrong lengths, an interval below 1e-4 ms or a used row exceeding 2⁴⁸ samples. Reports overlaps, off-grid segments, untimed rows and rows at other intervals through the returned streams.
+
+Raises ValueError.
+
+### `initSliceStreams`
+
+```nim fragment
+proc initSliceStreams(meta: ChunkMeta; times: openArray[float64]): SliceStreams
+```
+
+`initSliceStreams` with caller times and the receivers from the keys (the station `rcvLine`, `rcvPoint`, `rcvIndex`, then `channel` and `component`; see the module documentation).
+
+Raises ValueError.
+
+### `initSliceStreams`
+
+```nim fragment
+proc initSliceStreams(meta: ChunkMeta): SliceStreams
+```
+
+`initSliceStreams` with the times and receivers from the keys: `TraceKeys.time` and the station (`rcvLine`, `rcvPoint`, `rcvIndex`), then `channel` and `component`. Each row's time is its time zero: `TraceKeys.time`, less `t0Ms / 1000` when the key's `timeOrigin` is `toFirstSample` (the time is then the instant of sample 0).
+
+Raises ValueError.
+
+### `planSlices`
+
+```nim fragment
+proc planSlices(streams: SliceStreams; shots: openArray[SliceShot];
+                window: SliceWindow; order = soReceiverGathers;
+                align = saNearest): SlicePlan
+```
+
+The plan of cutting the segments of `streams` into one trace per receiver and shot: `window` at each of `shots`, in `order`, with sub-sample starts handled by `align`. See the module documentation. It costs the traces it lays out (some 50 ns each), whatever the number of segments, plus a copy of the streams' receiver keys and of their lists of data problems (`overlaps`, `timingIssues`, `untimed`, `otherInterval`: empty for clean data).
+
+Raises `ValueError` when a shot time or the window start is not finite, or the window length is not a positive whole number of samples. Data problems (gaps, overlaps, off-grid segments, rows without a time or of another sample interval) are reported in the plan.
+
+Raises ValueError.
+
+### `planSlices`
+
+```nim fragment
+proc planSlices(meta: ChunkMeta; times: openArray[float64];
+                receivers: openArray[int]; shots: openArray[SliceShot];
+                window: SliceWindow; order = soReceiverGathers;
+                align = saNearest): SlicePlan
+```
+
+`planSlices(initSliceStreams(meta, times, receivers), shots, window, order, align)` in one call, for a plan made once: the streams are built again on every call (130 to 250 ms at a million rows), so keep them (`initSliceStreams`) when the shots change and the segments do not.
+
+Raises `ValueError` as `initSliceStreams` and the streams form do.
+
+Raises ValueError.
+
+### `planSlices`
+
+```nim fragment
+proc planSlices(meta: ChunkMeta; times: openArray[float64];
+                shots: openArray[SliceShot]; window: SliceWindow;
+                order = soReceiverGathers; align = saNearest): SlicePlan
+```
+
+`planSlices` in one call with caller times and the receivers from the keys (`initSliceStreams(meta, times)`). `times` are time zeros, used as given (see `initSliceStreams`).
+
+Raises ValueError.
+
+### `planSlices`
+
+```nim fragment
+proc planSlices(meta: ChunkMeta; shots: openArray[SliceShot];
+                window: SliceWindow; order = soReceiverGathers;
+                align = saNearest): SlicePlan
+```
+
+`planSlices` in one call with the times and receivers from the keys (`initSliceStreams(meta)`): each row's time zero is `TraceKeys.time`, less `t0Ms / 1000` when its `timeOrigin` is `toFirstSample`.
+
+Raises ValueError.
+
+### `dtMs`
+
+```nim fragment
+func dtMs(streams: SliceStreams): float64
+```
+
+The sample interval, ms.
+
+Raises nothing.
+
+### `rowCount`
+
+```nim fragment
+func rowCount(streams: SliceStreams): int
+```
+
+The rows of the meta the streams were made from.
+
+Raises nothing.
+
+### `receiverCount`
+
+```nim fragment
+func receiverCount(streams: SliceStreams): int
+```
+
+The number of receivers (with at least one used segment).
+
+Raises nothing.
+
+### `receiverKeys`
+
+```nim fragment
+func receiverKeys(streams: SliceStreams; receiver: int): lent TraceKeys
+```
+
+Raises nothing.
+
+### `overlaps`
+
+```nim fragment
+func overlaps(streams: SliceStreams): lent seq[SliceOverlap]
+```
+
+Raises nothing.
+
+### `timingIssues`
+
+```nim fragment
+func timingIssues(streams: SliceStreams): lent seq[SliceTimingIssue]
+```
+
+Raises nothing.
+
+### `untimed`
+
+```nim fragment
+func untimed(streams: SliceStreams): lent seq[int]
+```
+
+Raises nothing.
+
+### `otherInterval`
+
+```nim fragment
+func otherInterval(streams: SliceStreams): lent seq[int]
+```
+
+Raises nothing.
+
+### `len`
+
+```nim fragment
+func len(plan: SlicePlan): int
+```
+
+The number of output traces: receivers × shots.
+
+Raises nothing.
+
+### `samples`
+
+```nim fragment
+func samples(plan: SlicePlan): int
+```
+
+The samples of each output trace (`window.lengthMs / dtMs`).
+
+Raises nothing.
+
+### `dtMs`
+
+```nim fragment
+func dtMs(plan: SlicePlan): float64
+```
+
+The sample interval, ms.
+
+Raises nothing.
+
+### `margin`
+
+```nim fragment
+func margin(plan: SlicePlan): int
+```
+
+Extra samples on each side for alignment. Zero for nearest, one for linear, two for cubic, and `SincHalf` for sinc interpolation.
+
+Raises nothing.
+
+### `order`
+
+```nim fragment
+func order(plan: SlicePlan): SliceOrder
+```
+
+The order of the output traces.
+
+Raises nothing.
+
+### `align`
+
+```nim fragment
+func align(plan: SlicePlan): SliceAlign
+```
+
+How window starts are aligned.
+
+Raises nothing.
+
+### `window`
+
+```nim fragment
+func window(plan: SlicePlan): SliceWindow
+```
+
+The window.
+
+Raises nothing.
+
+### `shotCount`
+
+```nim fragment
+func shotCount(plan: SlicePlan): int
+```
+
+The number of shots.
+
+Raises nothing.
+
+### `receiverCount`
+
+```nim fragment
+func receiverCount(plan: SlicePlan): int
+```
+
+The number of receivers (with at least one used segment).
+
+Raises nothing.
+
+### `shotOf`
+
+```nim fragment
+func shotOf(plan: SlicePlan; trace: int): int
+```
+
+The shot (index into the shots given) of output trace `trace`.
+
+Raises nothing.
+
+### `receiverOf`
+
+```nim fragment
+func receiverOf(plan: SlicePlan; trace: int): int
+```
+
+The receiver (0 ..< receiverCount) of output trace `trace`.
+
+Raises nothing.
+
+### `receiverKeys`
+
+```nim fragment
+func receiverKeys(plan: SlicePlan; receiver: int): lent TraceKeys
+```
+
+Raises nothing.
+
+### `fraction`
+
+```nim fragment
+func fraction(plan: SlicePlan; trace: int): float64
+```
+
+How far the window start lies after the output's column 0, in samples, between −0.5 and 0.5: kept with `saNearest`, shifted out otherwise.
+
+Raises nothing.
+
+### `gapSamples`
+
+```nim fragment
+func gapSamples(plan: SlicePlan; trace: int): int
+```
+
+The output samples of `trace` that no segment covers, known at plan time. A row that fails to read is not one of these: see `report.failedSamples`.
+
+Raises nothing.
+
+### `pieces`
+
+```nim fragment
+iterator pieces(plan: SlicePlan; trace: int): SlicePiece
+```
+
+The pieces of output trace `trace`, in column order, gaps included (`row = -1`): which columns of which rows a reader needs. `first` already includes the alignment margin, clipped at the segment's ends; `pieceSource` is how many of those columns to read.
+
+Raises nothing.
+
+### `rowsNeeded`
+
+```nim fragment
+func rowsNeeded(plan: SlicePlan): lent seq[int]
+```
+
+Raises nothing.
+
+### `tracesNeeded`
+
+```nim fragment
+func tracesNeeded(plan: SlicePlan): lent seq[int]
+```
+
+Raises nothing.
+
+### `maxColumn`
+
+```nim fragment
+func maxColumn(plan: SlicePlan): int
+```
+
+One past the highest column read from any row: the narrowest block `extractInto` accepts.
+
+Raises nothing.
+
+### `overlaps`
+
+```nim fragment
+func overlaps(plan: SlicePlan): lent seq[SliceOverlap]
+```
+
+Raises nothing.
+
+### `timingIssues`
+
+```nim fragment
+func timingIssues(plan: SlicePlan): lent seq[SliceTimingIssue]
+```
+
+Raises nothing.
+
+### `untimed`
+
+```nim fragment
+func untimed(plan: SlicePlan): lent seq[int]
+```
+
+Raises nothing.
+
+### `otherInterval`
+
+```nim fragment
+func otherInterval(plan: SlicePlan): lent seq[int]
+```
+
+Raises nothing.
+
+### `sliceKeys`
+
+```nim fragment
+func sliceKeys(plan: SlicePlan; trace: int): TraceKeys
+```
+
+The keys of output trace `trace` for parseSEG's writer: the receiver's keys; `record`, source line, point, point index and coordinates from the shot, whatever the segments' headers hold; offset and midpoint from the coordinates (NaN without them); `time` the shot time and `t0Ms` the window's `startMs`; `intervalUs` as the receiver's keys hold it (from `dtMs` when they hold none); ensemble, inline and crossline NaN; `status` dead when no segment reaches the trace, else live (`traceCode` 0: the writer derives it from `status`).
+
+Raises nothing.
+
+### `sliceWorkspace`
+
+```nim fragment
+func sliceWorkspace(T: typedesc[SampleType]; plan: SlicePlan): WorkspaceSize
+```
+
+The scratch `extractInto`, `addPiece` and `finishSliceTrace` need: none with `saNearest`, one padded row otherwise.
+
+### `initSliceReport`
+
+```nim fragment
+proc initSliceReport(plan: SlicePlan): SliceReport
+```
+
+A report sized for `plan`, so `extractInto` fills it without allocating.
+
+Raises nothing.
+
+### `len`
+
+```nim fragment
+func len(report: SliceReport): int
+```
+
+The number of traces reported on.
+
+Raises nothing.
+
+### `gapSamples`
+
+```nim fragment
+func gapSamples(report: SliceReport; trace: int): int
+```
+
+The zero-filled output samples of `trace`.
+
+Raises nothing.
+
+### `gapCount`
+
+```nim fragment
+func gapCount(report: SliceReport; trace: int): int
+```
+
+The number of zero-filled column runs of `trace`.
+
+Raises nothing.
+
+### `gaps`
+
+```nim fragment
+iterator gaps(report: SliceReport; trace: int): SliceGap
+```
+
+The zero-filled column runs of `trace` that no segment covers, ascending.
+
+Raises nothing.
+
+### `failedSamples`
+
+```nim fragment
+func failedSamples(report: SliceReport; trace: int): int
+```
+
+The output samples of `trace` zero-filled because a piece failed to read.
+
+Raises nothing.
+
+### `failedCount`
+
+```nim fragment
+func failedCount(report: SliceReport; trace: int): int
+```
+
+The number of failed column runs of `trace`.
+
+Raises nothing.
+
+### `failedPieces`
+
+```nim fragment
+iterator failedPieces(report: SliceReport; trace: int): SliceGap
+```
+
+The column runs of `trace` that failed to read, ascending. The same shape as `gaps`: `first` and `count` are output columns.
+
+Raises nothing.
+
+### `overlapCheck`
+
+```nim fragment
+func overlapCheck(report: SliceReport; i: int): SliceOverlapCheck
+```
+
+The comparison of `plan.overlaps[i]`.
+
+Raises nothing.
+
+### `mismatches`
+
+```nim fragment
+func mismatches(report: SliceReport): int
+```
+
+The number of overlaps whose samples differ.
+
+Raises nothing.
+
+### `pieceSource`
+
+```nim fragment
+func pieceSource(plan: SlicePlan; pc: SlicePiece; rowSamples: int): tuple[
+    first, count: int]
+```
+
+How many source samples piece `pc` needs and where they start in a row of `rowSamples` columns: `pc.first ..< pc.first + pc.count` clipped to `[0, rowSamples)`. The piece already includes the alignment margin (`plan.margin`: 0, 1, 2, or `SincHalf` for `saSinc`), clipped where the segment does not cover it, so this does not subtract `margin` again. A gap piece (`row = -1`), or a piece with nothing inside the row, needs no samples: `(0, 0)`. A margin the segment does not cover is its own gap piece; `addPiece` zero-fills it, the same fill `extractInto` uses. `rowSamples` below 0 is an empty row.
+
+Raises nothing.
+
+### `prepareSliceReport`
+
+```nim fragment
+proc prepareSliceReport(plan: SlicePlan; report: var SliceReport)
+```
+
+Clears `report` for another fill of `plan`: no gaps, no failed pieces, every overlap `osNotRead`, no trace open or finished. Allocates nothing. Raises `ValueError` when `report` was not sized for `plan`.
+
+Raises ValueError.
+
+### `beginSliceTrace`
+
+```nim fragment
+proc beginSliceTrace(plan: SlicePlan; trace: int; report: var SliceReport)
+```
+
+Opens output trace `trace` on `report`: its gap runs will be those recorded until `finishSliceTrace`, and its gap count starts at 0. Then place that trace's pieces in the iterator's order, each once. Traces may be cut in any order. Raises `ValueError` when a trace is already open, when `trace` was already finished in this report, when it is outside the plan, or the report was not sized for the plan. The report is left as it was. Allocates nothing.
+
+Raises ValueError.
+
+### `addPiece`
+
+```nim fragment
+proc addPiece[T: SampleType](plan: SlicePlan; trace: int; pc: SlicePiece;
+                             samples: openArray[T]; dst: var openArray[T];
+                             report: var SliceReport; ws: var Workspace;
+                             failed = false)
+```
+
+Places piece `pc` of trace `trace`. `samples` are the source columns from `pieceSource` (starting at its `first`). A data piece (`row >= 0`) must be given exactly the count `pieceSource` returned for a row that covers the piece (`pc.count`); any other length raises `ValueError` naming the trace, the piece and both counts, and nothing is written. A gap piece (`row = -1`) is zero-filled and reported as a gap. `failed` zero-fills a piece the caller could not read and records it apart from gaps, the same fill `extractInto` uses for a row that is not live. With `saNearest` the piece is written into `dst`; otherwise into the padded row of `ws` (`sliceWorkspace`), and `finishSliceTrace` writes that same `dst`. A different `dst` than the one already used for this trace raises `ValueError` and nothing is written. Raises `ValueError` for a bad trace, report, `dst` or piece write, and when `trace` is not the open trace or `pc` is not its next piece. Nothing is written, and the report is left as it was. An `AssertionDefect` when `ws` was not reserved. Allocates nothing.
+
+### `finishSliceTrace`
+
+```nim fragment
+proc finishSliceTrace[T: SampleType](plan: SlicePlan; trace: int;
+                                     dst: var openArray[T];
+                                     report: var SliceReport; ws: var Workspace)
+```
+
+Closes trace `trace`: applies the same shift as `extractInto` (none with `saNearest`) and leaves the output row in `dst`. `dst` must be the row `addPiece` wrote; a different one raises `ValueError` and the report is left as it was. With `saNearest` the pieces are already there, so this write is a no-op; otherwise the scratch row is copied in. The gap runs of this trace end at the runs recorded so far. Raises `ValueError` for a bad trace, report or `dst`, when `trace` is not the open one, or when pieces of it are still unplaced. An `AssertionDefect` when `ws` was not reserved. Allocates nothing.
+
+### `checkSliceOverlap`
+
+```nim fragment
+proc checkSliceOverlap[T: SampleType](plan: SlicePlan; i: int;
+                                      earlier, later: openArray[T];
+                                      report: var SliceReport)
+```
+
+Compares the first `plan.overlaps[i].samples` entries of each run and writes `osMatch` or `osMismatch`. Pass the earlier row's run starting at the overlap's `first` and the later row's run starting at column zero. NaNs at the same position compare equal. The earlier row's trimmed tail belongs to no piece, so the status stays `osNotRead` until this check. Raises `ValueError` for an invalid overlap index, a run shorter than the overlap, or a report that has not been sized for the plan. Allocates nothing.
+
+### `extractInto`
+
+```nim fragment
+proc extractInto[T: SampleType](plan: SlicePlan; data, dst: RowBlock[T];
+                                meta: ChunkMeta; report: var SliceReport;
+                                ws: var Workspace)
+```
+
+Cuts planned traces into a destination of `plan.len` rows by `plan.samples` columns. Input data and metadata hold all planning rows or just `rowsNeeded`, in order. File reads for the latter use `tracesNeeded`. Zero-fills coverage gaps and reports non-live rows as failed pieces. Compares overlaps when both runs are available. Produces the same samples as `addPiece` and `finishSliceTrace`. Raises `ValueError` for mismatched data and metadata, the wrong number of input rows, a different interval or first sample, input narrower than `maxColumn`, an incorrect destination shape or an incompatible report. Requires `sliceWorkspace(T, plan)`. Allocates nothing.
+
+### `extractInto`
+
+```nim fragment
+proc extractInto[T: SampleType](plan: SlicePlan; data: Tensor[T];
+                                dst: var Tensor[T]; meta: ChunkMeta;
+                                report: var SliceReport; ws: var Workspace)
+```
+
+`extractInto` on `[rows, cols]` tensors. Raises `ValueError` unless both are C-contiguous and `data` has `meta.len` rows, or as the block form.
+
+### `driftCorrectTimes`
+
+```nim fragment
+proc driftCorrectTimes(times: var openArray[float64];
+                       t0, offset0, t1, offset1: float64)
+```
+
+Corrects one receiver's segment times for a linear clock drift, in place, before `planSlices`: its clock was `offset0` seconds ahead of the true time at `t0` and `offset1` ahead at `t1` (clock times, UTC POSIX seconds), and each time becomes `t − offset(t)`, with `offset` interpolated (and extrapolated) linearly. NaN times stay NaN. Raises `ValueError` for a non-finite parameter or `t0 == t1`.
+
+Raises ValueError.
+
+### `driftCorrectedTimes`
+
+```nim fragment
+proc driftCorrectedTimes(times: openArray[float64];
+                         t0, offset0, t1, offset1: float64): seq[float64]
+```
+
+A corrected copy of `times`; see `driftCorrectTimes`.
+
+Raises ValueError.
+
+## processSEG/core/basic
+
+[Module doc comments](../src/processSEG/core/basic.nim)
+
+### `demean`
+
+```nim fragment
+proc demean[T: SampleType](x: var openArray[T])
+```
+
+Subtracts the mean of `x` from every sample. For float32, subtracts the rounded float64 mean and then its rounding remainder, both in float32. A nonfinite mean has a zero remainder.
+
+Raises nothing.
+
+### `detrend`
+
+```nim fragment
+proc detrend[T: SampleType](x: var openArray[T])
+```
+
+Subtracts the least-squares line `a + b·i` from `x`, which also removes the mean. A row of one sample becomes 0.
+
+Raises nothing.
+
+### `scale`
+
+```nim fragment
+proc scale[T: SampleType](x: var openArray[T]; factor: float64)
+```
+
+Multiplies every sample by `factor`, which the caller checked to be finite (the block forms raise otherwise).
+
+Raises nothing.
+
+### `clip`
+
+```nim fragment
+proc clip[T: SampleType](x: var openArray[T]; lo, hi: float64)
+```
+
+Limits every sample to `lo .. hi`. A NaN sample stays NaN. Raises `ValueError` when `lo > hi` or either is NaN (±Inf is allowed).
+
+### `reversePolarity`
+
+```nim fragment
+proc reversePolarity[T: SampleType](x: var openArray[T])
+```
+
+Negates every sample.
+
+Raises nothing.
+
+### `cosTaperInto`
+
+```nim fragment
+proc cosTaperInto[T: SampleType](ramp: var openArray[T])
+```
+
+Fills `ramp` with a rising cos² taper of `n = ramp.len` weights, `ramp[i] = sin²(π/2 · (i + 1)/(n + 1))`. Its weights are sampled between the endpoints of the curve, then rounded to the sample type. Pass the completed ramp to `taperPads`.
+
+Raises nothing.
+
+### `taperPads`
+
+```nim fragment
+proc taperPads[T: SampleType](x: var openArray[T]; ramp: openArray[T])
+```
+
+Tapers the pads of a padded trace: with `p = ramp.len`, multiplies `x[i]` by `ramp[i]` and `x[^(i + 1)]` by `ramp[i]` for `i < p`, so both ends fall towards 0 and the middle `x[p ..< len − p]` (the data) is untouched. `ramp` comes from `cosTaperInto`. Raises `ValueError` when `2·p > x.len`.
+
+### `demean`
+
+```nim fragment
+proc demean[T: SampleType](b: RowBlock[T]; meta: ChunkMeta)
+```
+
+`demean` on the live samples of each live row of `b`. Raises `ValueError` when `b` and `meta` have different row counts.
+
+### `detrend`
+
+```nim fragment
+proc detrend[T: SampleType](b: RowBlock[T]; meta: ChunkMeta)
+```
+
+`detrend` on the live samples of each live row of `b`; see `demean`.
+
+### `scale`
+
+```nim fragment
+proc scale[T: SampleType](b: RowBlock[T]; meta: ChunkMeta; factor: float64)
+```
+
+`scale` on the live samples of each live row of `b`; see `demean`. Raises `ValueError` for a factor that is NaN or infinite, also in `T` (1e39 in float32: the pipeline's `scaleOp` refuses it too).
+
+### `clip`
+
+```nim fragment
+proc clip[T: SampleType](b: RowBlock[T]; meta: ChunkMeta; lo, hi: float64)
+```
+
+`clip` on the live samples of each live row of `b`; see `demean`. The limits are checked before any sample changes.
+
+### `reversePolarity`
+
+```nim fragment
+proc reversePolarity[T: SampleType](b: RowBlock[T]; meta: ChunkMeta)
+```
+
+`reversePolarity` on the live samples of each live row of `b`; see `demean`.
+
+### `demean`
+
+```nim fragment
+proc demean[T: SampleType](samples: var Tensor[T]; meta: ChunkMeta)
+```
+
+`demean` on the live part of a `[rows, cols]` tensor, in place. Raises `ValueError` unless `samples` is C-contiguous with `meta.len` rows.
+
+### `detrend`
+
+```nim fragment
+proc detrend[T: SampleType](samples: var Tensor[T]; meta: ChunkMeta)
+```
+
+`detrend` on the live part of a tensor, in place; see the tensor `demean`.
+
+### `scale`
+
+```nim fragment
+proc scale[T: SampleType](samples: var Tensor[T]; meta: ChunkMeta;
+                          factor: float64)
+```
+
+`scale` on the live part of a tensor, in place; see the tensor `demean`.
+
+### `clip`
+
+```nim fragment
+proc clip[T: SampleType](samples: var Tensor[T]; meta: ChunkMeta;
+                         lo, hi: float64)
+```
+
+`clip` on the live part of a tensor, in place; see the tensor `demean`.
+
+### `reversePolarity`
+
+```nim fragment
+proc reversePolarity[T: SampleType](samples: var Tensor[T]; meta: ChunkMeta)
+```
+
+`reversePolarity` on the live part of a tensor, in place; see the tensor `demean`.
+
+## processSEG/core/calibrate
+
+[Module doc comments](../src/processSEG/core/calibrate.nim)
+
+### `CalibrationTarget`
+
+```nim fragment
+CalibrationTarget = enum
+  ctPhysical = "physical",  ## m/s, m/s², Pa or N. Needs a sensitivity unless already physical.
+  ctVolts = "volts"          ## V at the recorder's input: needs a descale per row.
+```
+
+What a calibration converts to.
+
+### `FileFactors`
+
+```nim fragment
+FileFactors = enum
+  ffFallback = "fallback",  ## The specific rules, then the file, then the catch-all rule.
+  ffFirst = "first",        ## The file, then the specific rules, then the catch-all rule.
+  ffIgnore = "ignore"        ## The rules only.
+```
+
+How the file's own headers rank against the caller's rules.
+
+### `RuleMatch`
+
+```nim fragment
+RuleMatch = object
+  sensorType*: int = -1 ## `TraceKeys.sensorType` (SEG-D THE#1 byte 21: 1 hydrophone, 2 vertical
+                        ## geophone, 3-5 horizontal geophones, 6-9 accelerometers); -1: any.
+  component*: int = -1 ## `TraceKeys.component` (SEG-D Rev 3 group index or sensor type, SEG-Y
+                       ## trace identification code 11-17, SEG-2 12-14); -1: any.
+  channelSet*: int = -1      ## `TraceRows.channelSetIndex`: the 0-based SEG-D channel set; -1: any.
+  channel*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## `TraceKeys.channel`: the channel (trace number) in the record, so in a
+                                             ## node's record the channel of the unit; NaN: any.
+  station*: Option[StationKey] ## The receiver station (`stationKey(line, point, index)`, index 0: any),
+                               ## which identifies one recording unit or sensor position; none: any.
+```
+
+The rows a rule applies to; unset criteria match any row. Build it with the object constructor (`RuleMatch(sensorType: 1)`), whose defaults leave every criterion unset.
+
+### `CalibrationRule`
+
+```nim fragment
+CalibrationRule = object
+  match*: RuleMatch          ## Criteria that select the rows for this rule.
+  descale*: Descale          ## Volts per count (`descale(value, unit)`).
+  sensitivity*: Sensitivity  ## As wired (`sensitivity`, `openCircuitSensitivity`).
+  gainDb*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## A recorder gain the descale does not include, in dB: the samples are
+                                            ## divided by `10^(gainDb/20)`. SEG-D's MP factor and descale
+                                            ## multiplier include the system gain by definition; if a file's
+                                            ## descale does not change between records at two gain settings, it
+                                            ## does not include it, and the gain goes here.
+```
+
+Factors for the rows `match` selects. Each factor is optional: an unset `descale` or `sensitivity` (the default) and a NaN `gainDb` give none, and that factor comes from elsewhere.
+
+### `Calibration`
+
+```nim fragment
+Calibration = object
+  rules*: seq[CalibrationRule] ## Rules indexed by the plan in this order.
+  target*: CalibrationTarget = ctPhysical ## Desired output unit category.
+  fileFactors*: FileFactors = ffFallback ## Precedence of header factors.
+  scaleAuxiliary*: bool = true ## Convert auxiliary rows to volts when their descale is known.
+```
+
+Plain data: the rules and how to apply them. Edit it, then build an `initCalibrationPlan` (or let the pipeline's `compile` do it).
+
+### `FactorSource`
+
+```nim fragment
+FactorSource = enum
+  fsNone = "none",          ## Nowhere: the factor is unknown.
+  fsRule = "rule",          ## A rule (`RowCalibration.descaleRule`, ...: its index).
+  fsFile = "file"            ## The file's headers (`FileScale`).
+```
+
+Where a row's factor came from.
+
+### `CalibrationStatus`
+
+```nim fragment
+CalibrationStatus = enum
+  csConverted = "converted", ## Scaled into `RowCalibration.unit`.
+  csUnresolved = "unresolved", ## A live row without usable factors for the target: NaN.
+  csKept = "kept"            ## Left as recorded: failed, or dead or auxiliary without its factors.
+```
+
+What happened to a row.
+
+### `RowCalibration`
+
+```nim fragment
+RowCalibration = object
+  factor*: float64 ## The multiplier `calibrate` applies: `unit` per recorded unit; 1 for a
+                   ## kept row and NaN for an unresolved one, so `scaleRows` with these
+                   ## factors is `calibrate`.
+  unit*: AmplitudeUnit       ## The row's unit after it (`auRecorded` when not converted).
+  status*: CalibrationStatus ## Whether the row is converted, unresolved, or kept.
+  descaleFrom*, sensitivityFrom*: FactorSource ## Provenance of the chosen descale and sensitivity factors.
+  descaleRule*, sensitivityRule*, gainRule*: int ## The index in `Calibration.rules` of the rule that gave each factor;
+                                                 ## -1 when none did.
+  conflict*: bool ## A file factor and a rule differ by more than 0.1%, their units differ,
+                  ## or a rule applies to a trace the file declares already physical.
+  mismatch*: bool ## The sensitivity's quantity does not fit the SEG-D sensor type or the
+                  ## unit the file's headers name.
+```
+
+How one row is calibrated (`resolveInto`).
+
+### `CalibrationSummary`
+
+```nim fragment
+CalibrationSummary = object
+  units*: array[AmplitudeUnit, int] ## Rows by unit after calibration (kept rows: `auRecorded`).
+  converted*, unresolved*, kept*: int ## Rows by status.
+  noDescale*, noSensitivity*: int ## Live rows unresolved for want of a descale, or (`ctPhysical`) of a
+                                  ## sensitivity; the other unresolved rows had a factor out of range.
+  conflicts*, mismatches*: int ## Rows flagged so.
+```
+
+Counts over the rows of one `resolveInto` (or `calibrate`) call.
+
+### `RatioRange`
+
+```nim fragment
+RatioRange = object
+  rows*: int                 ## Rows converted, to the same unit, by both plans.
+  minDb*, maxDb*: float64    ## NaN when `rows` is 0.
+```
+
+The range of `ratioDbInto`'s per-row ratios.
+
+### `CalibrationPlan`
+
+```nim fragment
+CalibrationPlan = object
+```
+
+A validated `Calibration` with its rules indexed, ready to apply. Build it with `initCalibrationPlan`; immutable and shareable.
+
+### `$`
+
+```nim fragment
+func `$`(m: RuleMatch): string
+```
+
+The criteria in words: `"sensor type 1, channel set 2"`, `"any row"`.
+
+Raises nothing.
+
+### `$`
+
+```nim fragment
+func `$`(r: CalibrationRule): string
+```
+
+The rule in words: `"sensor type 2: sensitivity 22.5 V/(m/s)"`.
+
+Raises nothing.
+
+### `$`
+
+```nim fragment
+func `$`(c: Calibration): string
+```
+
+The rules, one per line with their index, then the target and order.
+
+Raises nothing.
+
+### `$`
+
+```nim fragment
+func `$`(s: CalibrationSummary): string
+```
+
+The counts in words: `"2000 converted (1998 m/s, 2 Pa), 0 unresolved, 0 kept"`.
+
+Raises nothing.
+
+### `initCalibration`
+
+```nim fragment
+func initCalibration(rules: openArray[CalibrationRule] = [];
+                     target = ctPhysical; fileFactors = ffFallback;
+                     scaleAuxiliary = true): Calibration
+```
+
+Copies `rules` into an editable calibration with the desired target and factor precedence. When enabled, auxiliary rows are converted to volts if their factors permit it. `initCalibrationPlan` validates the rules.
+
+Raises nothing.
+
+### `initCalibrationPlan`
+
+```nim fragment
+proc initCalibrationPlan(cal: Calibration): CalibrationPlan
+```
+
+Validates `cal` and indexes its rules. Raises `ValueError`, naming the rule, for a rule that gives no factor, a gain that is not finite (or whose linear factor, `10^(gainDb/20)`, is nonfinite or zero), an out-of-range criterion, duplicate criteria and values, or two catch-alls. Sensor type and component must be −1 or 0..255, channel set at least −1, channel finite or NaN, and a specified station must have finite line and point.
+
+Raises ValueError.
+
+### `target`
+
+```nim fragment
+func target(p: CalibrationPlan): CalibrationTarget
+```
+
+Whether the plan targets physical units or volts.
+
+Raises nothing.
+
+### `resolveInto`
+
+```nim fragment
+proc resolveInto(p: CalibrationPlan; meta: ChunkMeta;
+                 rows: var openArray[RowCalibration]): CalibrationSummary
+```
+
+How each row of `meta` is calibrated, into `rows` (one per row), and the counts over them, without touching a sample: a viewer labels its amplitude readout from `rows[r].unit`, shows the summary's unresolved rows and conflicts, or applies `rows[r].factor` itself (a GPU uniform, `scaleRows`). Raises `ValueError` when `rows.len != meta.len`. Allocates nothing. Each factor uses the most specific matching rule (station, channel, channel set, component, sensor type, then catch-all), subject to the plan's file-factor precedence. A live row is unresolved if a required factor is missing or the multiplier or its reciprocal exceeds the finite float32 range. Failed rows are kept. Dead rows and enabled auxiliary rows are converted when possible, or kept otherwise.
+
+Raises ValueError.
+
+### `scaleInto`
+
+```nim fragment
+proc scaleInto[T: SampleType](src: openArray[T]; dst: var openArray[T];
+                              factor: float64)
+```
+
+`dst[i] = src[i] · factor` for every `i` of `src` (`dst` at least as long; an `AssertionDefect` otherwise). A NaN factor fills with NaN.
+
+Raises nothing.
+
+### `scaleRows`
+
+```nim fragment
+proc scaleRows[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
+                              factors: openArray[float64])
+```
+
+Multiplies every row of `b` that is not a failed row by `factors[r]`, up to its live length (whatever its status: the caller chose the factor; pass 1 to keep a row). A NaN factor fills the row with NaN. Raises `ValueError` when `b` does not match `meta` or `factors` has not one factor per row or holds an infinite one.
+
+### `scaleRows`
+
+```nim fragment
+proc scaleRows[T: SampleType](samples: var Tensor[T]; meta: ChunkMeta;
+                              factors: openArray[float64])
+```
+
+`scaleRows` on a `[rows, cols]` tensor (C-contiguous), in place.
+
+### `scaleRowsInto`
+
+```nim fragment
+proc scaleRowsInto[T: SampleType](src, dst: RowBlock[T]; meta: ChunkMeta;
+                                  factors: openArray[float64])
+```
+
+`scaleRows` from `src` into `dst` (the same shape; they must not overlap unless they are the same block), leaving `src` as it is: rows and padding not scaled are copied. Raises as `scaleRows`, and for a shape mismatch or a partial overlap.
+
+### `scaleRowsInto`
+
+```nim fragment
+proc scaleRowsInto[T: SampleType](src: Tensor[T]; dst: var Tensor[T];
+                                  meta: ChunkMeta; factors: openArray[float64])
+```
+
+`scaleRowsInto` on tensors (both C-contiguous, of one shape).
+
+### `calibrate`
+
+```nim fragment
+proc calibrate[T: SampleType](p: CalibrationPlan; b: RowBlock[T];
+                              meta: ChunkMeta): CalibrationSummary
+```
+
+Converts each row of `b` in place, as `resolveInto` describes it: converted rows times their factor, unresolved (live) rows NaN, kept rows untouched, each up to its live length. Returns the counts. Raises `ValueError` when `b` does not match `meta`. Allocates nothing.
+
+### `calibrate`
+
+```nim fragment
+proc calibrate[T: SampleType](p: CalibrationPlan; samples: var Tensor[T];
+                              meta: ChunkMeta): CalibrationSummary
+```
+
+`calibrate` on a `[rows, cols]` tensor (C-contiguous), in place.
+
+### `calibrateInto`
+
+```nim fragment
+proc calibrateInto[T: SampleType](p: CalibrationPlan; src, dst: RowBlock[T];
+                                  meta: ChunkMeta): CalibrationSummary
+```
+
+`calibrate` from `src` into `dst` (the same shape, not overlapping unless the same block), leaving the raw rows as they are; kept rows and padding are copied. Raises `ValueError` for a shape mismatch or a partial overlap.
+
+### `calibrateInto`
+
+```nim fragment
+proc calibrateInto[T: SampleType](p: CalibrationPlan; src: Tensor[T];
+                                  dst: var Tensor[T]; meta: ChunkMeta): CalibrationSummary
+```
+
+`calibrateInto` on tensors (both C-contiguous, of one shape).
+
+### `uncalibrate`
+
+```nim fragment
+proc uncalibrate[T: SampleType](p: CalibrationPlan; b: RowBlock[T];
+                                meta: ChunkMeta): CalibrationSummary
+```
+
+The inverse of `calibrate`: rows in the plan's units back to recorded values (counts), dividing by the factor `resolveInto` gives (to write an integer format with the input's descale). Unresolved live rows become NaN, kept rows are untouched. In float32 the round trip holds to a few parts in 10⁷ (24-bit counts come back within one count); float64 gives the counts back exactly. Raises as `calibrate`.
+
+### `uncalibrate`
+
+```nim fragment
+proc uncalibrate[T: SampleType](p: CalibrationPlan; samples: var Tensor[T];
+                                meta: ChunkMeta): CalibrationSummary
+```
+
+`uncalibrate` on a tensor, in place.
+
+### `uncalibrateInto`
+
+```nim fragment
+proc uncalibrateInto[T: SampleType](p: CalibrationPlan; src, dst: RowBlock[T];
+                                    meta: ChunkMeta): CalibrationSummary
+```
+
+`uncalibrate` from `src` into `dst`; see `calibrateInto`.
+
+### `uncalibrateInto`
+
+```nim fragment
+proc uncalibrateInto[T: SampleType](p: CalibrationPlan; src: Tensor[T];
+                                    dst: var Tensor[T]; meta: ChunkMeta): CalibrationSummary
+```
+
+`uncalibrateInto` on tensors.
+
+### `ratioDbInto`
+
+```nim fragment
+proc ratioDbInto(a, b: CalibrationPlan; meta: ChunkMeta;
+                 dst: var openArray[float64]): RatioRange
+```
+
+Per row, how much larger data comes out under plan `a` than under plan `b`, in dB (`20·log10(factorA / factorB)`), into `dst` (one per row): to compare two candidate tables, such as a spec sheet's damped and open-circuit readings, before choosing one. NaN for a row that either does not convert, or that they convert to different units. Returns how many rows compared and their range. Raises `ValueError` when `dst.len != meta.len`. Allocates nothing.
+
+Raises ValueError.
+
+## processSEG/core/leaptime
+
+[Module doc comments](../src/processSEG/core/leaptime.nim)
+
+### `useLeapTableNif`
+
+```nim fragment
+proc useLeapTableNif(nifText: string): seq[string]
+```
+
+Parses a leap-second document and, when it has no problems, installs it (`useLeapTable`). Returns the problems; empty means that table is now in use. Does not read a file: the caller does. A document with problems leaves the table unchanged.
+
+Raises ValueError.
+
+### `utcUsOfGps`
+
+```nim fragment
+proc utcUsOfGps(gpsUs: int64): int64
+```
+
+Converts microseconds since the GPS epoch (1980-01-06) to UTC microseconds since 1970 using the current process-wide leap table. Integer arithmetic preserves microseconds. Input within one day of either int64 end saturates. An inserted leap second maps to the following POSIX second, so a conversion back to GPS then differs by one second.
+
+Raises nothing.
+
+### `gpsUsToUtcSeconds`
+
+```nim fragment
+proc gpsUsToUtcSeconds(gpsUs: int64): float64
+```
+
+Converts GPS-epoch microseconds to UTC POSIX seconds with the same leap and saturation rules as `utcUsOfGps`. A float64 second near the present has roughly quarter-microsecond resolution.
+
+Raises nothing.
+
+## processSEG/core/mute
+
+[Module doc comments](../src/processSEG/core/mute.nim)
+
+### `MuteKind`
+
+```nim fragment
+MuteKind = enum
+  mkTime,                   ## one time for every trace
+  mkTable,                  ## linear in |offset| between knots, flat beyond
+  mkLmo                      ## Linear moveout in ms with velocity in distance units per second.
+```
+
+How a `MuteCurve` gives each trace's time.
+
+### `MuteCurve`
+
+```nim fragment
+MuteCurve = object
+  case
+  of mkTime:
+  of mkTable:
+  of mkLmo:
+```
+
+The mute time of each trace; see the module documentation. Build one with `timeMute`, `tableMute` or `lmoMute`, which validate it.
+
+### `timeMute`
+
+```nim fragment
+proc timeMute(tMs: float64): MuteCurve
+```
+
+A mute at `tMs` on every trace. Raises `ValueError` unless `tMs` is finite.
+
+Raises ValueError.
+
+### `tableMute`
+
+```nim fragment
+proc tableMute(offsets, timesMs: openArray[float64]): MuteCurve
+```
+
+A mute at a time interpolated linearly in `|offset|` between the knots `(offsets[i], timesMs[i])`, flat beyond the first and last knot. The offsets are absolute (≥ 0) and strictly ascending; a trace's offset is used as `|offset|`. Raises `ValueError` for no knots, a length mismatch, a negative, nonfinite or non-ascending offset, or a nonfinite time.
+
+Raises ValueError.
+
+### `lmoMute`
+
+```nim fragment
+proc lmoMute(velocity: float64; t0Ms = 0.0; padMs = 0.0): MuteCurve
+```
+
+A mute at `t0Ms + 1000·|offset|/velocity + padMs` in ms, with `velocity` in distance units per second. Raises `ValueError` unless `velocity` is finite and positive and the times are finite.
+
+Raises ValueError.
+
+### `kind`
+
+```nim fragment
+func kind(c: MuteCurve): MuteKind
+```
+
+How the curve gives each trace's time.
+
+Raises nothing.
+
+### `muteTimeMs`
+
+```nim fragment
+func muteTimeMs(c: MuteCurve; offset: float64): float64
+```
+
+The mute time, in ms, of a trace at `offset` (signed or not: `|offset|` is used). NaN when the curve depends on the offset and `offset` is NaN.
+
+Raises nothing.
+
+### `muteTop`
+
+```nim fragment
+proc muteTop[T: SampleType](x: var openArray[T]; startCol, taperCols: float64)
+```
+
+Top mute of one row in column units: `x[j]` for `j ≥ startCol` is untouched, `startCol − taperCols ≤ j < startCol` is scaled by `sin²(π/2 · (j − startCol + taperCols)/taperCols)`, and earlier columns are zeroed. Columns may be fractional. A NaN `startCol` leaves `x` untouched; `taperCols` must be ≥ 0, and an infinite one is no taper (its weights are 0 everywhere before `startCol`).
+
+Raises nothing.
+
+### `muteBottom`
+
+```nim fragment
+proc muteBottom[T: SampleType](x: var openArray[T]; endCol, taperCols: float64)
+```
+
+Bottom mute of one row in column units: `x[j]` for `j ≤ endCol` is untouched, `endCol < j ≤ endCol + taperCols` is scaled by `sin²(π/2 · (endCol + taperCols − j)/taperCols)`, and later columns are zeroed. Columns may be fractional. A NaN `endCol` leaves `x` untouched; `taperCols` must be ≥ 0, and an infinite one is no taper (its weights are 0 everywhere after `endCol`).
+
+Raises nothing.
+
+### `muteTop`
+
+```nim fragment
+proc muteTop[T: SampleType](b: RowBlock[T]; meta: ChunkMeta; curve: MuteCurve;
+                            taperMs = 0.0)
+```
+
+Top mute of every live row of `b` at its `curve` time, with a taper of `taperMs` on the muted side. The time axis comes from `meta.sampleTimeMs` for each row. A NaN mute column leaves that row untouched. Raises `ValueError` if row counts differ or `taperMs` is negative or nonfinite.
+
+### `muteBottom`
+
+```nim fragment
+proc muteBottom[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
+                               curve: MuteCurve; taperMs = 0.0)
+```
+
+Bottom mute of every live row of `b` at its `curve` time, with a taper of `taperMs` after it (on the muted side). Uses the same row-specific time axis, NaN handling, and argument checks as `muteTop`.
+
+### `muteTop`
+
+```nim fragment
+proc muteTop[T: SampleType](samples: var Tensor[T]; meta: ChunkMeta;
+                            curve: MuteCurve; taperMs = 0.0)
+```
+
+Top mute of a `[rows, cols]` tensor, in place; see the `RowBlock` form. Raises `ValueError` unless `samples` is C-contiguous with `meta.len` rows.
+
+### `muteBottom`
+
+```nim fragment
+proc muteBottom[T: SampleType](samples: var Tensor[T]; meta: ChunkMeta;
+                               curve: MuteCurve; taperMs = 0.0)
+```
+
+Bottom mute of a `[rows, cols]` tensor, in place; see `muteTop`.
+
+## processSEG/core/pool
+
+[Module doc comments](../src/processSEG/core/pool.nim)
+
+### `ProcessPool`
+
+```nim fragment
+ProcessPool = object
+```
+
+Persistent worker threads with a private workspace each. Construct with `newProcessPool`. Calls using the same pool wait for any job already in progress. Move the pool to transfer ownership. Destruction stops and joins its workers when the pool is idle.
+
+### `=destroy`
+
+```nim fragment
+proc `=destroy`(p: ProcessPool)
+```
+
+Stops the workers (they finish no job: the pool is idle when destroyed) and joins them.
+
+Raises nothing.
+
+### `=wasMoved`
+
+```nim fragment
+proc `=wasMoved`(p: var ProcessPool)
+```
+
+Leaves `p` without workers, so destroying it does nothing.
+
+Raises nothing.
+
+### `=copy`
+
+```nim fragment
+proc `=copy`(dst: var ProcessPool; src: ProcessPool)
+```
+
+A pool cannot be copied (a compile error); move it.
+
+### `=dup`
+
+```nim fragment
+proc `=dup`(src: ProcessPool): ProcessPool
+```
+
+A pool cannot be copied (a compile error); move it.
+
+### `newProcessPool`
+
+```nim fragment
+proc newProcessPool(workers = 4): ProcessPool
+```
+
+A pool of `workers` threads, started now. Raises `ValueError` for `workers < 1`, and `ResourceExhaustedError` when the OS refuses a thread (the threads already started are joined). A defect on a worker (a failed assertion, out of memory) ends the process, as on any thread.
+
+Raises ValueError, ResourceExhaustedError.
+
+### `workers`
+
+```nim fragment
+func workers(p: ProcessPool): int
+```
+
+The number of worker threads (0 for a pool moved from or never made).
+
+Raises nothing.
+
+### `ping`
+
+```nim fragment
+proc ping(p: ProcessPool)
+```
+
+Runs an empty job on every worker and waits: the pool's per-job overhead, for benchmarks; also a way to check the workers are up. An `AssertionDefect` for a pool moved from or never made.
+
+Raises nothing.
+
+### `apply`
+
+```nim fragment
+proc apply[T: SampleType](p: ProcessPool; plan: PipelinePlan[T]; b: RowBlock[T];
+                          meta: ChunkMeta)
+```
+
+Applies the plan in place and blocks while the workers process its rows. Produces the same samples as serial `PipelinePlan.apply`. Raises `ValueError` on the caller's thread before changing samples, under the same conditions as the serial form.
+
+### `apply`
+
+```nim fragment
+proc apply[T: SampleType](p: ProcessPool; plan: PipelinePlan[T];
+                          src, dst: RowBlock[T]; meta: ChunkMeta)
+```
+
+Applies the plan from `src` into `dst`, splitting rows across workers and waiting for completion. Produces the same samples as serial `apply`. Shapes must match. Exact aliasing runs in place. Shape errors and partial overlap raise `ValueError` on the caller's thread before changing samples.
+
+### `apply`
+
+```nim fragment
+proc apply[T: SampleType](p: ProcessPool; plan: PipelinePlan[T];
+                          samples: var Tensor[T]; meta: ChunkMeta)
+```
+
+`apply` in place on a `[rows, cols]` tensor (C-contiguous; raises `ValueError` otherwise).
+
+### `apply`
+
+```nim fragment
+proc apply[T: SampleType](p: ProcessPool; plan: PipelinePlan[T]; src: Tensor[T];
+                          dst: var Tensor[T]; meta: ChunkMeta)
+```
+
+`apply` from `src` into `dst`, tensors of the same shape (C-contiguous; raises `ValueError` otherwise). `dst` is not resized.
+
+### `correlateInto`
+
+```nim fragment
+proc correlateInto[T: SampleType](p: ProcessPool; plan: CorrelationPlan[T];
+                                  src, dst: RowBlock[T]; meta: ChunkMeta)
+```
+
+Vibroseis correlation of `src` into `dst` with the rows split across the workers; blocks until they are done. Raises `ValueError` as `CorrelationPlan.correlateInto` does, before any sample changes.
+
+### `correlateInto`
+
+```nim fragment
+proc correlateInto[T: SampleType](p: ProcessPool; plan: CorrelationPlan[T];
+                                  src: Tensor[T]; dst: var Tensor[T];
+                                  meta: ChunkMeta)
+```
+
+The tensor form of the pooled correlation.
+
+### `traceAmplitudeInto`
+
+```nim fragment
+proc traceAmplitudeInto[T: SampleType](p: ProcessPool; b: RowBlock[T];
+                                       meta: ChunkMeta; params: AmplitudeParams;
+                                       dst: var openArray[TraceAmplitude])
+```
+
+`qc/amplitude.traceAmplitudeInto` with the rows split across the workers, each with its own workspace (`traceAmplitudeWorkspace`, reserved by the worker); blocks until they are done. The same results and errors (raised on the caller's thread, before any work).
+
+### `traceAmplitudeInto`
+
+```nim fragment
+proc traceAmplitudeInto[T: SampleType](p: ProcessPool; samples: Tensor[T];
+                                       meta: ChunkMeta; params: AmplitudeParams;
+                                       dst: var openArray[TraceAmplitude])
+```
+
+The tensor form of the pooled amplitude QC.
+
+### `pickInto`
+
+```nim fragment
+proc pickInto[T: SampleType](p: ProcessPool; plan: FirstBreakPlan[T];
+                             b: RowBlock[T]; meta: ChunkMeta;
+                             dst: var openArray[FirstBreakPick])
+```
+
+`FirstBreakPlan.pickInto` (`qc/firstbreak`) with the rows split across the workers, each with its own workspace; blocks until they are done. The same picks, bit for bit, and the same errors (`checkPick`, raised on the caller's thread, before any work).
+
+### `pickInto`
+
+```nim fragment
+proc pickInto[T: SampleType](p: ProcessPool; plan: FirstBreakPlan[T];
+                             samples: Tensor[T]; meta: ChunkMeta;
+                             dst: var openArray[FirstBreakPick])
+```
+
+Picks each row of a C-contiguous `[rows, samples]` tensor using the pool, with the same results as `FirstBreakPlan.pickInto`. Blocks until all picks are ready. Raises `ValueError` for a shape mismatch or as `checkPick`.
+
+### `averageSpectrogramInto`
+
+```nim fragment
+proc averageSpectrogramInto[T: SampleType](p: ProcessPool;
+    sg: SpectrogramPlan[T]; b: RowBlock[T]; meta: ChunkMeta;
+    amp: var openArray[float64]; rows = 0 .. high(int)): int
+```
+
+The power average of `spectrogramInto` over the live rows of `b` in `rows` (clipped to the block), the pool form of `averageSpectrogramInto`. Rows are cut into fixed batches of 16, not by worker count; each batch is summed in row order into its own partial, and this thread adds the partials in batch order and divides. One worker and many give the same bits. That grouped sum can differ from the serial form's single running sum in the last bits (within about 1e-12 of the frame peak on float64 data in range). A row the serial form drops is dropped here: not live, no live sample, a float64 row whose live input samples leave the safe range (a NaN, an infinity, a subnormal, or a nonzero sample below 1e-100 or above 1e140), or a NaN or an infinity in its spectrogram. Returns the rows used; with none, `amp` is all zero. There is no `stop`: the pool runs the job to completion. Raises `ValueError`, before any job starts and before `amp` changes, when `b` does not match `meta`, the interval is not the plan's, or a live row is longer than the plan. An `amp` of another length is an `AssertionDefect`. Partials live on the pool (at most two per worker at once, grown once) and are never allocated inside a job.
+
+### `averageSpectrogramInto`
+
+```nim fragment
+proc averageSpectrogramInto[T: SampleType](p: ProcessPool;
+    sg: SpectrogramPlan[T]; samples: Tensor[T]; meta: ChunkMeta;
+    amp: var openArray[float64]; rows = 0 .. high(int)): int
+```
+
+`averageSpectrogramInto` on a `[rows, cols]` tensor. Returns the rows used. The plan stays usable.
+
+### `fkAmplitudeInto`
+
+```nim fragment
+proc fkAmplitudeInto[T: SampleType](p: ProcessPool; plan: FkPlan[T];
+                                    b: RowBlock[T]; meta: ChunkMeta;
+                                    firstCol: int; amp: var openArray[float64];
+                                    rows = 0 .. high(int)): int
+```
+
+`FkPlan.fkAmplitudeInto` with the time FFTs split across the workers in runs of `fftLanes` traces (a multiple of `lanesFor`, which `fkTimeRun` uses) and the spatial pass split by frequency, the modulus with that pass. Blocks until both passes are done. The same values, bit for bit, for any worker count: the float64 `hypot` decision is made once for the whole window before the jobs start, and each worker writes disjoint traces of the spectrum, then disjoint frequency rows of `amp`, with its own workspace. Raises `ValueError` as the serial form does, on this thread, before any job starts. A wrong `amp` length is an `AssertionDefect`. No `stop` (the call runs to the end). Returns the live rows used.
+
+### `fkAmplitudeInto`
+
+```nim fragment
+proc fkAmplitudeInto[T: SampleType](p: ProcessPool; plan: FkPlan[T];
+                                    samples: Tensor[T]; meta: ChunkMeta;
+                                    firstCol: int; amp: var openArray[float64];
+                                    rows = 0 .. high(int)): int
+```
+
+`fkAmplitudeInto` on a `[rows, cols]` tensor. Returns the live rows used.
+
+### `averageAmplitudeInto`
+
+```nim fragment
+proc averageAmplitudeInto[T: SampleType](p: ProcessPool; sp: SpectrumPlan[T];
+    b: RowBlock[T]; meta: ChunkMeta; firstCol: int; amp: var openArray[float64];
+    rows = 0 .. high(int)): int
+```
+
+The power-averaged amplitude spectrum of the window `firstCol ..< firstCol + windowLen` over the live rows of `b` in `rows` (clipped to the block), the pool form of `averageAmplitudeInto`. Rows are cut into fixed batches of 16, not by worker count; each batch is summed in row order into its own partial, and this thread adds the partials in batch order, divides, and applies `sides`. One worker and many give the same bits. That grouped sum can differ from the serial form's single running sum in the last bits (within about 1e-12 of the peak). A row the serial form leaves out is left out here: not live, no live sample past `firstCol`, or a NaN or an infinity in the window. Returns the rows used; with none, `amp` is all zero. There is no `stop`: the pool runs the job to completion. Raises `ValueError`, before any job starts and before `amp` changes, when `b` does not match `meta`, the interval is not the plan's, or `firstCol` is negative. An `amp` of another length is an `AssertionDefect`. Partials live on the pool (at most two per worker at once, grown once) and are never allocated inside a job.
+
+### `averageAmplitudeInto`
+
+```nim fragment
+proc averageAmplitudeInto[T: SampleType](p: ProcessPool; sp: SpectrumPlan[T];
+    samples: Tensor[T]; meta: ChunkMeta; firstCol: int;
+    amp: var openArray[float64]; rows = 0 .. high(int)): int
+```
+
+`averageAmplitudeInto` on a `[rows, cols]` tensor. Returns the rows used. The plan stays usable.
+
+## processSEG/core/rows
+
+[Module doc comments](../src/processSEG/core/rows.nim)
+
+### `RowBlock`
+
+```nim fragment
+RowBlock[T] = object
+```
+
+A zero-copy view of `len` rows of `cols` samples in row-major storage. Keep the backing storage alive and in place. Use disjoint slices when splitting concurrent writes across threads.
+
+### `rowBlock`
+
+```nim fragment
+proc rowBlock[T: SampleType](samples: Tensor[T]): RowBlock[T]
+```
+
+A view of the rows of the `[rows, cols]` tensor `samples`. Raises `ValueError` unless it is rank 2 and C-contiguous (row-major with no gaps, as parseSEG's readers and prefetcher return it). Keep its storage alive and in place for as long as the view is used.
+
+### `rowBlock`
+
+```nim fragment
+proc rowBlock[T: SampleType](data: openArray[T]; rows, cols: int): RowBlock[T]
+```
+
+A view of `data` as `rows` rows of `cols` samples. Raises `ValueError` if either dimension is negative, their product overflows, or the length differs from that product. Keep `data` alive and in place while using the view.
+
+### `len`
+
+```nim fragment
+func len[T](b: RowBlock[T]): int
+```
+
+The number of rows.
+
+Raises nothing.
+
+### `cols`
+
+```nim fragment
+func cols[T](b: RowBlock[T]): int
+```
+
+The number of samples in each row.
+
+Raises nothing.
+
+### `rowPtr`
+
+```nim fragment
+func rowPtr[T](b: RowBlock[T]; row: int): ptr UncheckedArray[T]
+```
+
+The storage of row `row`. An `IndexDefect` for a row outside `0 ..< len` with bound checks on.
+
+Raises nothing.
+
+### `row`
+
+```nim fragment
+template row[T](b: RowBlock[T]; r: int): untyped
+```
+
+Row `r` as an `openArray[T]` of `cols` samples, in place: pass it to a parameter of type `openArray[T]` or `var openArray[T]`.
+
+### `row`
+
+```nim fragment
+template row[T](b: RowBlock[T]; r, n: int): untyped
+```
+
+The first `n` samples of row `r` (its live part, `n` from `ChunkMeta.liveSamples`) as an `openArray[T]`, in place. An `IndexDefect` for `n` outside `0 .. cols`, with bound checks on.
+
+### `sub`
+
+```nim fragment
+func sub[T](b: RowBlock[T]; rows: Slice[int]): RowBlock[T]
+```
+
+The rows `rows` of `b` as a block of their own (row 0 is `b`'s row `rows.a`), for splitting work across threads. Raises `ValueError` for rows outside `0 ..< len` (an empty slice may start at `len`).
+
+Raises ValueError.
+
+## processSEG/core/shift
+
+[Module doc comments](../src/processSEG/core/shift.nim)
+
+### `ShiftInterp`
+
+```nim fragment
+ShiftInterp = enum
+  siLinear,                 ## 2 points
+  siCubic                    ## 4 points, Catmull-Rom (Keys, a = −0.5)
+```
+
+How a fractional shift interpolates between samples.
+
+### `shiftSamples`
+
+```nim fragment
+proc shiftSamples[T: SampleType](x: var openArray[T]; shift: float64;
+                                 interp = siLinear)
+```
+
+Shifts `x` in place so that `x[j]` becomes the old `x` at `j + shift` (positive: earlier; negative: later), zero where that falls outside the row. A NaN or infinite shift leaves `x` untouched; one beyond the interpolation's reach zeroes it. A whole number of samples is a move: exact, whatever the samples (NaN and infinities stay where they are in the trace). Allocates nothing.
+
+Raises nothing.
+
+### `SincHalf`
+
+```nim fragment
+SincHalf = 24
+```
+
+Taps each side of the Kaiser-windowed sinc.
+
+### `placedWhole`
+
+```nim fragment
+func placedWhole[T: SampleType](stored: openArray[T]; wholeSamples: int): seq[T]
+```
+
+`stored` starting `wholeSamples` after the first sample (zeros before it); a negative number drops that many of its first samples. Longer by a positive shift, shorter by a negative one, empty when the drop covers `stored`. A positive shift whose length is past the range of a sample count raises `ValueError`.
+
+Raises ValueError.
+
+### `placedSinc`
+
+```nim fragment
+func placedSinc[T: SampleType](stored: openArray[T]; shiftMs, dtMs: float64): seq[
+    T]
+```
+
+`stored` moved later by `shiftMs`, a fraction of a sample included. Each output sample is a Kaiser-windowed sinc (24 taps each side, beta 8) of the stored samples around the time it lies at, so 100.3 ms at 1 ms lands at 100.3 ms, not at 100. Samples outside `stored` are zero, so nothing wraps. Longer by the shift, shorter when it is negative. A `dtMs` that is not positive, an empty `stored`, a NaN or infinite `shiftMs`, or a shift whose quotient by `dtMs` is beyond the range of a sample count returns a copy of `stored`. A fraction below 1e-9 above a whole number of samples is `placedWhole` at that whole number, which raises `ValueError` only for a whole number past the range of a count.
+
+Raises ValueError.
+
+### `sincInto`
+
+```nim fragment
+proc sincInto[T: SampleType](src: openArray[T]; dst: var openArray[T]; at: int;
+                             shift: float64)
+```
+
+`dst[j]` is `src` at sample `at + j + shift` (positive reads later in `src`, as `shiftSamples`; the opposite sign from `placedSinc`), zero outside `src`. A Kaiser-windowed sinc, `SincHalf` taps each side, beta 8, the same weights as `placedSinc`. A NaN or infinite shift, or one past the range of a sample index, leaves `dst` untouched. Allocates nothing. `src` and `dst` must not overlap.
+
+Raises nothing.
+
+## processSEG/core/timeshift
+
+[Module doc comments](../src/processSEG/core/timeshift.nim)
+
+### `timeShiftInto`
+
+```nim fragment
+proc timeShiftInto[T: SampleType](src: openArray[T]; dst: var openArray[T];
+                                  shift: int)
+```
+
+Writes `src[j + shift]` to `dst[j]`, with zeros outside `src`. A positive whole-sample shift moves samples earlier. The buffers must have equal lengths and may be identical. NaN and infinities move with the samples. A shift of at least the length in either direction zeroes `dst`. Accepts empty and one-sample traces. Allocates nothing.
+
+Raises nothing.
+
+### `timeShift`
+
+```nim fragment
+proc timeShift[T: SampleType](x: var openArray[T]; shift: int)
+```
+
+Shifts `x` in place by a whole number of samples, positive for earlier. Samples shifted off either end are clipped and the vacated end is zeroed. NaN and infinities move with the samples. Allocates nothing.
+
+Raises nothing.
+
+### `wholeSamples`
+
+```nim fragment
+func wholeSamples(ms, dtMs: float64): int
+```
+
+Whole samples in `ms` at a sample interval `dtMs`: `ms / dtMs` rounded to nearest, ties away from zero (`1.5` is `2`, `-1.5` is `-2`, not half-to-even). A non-finite `ms`, or a `dtMs` that is not a normal positive number (zero, negative, subnormal, NaN or infinite), is 0. A quotient past ±2⁵³ saturates, so the result always fits an `int`.
+
+Raises nothing.
+
+## processSEG/core/types
+
+[Module doc comments](../src/processSEG/core/types.nim)
+
+### `StopCheck`
+
+```nim fragment
+StopCheck = proc (): bool {.gcsafe, raises: [].}
+```
+
+Cancellation callback for long kernels. True stops between units of work. Passed last and defaults to nil, which lets the kernel run to completion.
+
+### `Stopped`
+
+```nim fragment
+Stopped = -1
+```
+
+The result of a call its stop check abandoned; the output is then unspecified.
+
+### `ChunkMeta`
+
+```nim fragment
+ChunkMeta = object
+```
+
+Read-only metadata for a block of rows. Borrows the header view, failed-row list, and optional file-scale column. Concurrent readers may share a view while its backing storage remains valid and unmodified. Build it with `initChunkMeta`.
+
+### `initChunkMeta`
+
+```nim fragment
+proc initChunkMeta(rows: TraceRows; dtMs: float64; firstSample = 0;
+                   failed: openArray[int] = [];
+                   scales: openArray[FileScale] = []): ChunkMeta
+```
+
+The metadata of the rows `rows`, sampled every `dtMs` ms, whose column 0 is sample `firstSample` of each trace, with the rows `failed` (0-based in the block, ascending, such as `PrefetchChunk.failedRows`) not decoded, and, when given, `scales`: one `FileScale` per row (`fileScalesInto`).
+
+`failed` and `scales` are not copied: they must outlive the meta and keep their size (never pass a temporary such as `@[3]`). Raises `ValueError` when the view has no keys, `dtMs` is not positive and normal, `firstSample` is negative, `failed` is not strictly ascending within `0 ..< rows.len`, or `scales` is neither empty nor one per row.
+
+Raises ValueError.
+
+### `rows`
+
+```nim fragment
+func rows(m: ChunkMeta): TraceRows
+```
+
+The view of the rows.
+
+Raises nothing.
+
+### `len`
+
+```nim fragment
+func len(m: ChunkMeta): int
+```
+
+The number of rows.
+
+Raises nothing.
+
+### `dtMs`
+
+```nim fragment
+func dtMs(m: ChunkMeta): float64
+```
+
+The sample interval, in ms (finite and positive).
+
+Raises nothing.
+
+### `sameInterval`
+
+```nim fragment
+func sameInterval(dtMs, planDtMs: float64): bool
+```
+
+Whether a block sampled every `dtMs` ms fits a plan (filter, gain, correlation, picking, stack) made for `planDtMs`: equal within a relative 1e-9, since an interval read from a header (2000 µs / 1000) and one computed (1000 / 500 Hz) can differ in the last bit. Block operations with an interval-specific plan can use this comparison.
+
+Raises nothing.
+
+### `samplesInLength`
+
+```nim fragment
+func samplesInLength(lengthMs, dtMs: float64): int
+```
+
+The number of samples in a time length: `lengthMs / dtMs`, the length being N × dt (a record of 12000 ms at 1 ms is 12000 samples, the first at 0 ms and the last at 11999 ms). A length that is not a whole multiple of `dtMs` is cut down to whole samples (`floor`); a quotient within 1e-6 (absolute, in samples) of a whole number is that number (0.25, 0.5, 1, 2 and 4 ms intervals give exact counts, whatever the float rounding of the division). 0 for a length or interval that is not finite and positive, or a count over 2³¹ − 1.
+
+Raises nothing.
+
+### `lengthOfSamples`
+
+```nim fragment
+func lengthOfSamples(samples: int; dtMs: float64): float64
+```
+
+The time length of `samples` samples, `samples × dtMs` (the inverse of `samplesInLength`; 0 for none). The last sample is at `lengthOfSamples( samples, dtMs) − dtMs`: a length is N × dt, a range is first .. last.
+
+Raises nothing.
+
+### `firstSample`
+
+```nim fragment
+func firstSample(m: ChunkMeta): int
+```
+
+The trace sample that column 0 of the block holds.
+
+Raises nothing.
+
+### `failedCount`
+
+```nim fragment
+func failedCount(m: ChunkMeta): int
+```
+
+The number of failed rows.
+
+Raises nothing.
+
+### `failedRow`
+
+```nim fragment
+func failedRow(m: ChunkMeta; i: int): int
+```
+
+The `i`-th failed row (ascending), for `i in 0 ..< failedCount`. An `IndexDefect` outside that range, with bound checks on.
+
+Raises nothing.
+
+### `hasFileScales`
+
+```nim fragment
+func hasFileScales(m: ChunkMeta): bool
+```
+
+Whether the meta borrows a per-row `FileScale` column from the caller. Use `fileScalesInto` to obtain scales from the file headers.
+
+Raises nothing.
+
+### `fileScale`
+
+```nim fragment
+func fileScale(m: ChunkMeta; row: int): lent FileScale
+```
+
+Raises nothing.
+
+### `keys`
+
+```nim fragment
+func keys(m: ChunkMeta; row: int): lent TraceKeys
+```
+
+Raises nothing.
+
+### `isFailed`
+
+```nim fragment
+func isFailed(m: ChunkMeta; row: int): bool
+```
+
+Row `row` could not be decoded (its samples are zero). O(log failedCount).
+
+Raises nothing.
+
+### `isLive`
+
+```nim fragment
+func isLive(m: ChunkMeta; row: int): bool
+```
+
+Row `row` holds seismic data to process: its status is `tsLive` or `tsUnknown`, and it is not a failed row.
+
+Raises nothing.
+
+### `liveSamples`
+
+```nim fragment
+func liveSamples(m: ChunkMeta; row, cols: int): int
+```
+
+The live length of row `row` in a block `cols` samples wide: the trace's `numSamples` minus `firstSample`, clamped to `0 .. cols`. It does not look at liveness (`isLive`).
+
+Raises nothing.
+
+### `t0Ms`
+
+```nim fragment
+func t0Ms(m: ChunkMeta; row: int): float64
+```
+
+The time of the trace's sample 0, in ms; NaN when the headers cannot give it.
+
+Raises nothing.
+
+### `sampleTimeMs`
+
+```nim fragment
+func sampleTimeMs(m: ChunkMeta; row, col: int): float64
+```
+
+The time of column `col` of row `row`, in ms: `t0Ms + (firstSample + col) · dtMs`. NaN when `t0Ms` is.
+
+Raises nothing.
+
+### `sub`
+
+```nim fragment
+func sub(m: ChunkMeta; rows: Slice[int]): ChunkMeta
+```
+
+The meta of the rows `rows` of `m` (row 0 is `m`'s row `rows.a`), for a `RowBlock.sub` of the same rows: splitting work across threads or tiles. It shares the view, the failed-row list and the file scales (no copy, no allocation) and keeps `dtMs` and `firstSample`. Raises `ValueError` for rows outside `0 ..< len` (an empty slice may start at `len`).
+
+Raises ValueError.
+
+### `checkShape`
+
+```nim fragment
+proc checkShape[T: SampleType](m: ChunkMeta; samples: Tensor[T])
+```
+
+Checks that `samples` is a C-contiguous `[rows, cols]` tensor with one row per row of `m`. Raises `ValueError` otherwise.
+
+### `checkShape`
+
+```nim fragment
+proc checkShape[T: SampleType](m: ChunkMeta; b: RowBlock[T])
+```
+
+Checks that the block `b` has one row per row of `m`. Raises `ValueError` otherwise.
+
+## processSEG/core/units
+
+[Module doc comments](../src/processSEG/core/units.nim)
+
+### `AmplitudeUnit`
+
+```nim fragment
+AmplitudeUnit = enum
+  auRecorded = "recorded",  ## As decoded from the file: counts, or units its headers do not state.
+  auVolt = "V",             ## Volts at the recorder's input (the sensor's output).
+  auVelocity = "m/s",       ## Particle velocity (geophones).
+  auAcceleration = "m/s²", ## Acceleration (accelerometers).
+  auPressure = "Pa",        ## Pressure (hydrophones).
+  auForce = "N"              ## Force (a vibrator's ground force).
+```
+
+The unit of a row's samples. `$` gives its symbol.
+
+### `SensitivityUnit`
+
+```nim fragment
+SensitivityUnit = enum
+  suVPerMPerS = "V/(m/s)",  ## Volts per metre per second.
+  suVPerInPerS = "V/(in/s)", ## Volts per inch per second.
+  suVPerMPerS2 = "V/(m/s²)", ## Volts per metre per second squared.
+  suVPerG = "V/g",          ## Volts per standard gravity (9.80665 m/s²).
+  suVPerBar = "V/bar",      ## Volts per bar (10⁵ Pa).
+  suVPerPa = "V/Pa",        ## Volts per pascal.
+  suMicroVPerPa = "µV/Pa", ## Microvolts per pascal.
+  suDbReVPerMicroPa = "dB re 1 V/µPa", ## Decibels relative to 1 V per micropascal.
+  suVPerN = "V/N",          ## Volts per newton.
+  suVPerKN = "V/kN",        ## Volts per kilonewton.
+  suVPerLbf = "V/lbf"        ## Volts per pound-force (4.4482216152605 N).
+```
+
+The unit a sensitivity is entered in. `$` gives its symbol.
+
+### `SensitivityForm`
+
+```nim fragment
+SensitivityForm = enum
+  snNone = "none",          ## Not set (`Sensitivity()`).
+  snAsWired = "as wired",   ## `sensitivity`: the value as the sensor is wired.
+  snOpenCircuit = "open circuit" ## `openCircuitSensitivity`: computed from the resistances.
+```
+
+How a `Sensitivity` was entered.
+
+### `Sensitivity`
+
+```nim fragment
+Sensitivity = object
+```
+
+A sensor's output per unit of what it measures, in SI (volts per m/s, per m/s², per Pa or per N), with what was entered. `Sensitivity()` is not set (`isSet`). Build it with `sensitivity` or `openCircuitSensitivity`.
+
+### `DescaleUnit`
+
+```nim fragment
+DescaleUnit = enum
+  duVPerCount = "V/count", duMilliVPerCount = "mV/count",
+  duMicroVPerCount = "µV/count", duNanoVPerCount = "nV/count"
+```
+
+The unit a descale is entered in. `$` gives its symbol.
+
+### `Descale`
+
+```nim fragment
+Descale = object
+```
+
+Volts at the recorder's input per recorded unit. `Descale()` is not set (`isSet`). Build it with `descale`.
+
+### `FileScale`
+
+```nim fragment
+FileScale = object
+  descale*: float64 ## Volts per recorded unit; when `physical`, units of `unit` per
+                    ## recorded unit.
+  sensitivity*: float64      ## Volts per unit of `unit`.
+  unit*: AmplitudeUnit ## The quantity the headers name (`auVelocity`, `auAcceleration`,
+                       ## `auPressure`): the unit of `sensitivity`, or of the samples when
+                       ## `physical`, or (SEG-D Rev 3) the physical unit of a trace without a
+                       ## sensitivity; `auRecorded` when they name none.
+  physical*: bool ## The headers say the samples are already in `unit` (times
+                  ## `descale`): no sensitivity applies.
+```
+
+What a file's own headers say about one trace's scale, in SI, as `fileScalesInto` reads them (NaN where they say nothing).
+
+### `MassUnit`
+
+```nim fragment
+MassUnit = enum
+  muKilogram = "kg",        ## Kilograms.
+  muPound = "lb",           ## Pounds (avoirdupois, 0.45359237 kg).
+  muTonne = "t"              ## Tonnes (1000 kg).
+```
+
+The unit a mass is entered in. One pound is 0.45359237 kg. `$` gives the unit symbol.
+
+### `Mass`
+
+```nim fragment
+Mass = object
+```
+
+A mass in kilograms, with what was entered. `Mass()` is not set (`isSet`). Build it with `mass`.
+
+### `quantityOf`
+
+```nim fragment
+func quantityOf(u: SensitivityUnit): AmplitudeUnit
+```
+
+What a sensitivity in `u` measures: `auVelocity`, `auAcceleration`, `auPressure` or `auForce`.
+
+Raises nothing.
+
+### `sensitivity`
+
+```nim fragment
+proc sensitivity(value: float64; unit: SensitivityUnit): Sensitivity
+```
+
+The sensitivity of a sensor (or a string of them) **as wired to the recorder**, used as it is: for a geophone the damped figure of its spec sheet. This assumes the sensor is in its flat band above its natural frequency. Raises `ValueError` unless `value` is finite and positive (finite in dB) and the converted SI value is finite and positive.
+
+Raises ValueError.
+
+### `openCircuitSensitivity`
+
+```nim fragment
+proc openCircuitSensitivity(value: float64; unit: SensitivityUnit;
+                            coilOhms, shuntOhms: float64; inputOhms = Inf;
+                            inSeries: Positive = 1; inParallel: Positive = 1): Sensitivity
+```
+
+The sensitivity as wired, computed from one sensor's open-circuit (intrinsic) sensitivity `value`, its coil resistance and the shunt (damping) resistor across the string, for `inSeries` sensors per string and `inParallel` strings: `S = n·S₀ · R_L / (n·R_c / m + R_L)`, `R_L = shunt ∥ input`. `inputOhms` is the recorder's input impedance (`Inf`: not counted; leave it out when it is large against the shunt); `shuntOhms = Inf` means no shunt, so the input impedance alone loads the coil, and both `Inf` give the open-circuit sensitivity of the series string. Raises `ValueError` for a `value` that `sensitivity` refuses, a negative or non-finite coil resistance, a shunt or input impedance that is not positive, or a result that is not finite and positive (an overflow, or an underflow to 0).
+
+Raises ValueError.
+
+### `isSet`
+
+```nim fragment
+func isSet(s: Sensitivity): bool
+```
+
+The sensitivity was entered (not `Sensitivity()`).
+
+Raises nothing.
+
+### `form`
+
+```nim fragment
+func form(s: Sensitivity): SensitivityForm
+```
+
+How it was entered.
+
+Raises nothing.
+
+### `unit`
+
+```nim fragment
+func unit(s: Sensitivity): AmplitudeUnit
+```
+
+What the sensor measures: `auVelocity`, `auAcceleration`, `auPressure` or `auForce` (`auRecorded` when not set).
+
+Raises nothing.
+
+### `voltsPerUnit`
+
+```nim fragment
+func voltsPerUnit(s: Sensitivity): float64
+```
+
+The effective sensitivity in volts per SI unit (V/(m/s), V/(m/s²), V/Pa, V/N); NaN when not set.
+
+Raises nothing.
+
+### `valueIn`
+
+```nim fragment
+proc valueIn(s: Sensitivity; unit: SensitivityUnit): float64
+```
+
+The effective sensitivity in `unit` (to show it in the unit a spec sheet uses). Raises `ValueError` when it is not set or `unit` measures another quantity.
+
+Raises ValueError.
+
+### `$`
+
+```nim fragment
+func `$`(s: Sensitivity): string
+```
+
+The sensitivity as entered and, when that is not the same, its effective value in SI: `"22.5 V/(m/s)"`, `"-194 dB re 1 V/µPa (0.0001995 V/Pa)"`, `"16 V/(m/s) (open circuit 20 V/(m/s), coil 400 Ω, shunt 1600 Ω)"`.
+
+Raises nothing.
+
+### `descale`
+
+```nim fragment
+proc descale(value: float64; unit: DescaleUnit): Descale
+```
+
+A recorder's descale: `value` in `unit` (volts at its input per recorded count). Raises `ValueError` unless both `value` and its value in volts per count are finite and positive.
+
+Raises ValueError.
+
+### `isSet`
+
+```nim fragment
+func isSet(d: Descale): bool
+```
+
+The descale was entered (not `Descale()`).
+
+Raises nothing.
+
+### `voltsPerCount`
+
+```nim fragment
+func voltsPerCount(d: Descale): float64
+```
+
+Volts per recorded unit; NaN when not set.
+
+Raises nothing.
+
+### `valueIn`
+
+```nim fragment
+proc valueIn(d: Descale; unit: DescaleUnit): float64
+```
+
+The descale in `unit`. Raises `ValueError` when it is not set.
+
+Raises ValueError.
+
+### `$`
+
+```nim fragment
+func `$`(d: Descale): string
+```
+
+The descale as entered: `"0.5 µV/count"`.
+
+Raises nothing.
+
+### `initFileScale`
+
+```nim fragment
+func initFileScale(): FileScale
+```
+
+A trace whose headers say nothing about its scale. Both factors are NaN, the unit is `auRecorded`, and `physical` is false.
+
+Raises nothing.
+
+### `$`
+
+```nim fragment
+func `$`(f: FileScale): string
+```
+
+What the headers give, in SI: `"1e-06 V/count, 20 V/(m/s)"`.
+
+Raises nothing.
+
+### `mass`
+
+```nim fragment
+proc mass(value: float64; unit: MassUnit): Mass
+```
+
+A mass of `value` in `unit` (a vibrator's reaction mass or baseplate). Raises `ValueError` unless both `value` and its value in kilograms are finite and positive.
+
+Raises ValueError.
+
+### `isSet`
+
+```nim fragment
+func isSet(m: Mass): bool
+```
+
+The mass was entered (not `Mass()`).
+
+Raises nothing.
+
+### `kilograms`
+
+```nim fragment
+func kilograms(m: Mass): float64
+```
+
+The mass in kilograms; NaN when not set.
+
+Raises nothing.
+
+### `valueIn`
+
+```nim fragment
+proc valueIn(m: Mass; unit: MassUnit): float64
+```
+
+The mass in `unit`. Raises `ValueError` when it is not set.
+
+Raises ValueError.
+
+### `$`
+
+```nim fragment
+func `$`(m: Mass): string
+```
+
+The mass as entered: `"2450 kg"`, `"9000 lb"`.
+
+Raises nothing.
+
+## processSEG/core/workspace
+
+[Module doc comments](../src/processSEG/core/workspace.nim)
+
+### `WorkspaceSize`
+
+```nim fragment
+WorkspaceSize = object
+  f32*: int                  ## float32 elements.
+  f64*: int                  ## float64 elements.
+  u32*: int                  ## uint32 elements (counters, such as histogram bins).
+```
+
+Scratch needed by a plan, in elements of each type.
+
+### `Workspace`
+
+```nim fragment
+Workspace = object
+```
+
+Grow-only scratch owned by one thread. Move it into its owning thread or create it there. Copying a workspace is a compile-time error.
+
+### `initWorkspace`
+
+```nim fragment
+func initWorkspace(): Workspace
+```
+
+An empty workspace; `reserve` sizes it.
+
+Raises nothing.
+
+### `+`
+
+```nim fragment
+func `+`(a, b: WorkspaceSize): WorkspaceSize
+```
+
+The scratch needed by two buffers used at the same time.
+
+Raises nothing.
+
+### `max`
+
+```nim fragment
+func max(a, b: WorkspaceSize): WorkspaceSize
+```
+
+The scratch needed by two steps that run one after the other.
+
+Raises nothing.
+
+### `capacity`
+
+```nim fragment
+func capacity(ws: Workspace): WorkspaceSize
+```
+
+Reserved element counts by sample type.
+
+Raises nothing.
+
+### `fits`
+
+```nim fragment
+func fits(ws: Workspace; size: WorkspaceSize): bool
+```
+
+`ws` holds at least `size`, so `reserve(size)` would not allocate.
+
+Raises nothing.
+
+### `reserve`
+
+```nim fragment
+proc reserve(ws: var Workspace; size: WorkspaceSize)
+```
+
+Grows `ws` to hold at least `size`; a no-op when it already does. The contents are not kept. Raises `ValueError` for a negative size.
+
+Raises ValueError.
+
+### `reserve`
+
+```nim fragment
+proc reserve[P: not WorkspaceSize](ws: var Workspace; plan: P)
+```
+
+`ws.reserve(plan.workspaceSize)` for any plan that has a `workspaceSize` (`PipelinePlan`, `FilterPlan`, `IirPlan`, `AgcPlan`, `FftPlan`, `SpectrumPlan`, ...): grows `ws` for `plan`, a no-op when it already fits.
+
+### `scratch`
+
+```nim fragment
+proc scratch(ws: var Workspace; T: typedesc[float32]; n: int; at = 0): ptr UncheckedArray[
+    float32]
+```
+
+`n` float32 elements of scratch starting at element `at`, valid until `ws` is next reserved or destroyed (nil when `n` is 0). Element 0 is on a 64-byte boundary. An `IndexDefect` beyond the reserved size, in every build mode (`-d:danger` too).
+
+Raises nothing.
+
+### `scratch`
+
+```nim fragment
+proc scratch(ws: var Workspace; T: typedesc[float64]; n: int; at = 0): ptr UncheckedArray[
+    float64]
+```
+
+`n` float64 elements of scratch starting at element `at`; see the float32 form.
+
+Raises nothing.
+
+### `scratch`
+
+```nim fragment
+proc scratch(ws: var Workspace; T: typedesc[uint32]; n: int; at = 0): ptr UncheckedArray[
+    uint32]
+```
+
+`n` uint32 elements of scratch starting at element `at`; see the float32 form.
+
+Raises nothing.
+
+## processSEG/fft/fk
+
+[Module doc comments](../src/processSEG/fft/fk.nim)
+
+### `FkAxes`
+
+```nim fragment
+FkAxes = object
+  nFreq*: int                ## Frequency bins, time FFT length div 2 + 1.
+  nK*: int                   ## Wavenumber bins, `nextFastLen(2·traces)`.
+  dfHz*: float64             ## Hertz per frequency bin.
+  dkPerTrace*: float64       ## Cycles per trace per wavenumber bin.
+```
+
+The axes of an f-k amplitude. `amp[ik * nFreq + jf]` is wavenumber index `ik` (zero at `nK div 2`, positive for events arriving later on later traces) and frequency bin `jf`.
+
+### `FkPlan`
+
+```nim fragment
+FkPlan[T] = object
+```
+
+An f-k transform of `traces` live rows by `samples` columns. Build it with `initFkPlan`.
+
+### `initFkPlan`
+
+```nim fragment
+proc initFkPlan(T: typedesc[SampleType]; dtMs: float64; traces, samples: int;
+                taperFraction = 0.1): FkPlan[T]
+```
+
+An f-k plan for `traces` live rows and windows of `samples` columns at `dtMs` ms, with a Tukey taper over `taperFraction` (0..0.5) at each end of both axes. Pads time to `nextFastLen(samples)` and space to `nextFastLen(2 * traces)`. Raises `ValueError` for `traces < 4`, `samples < 8`, a `dtMs` that is not finite and positive, or a taper fraction outside 0 .. 0.5.
+
+### `axes`
+
+```nim fragment
+func axes[T](p: FkPlan[T]): FkAxes
+```
+
+Axes for a frequency-fastest panel. Zero wavenumber is at `nK div 2`. Positive wavenumbers represent events arriving later on later traces.
+
+Raises nothing.
+
+### `nFreq`
+
+```nim fragment
+func nFreq[T](p: FkPlan[T]): int
+```
+
+Frequency bins.
+
+Raises nothing.
+
+### `nK`
+
+```nim fragment
+func nK[T](p: FkPlan[T]): int
+```
+
+Wavenumber bins.
+
+Raises nothing.
+
+### `dfHz`
+
+```nim fragment
+func dfHz[T](p: FkPlan[T]): float64
+```
+
+Hertz per frequency bin.
+
+Raises nothing.
+
+### `dkPerTrace`
+
+```nim fragment
+func dkPerTrace[T](p: FkPlan[T]): float64
+```
+
+Cycles per trace per wavenumber bin.
+
+Raises nothing.
+
+### `traces`
+
+```nim fragment
+func traces[T](p: FkPlan[T]): int
+```
+
+The live rows the plan was built for.
+
+Raises nothing.
+
+### `samples`
+
+```nim fragment
+func samples[T](p: FkPlan[T]): int
+```
+
+The window length in columns.
+
+Raises nothing.
+
+### `dtMs`
+
+```nim fragment
+func dtMs[T](p: FkPlan[T]): float64
+```
+
+The sample interval in ms.
+
+Raises nothing.
+
+### `fkPoolScratch`
+
+```nim fragment
+func fkPoolScratch[T: SampleType](p: FkPlan[T]): WorkspaceSize
+```
+
+Raises nothing.
+
+### `workspaceSize`
+
+```nim fragment
+func workspaceSize[T](p: FkPlan[T]): WorkspaceSize
+```
+
+The scratch `fkAmplitudeInto` needs: the piece scratch, the shared spectrum (`2·traces·nFreq` of `T`, after every buffer the time and spatial passes write) and the live-row index list (`traces` ints).
+
+Raises nothing.
+
+### `fkRows`
+
+```nim fragment
+proc fkRows(meta: ChunkMeta; cols, firstCol, nCols: int; rows = 0 .. high(int)): int
+```
+
+How many live rows of a block `cols` wide enter an f-k window `firstCol ..< firstCol + nCols` in `rows`: a live row with a sample at `firstCol` or later. The count `initFkPlan` wants. A negative `firstCol` counts nothing.
+
+Raises nothing.
+
+### `fkLeavesRange`
+
+```nim fragment
+func fkLeavesRange[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
+                                  firstCol, nSamples: int; rows: Slice[int]): bool
+```
+
+True when a float64 sample that enters the window leaves the range `fkAmplitudeInto` measures with `hypot`. False for float32, and for a window whose samples stay in range. Both forms decide this once, before the runs, over the samples that enter. A NaN, infinity, or nonzero magnitude outside 1e-100..1e140 selects `hypot`.
+
+Raises nothing.
+
+### `fkTimeRun`
+
+```nim fragment
+proc fkTimeRun[T: SampleType](p: FkPlan[T]; b: RowBlock[T]; meta: ChunkMeta;
+                              firstCol: int; live: ptr UncheckedArray[int];
+                              firstTrace, count: int;
+                              specRe, specIm: ptr UncheckedArray[T];
+                              ws: var Workspace)
+```
+
+One run of the time pass. The serial form calls it in groups of `fftLanes`; the pool splits those groups across workers. Traces `firstTrace ..< firstTrace + count` of `live` (row indices of traces that enter, in order) go into the shared spectrum, trace-major. `firstTrace` is a multiple of `fftLanes` (a multiple of `lanesFor`). Inside the run, traces are transformed `lanesFor` at a time. A short tail is zero-padded and transformed with `forwardLanes`, the serial path, not `forward`. `ws` must hold `fkPoolScratch`. Nothing allocates.
+
+Raises nothing.
+
+### `fkFreqRun`
+
+```nim fragment
+proc fkFreqRun[T: SampleType](p: FkPlan[T];
+                              specRe, specIm: ptr UncheckedArray[T];
+                              firstFreq, count: int;
+                              amp: ptr UncheckedArray[float64]; extreme: bool;
+                              ws: var Workspace)
+```
+
+One run of the spatial pass. The serial form calls it once, for every frequency; the pool splits frequencies across workers. Frequencies `firstFreq ..< firstFreq + count` of the shared spectrum, then the modulus into `amp` (frequency fastest). `extreme` is the window's float64 `hypot` decision, already made for the whole window. `ws` must hold `fkPoolScratch`. Nothing allocates.
+
+Raises nothing.
+
+### `fkAmplitudeInto`
+
+```nim fragment
+proc fkAmplitudeInto[T: SampleType](p: FkPlan[T]; b: RowBlock[T];
+                                    meta: ChunkMeta; firstCol: int;
+                                    amp: var openArray[float64];
+                                    ws: var Workspace; rows = 0 .. high(int);
+                                    stop: StopCheck = nil): int
+```
+
+The f-k modulus of the window `firstCol ..< firstCol + samples` into `amp` (`nK·nFreq` values, frequency fastest, unscaled). Returns the live rows used. `stop` (nil: never) is asked once per trace that enters and once per frequency before the spatial pass. True abandons the job and returns `Stopped`, and `amp` is then unspecified. The plan is unchanged and the workspace stays usable. Raises `ValueError` when `b` does not match `meta`, the interval is not the plan's, `firstCol` is negative, or the live rows in the window are not `traces` (build the plan for `fkRows`). An `amp` of another length is an `AssertionDefect`, as is a workspace smaller than `p.workspaceSize`. Nothing allocates. The `ProcessPool` overload handles its own workspace and runs to completion.
+
+### `fkAmplitudeInto`
+
+```nim fragment
+proc fkAmplitudeInto[T: SampleType](p: FkPlan[T]; samples: Tensor[T];
+                                    meta: ChunkMeta; firstCol: int;
+                                    amp: var openArray[float64];
+                                    ws: var Workspace; rows = 0 .. high(int);
+                                    stop: StopCheck = nil): int
+```
+
+`fkAmplitudeInto` on a `[rows, cols]` tensor. Returns the live rows used, or `Stopped` when `stop` abandons (`amp` then unspecified). The plan and the workspace stay usable.
+
+## processSEG/fft/hilbert
+
+[Module doc comments](../src/processSEG/fft/hilbert.nim)
+
+### `HilbertPlan`
+
+```nim fragment
+HilbertPlan[T] = object
+```
+
+The Hilbert transform of traces of up to `samples` samples; see the module documentation.
+
+### `FrequencyOptions`
+
+```nim fragment
+FrequencyOptions = object
+  halfWidthSamples*: int     ## Nonnegative radius in samples. Zero uses the two-step estimate.
+  floorDb*: float64 = -60.0  ## Envelope floor in dB relative to the peak, at most 0; -Inf for none.
+  minAgreement*: float64 = 0.95 ## Phase-step agreement in 0..1, used only with a positive `halfWidthSamples`.
+                                ## Above about 0.999999, rounding in the agreement comparison can
+                                ## change which samples pass between builds.
+```
+
+Controls instantaneous frequency in `analyticInto`. Invalid values raise `AssertionDefect`, even for an unused agreement threshold.
+
+### `initHilbertPlan`
+
+```nim fragment
+proc initHilbertPlan(T: typedesc[SampleType]; samples: int; nfft = 0): HilbertPlan[
+    T]
+```
+
+A plan for traces of up to `samples` samples, zero padded to `nfft` (0: `nextFastLen(2·samples)`). Raises `ValueError` for `samples < 1`, or an `nfft` below `2·samples` or not 2·3·5-smooth.
+
+### `samples`
+
+```nim fragment
+func samples[T](hp: HilbertPlan[T]): int
+```
+
+The longest trace the plan takes.
+
+Raises nothing.
+
+### `nfft`
+
+```nim fragment
+func nfft[T](hp: HilbertPlan[T]): int
+```
+
+The FFT length.
+
+Raises nothing.
+
+### `workspaceSize`
+
+```nim fragment
+func workspaceSize[T](hp: HilbertPlan[T]): WorkspaceSize
+```
+
+The scratch for `hilbertInto`, `envelopeInto` and `analyticInto`.
+
+Raises nothing.
+
+### `hilbertInto`
+
+```nim fragment
+proc hilbertInto[T: SampleType](hp: HilbertPlan[T]; x: openArray[T];
+                                h: var openArray[T]; ws: var Workspace)
+```
+
+The Hilbert transform of `x` (at most `samples` values) into `h` (`x.len` values), the imaginary part of the analytic signal. Uses the sign convention `H[cos] = sin` and zeros DC and any Nyquist bin. Reserve `hp.workspaceSize` in `ws`. Invalid lengths raise `AssertionDefect`.
+
+Raises nothing.
+
+### `envelopeInto`
+
+```nim fragment
+proc envelopeInto[T: SampleType](hp: HilbertPlan[T]; x: openArray[T];
+                                 env: var openArray[T]; ws: var Workspace)
+```
+
+The envelope `|x + i·H[x]|` of `x` into `env` (`x.len` values). `ws` must hold `hp.workspaceSize`; other lengths are an `AssertionDefect`.
+
+Raises nothing.
+
+### `analyticInto`
+
+```nim fragment
+proc analyticInto[T: SampleType](hp: HilbertPlan[T]; x: openArray[T];
+                                 dtMs: float64;
+                                 env, phaseDeg, hz: var openArray[float64];
+                                 ws: var Workspace; frequency: FrequencyOptions)
+```
+
+The envelope, phase and instantaneous frequency of `x` from one Hilbert transform. `env[j] = |x + i·H[x]|`. `phaseDeg` is the argument in (−180, 180], with NaN where the envelope is zero. With a positive `frequency.halfWidthSamples`, sum `z[k+1]·conj(z[k])` over the adjacent steps in the centered window, clipped to the trace. Its angle gives `hz[j]` in Hz if `env[j] ≥ peak·10^(frequency.floorDb/20)` and the magnitude of the sum reaches `frequency.minAgreement` times the sum of step magnitudes. Above about 0.999999, rounding can change which samples pass between builds. A window with no positive weight or a sample that misses either test gives NaN. A zero half-width uses the two-step estimator with `frequency.floorDb` and ignores `minAgreement`. All three outputs have `x.len` values. Reserve `hp.workspaceSize` in `ws`. Invalid lengths or a nonpositive or nonfinite `dtMs` (sample interval in ms) cause an `AssertionDefect`, as do a negative half-width, a NaN or positive `floorDb` and a `minAgreement` outside 0..1. `floorDb = -Inf` turns the envelope floor off. Nothing allocates.
+
+Raises nothing.
+
+### `analyticInto`
+
+```nim fragment
+proc analyticInto[T: SampleType](hp: HilbertPlan[T]; x: openArray[T];
+                                 dtMs: float64;
+                                 env, phaseDeg, hz: var openArray[float64];
+                                 ws: var Workspace; floorDb = -60.0)
+```
+
+The envelope, phase in (−180°, 180°], and instantaneous Hz from one Hilbert transform. Phase is NaN at zero envelope. Frequency is the circular mean of the two adjacent one-sample steps around the sample, in (−π, π] before conversion to Hz. A clean tone reads from 0 to +Nyquist. Noise or a second component near Nyquist can make the two steps differ. The circular mean accounts for the wrap, and the reading is only as good as the phase is. It is positive for `cos(2πft)` with `f > 0`. A negative value means that the phase runs backwards. Frequency is NaN at the first and last samples and where the sample or either neighbour has envelope zero or below `peak·10^(floorDb/20)`. A zero trace gives all NaN frequencies. Supply a finite positive `dtMs` in ms, three float64 outputs of length `x.len`, and a workspace reserved to `hp.workspaceSize`. Nothing allocates. `floorDb = -Inf` turns the floor off.
+
+Raises nothing.
+
+## processSEG/fft/plan
+
+[Module doc comments](../src/processSEG/fft/plan.nim)
+
+### `fftLanes`
+
+```nim fragment
+fftLanes = 8
+```
+
+Most traces a batched transform runs side by side. `lanesFor` picks the width of a length and never returns more than this. Eight float32 lanes fill one AVX2 register.
+
+### `lanesFor`
+
+```nim fragment
+func lanesFor(nfft: int; T: typedesc[SampleType]): int
+```
+
+Traces a batched transform of length `nfft` runs side by side, never more than `fftLanes`.
+
+Eight lanes fill one AVX2 register and are fastest while the streams fit the cache. On long transforms they do not, and a narrower batch is faster (measured, one core, `-d:danger --opt:speed`): float64 at 8 lanes is 12% slower than 4 at 65536, 47% at 131072, and 175% slower than 2 at 262144; float32 is 34% slower than 4 at 262144. So float32 stays at 8 below 262144 and drops to 4; float64 stays at 8 below 65536, drops to 4 below 262144, then to 2. An optimised build does not give the same bits at every width: the C compiler contracts multiply-adds per width.
+
+Raises nothing.
+
+### `FftPlan`
+
+```nim fragment
+FftPlan[T] = object
+```
+
+A real FFT of one length; see the module documentation.
+
+### `isFastLen`
+
+```nim fragment
+func isFastLen(n: int): bool
+```
+
+`n ≥ 1` has no prime factor other than 2, 3 and 5.
+
+Raises nothing.
+
+### `nextFastLen`
+
+```nim fragment
+func nextFastLen(n: int; even = true): int
+```
+
+The smallest 2·3·5-smooth length `≥ max(n, 1)`, and even unless `even` is false. An even length runs a complex FFT of half the length, so it is about twice as fast as an odd one near it (2048 against 2025 for 2001).
+
+Raises nothing.
+
+### `initFftPlan`
+
+```nim fragment
+proc initFftPlan(T: typedesc[SampleType]; n: int): FftPlan[T]
+```
+
+A plan for real sequences of length `n`. Raises `ValueError` unless `n` is 2·3·5-smooth (`isFastLen`); use `nextFastLen` to pad up to one.
+
+### `len`
+
+```nim fragment
+func len[T](p: FftPlan[T]): int
+```
+
+The real length `n`.
+
+Raises nothing.
+
+### `lanesFor`
+
+```nim fragment
+func lanesFor[T: SampleType](p: FftPlan[T]): int
+```
+
+Number of traces per default batched transform for this plan's length and sample type. See `lanesFor(nfft, T)` for the widths.
+
+Raises nothing.
+
+### `bins`
+
+```nim fragment
+func bins[T](p: FftPlan[T]): int
+```
+
+The number of spectrum bins, `n div 2 + 1`.
+
+Raises nothing.
+
+### `workspaceSize`
+
+```nim fragment
+func workspaceSize[T](p: FftPlan[T]; batched = true): WorkspaceSize
+```
+
+The scratch one transform needs: two complex work buffers, of `fftLanes` lanes for the batched path (`forwardLanes`, `inverseLanes`; this also covers the one-trace path) or of one lane (`batched = false`, enough for `forward` and `inverse` only), plus the gaps that keep their four arrays out of each other's cache sets.
+
+Raises nothing.
+
+### `forward`
+
+```nim fragment
+proc forward[T: SampleType](p: FftPlan[T]; x: openArray[T];
+                            re, im: var openArray[T]; ws: var Workspace)
+```
+
+Computes the unscaled spectrum of one trace. Requires `p.len` input samples, `p.bins` values per output, and `p.workspaceSize(batched = false)` scratch. An incorrect array length raises `AssertionDefect`.
+
+Raises nothing.
+
+### `inverse`
+
+```nim fragment
+proc inverse[T: SampleType](p: FftPlan[T]; re, im: openArray[T];
+                            x: var openArray[T]; ws: var Workspace)
+```
+
+The trace of a spectrum from `forward`, scaled by `1/n`; lengths as for `forward`. `re` and `im` are not changed.
+
+Raises nothing.
+
+### `forwardLanes`
+
+```nim fragment
+proc forwardLanes[T: SampleType](p: FftPlan[T]; lanes: int; x: openArray[T];
+                                 re, im: var openArray[T]; ws: var Workspace)
+```
+
+Computes unscaled spectra of interleaved traces, with SIMD across traces. Use 1, 2, 4 or 8 lanes, up to `fftLanes`. Sample or bin `i` of lane `l` is at `i * lanes + l`. An incorrect width or length raises `AssertionDefect`. Use `p.len * lanes` input values, `p.bins * lanes` values per output, and `p.workspaceSize` scratch.
+
+Raises nothing.
+
+### `inverseLanes`
+
+```nim fragment
+proc inverseLanes[T: SampleType](p: FftPlan[T]; lanes: int;
+                                 re, im: openArray[T]; x: var openArray[T];
+                                 ws: var Workspace)
+```
+
+The traces of `lanes` interleaved spectra, scaled by `1/n`; lengths and lane layout, scratch and checks as for `forwardLanes`.
+
+Raises nothing.
+
+### `forwardLanes`
+
+```nim fragment
+proc forwardLanes[T: SampleType](p: FftPlan[T]; x: openArray[T];
+                                 re, im: var openArray[T]; ws: var Workspace)
+```
+
+Unscaled spectra of `lanesFor(p)` interleaved traces: `x.len == p.len · lanesFor(p)`, `re.len == im.len == p.bins · lanesFor(p)`. `ws` must hold `p.workspaceSize`.
+
+Raises nothing.
+
+### `inverseLanes`
+
+```nim fragment
+proc inverseLanes[T: SampleType](p: FftPlan[T]; re, im: openArray[T];
+                                 x: var openArray[T]; ws: var Workspace)
+```
+
+The traces of `lanesFor(p)` interleaved spectra, scaled by `1/n`; lengths as for `forwardLanes`.
+
+Raises nothing.
+
+### `gatherLanes`
+
+```nim fragment
+proc gatherLanes[T: SampleType](b: RowBlock[T]; first: int; x: var openArray[T];
+                                lanes = fftLanes)
+```
+
+Interleaves rows `first ..< first + lanes` of `b` into the lane buffer `x` (`x.len = n · lanes`; `lanes` is 1, 2, 4 or 8 and not above `fftLanes`): each row's first `min(n, b.cols)` samples, zero after them, and zero lanes for rows past `b.len`. An `AssertionDefect` for a bad `lanes`, a negative `first`, or an `x.len` that is not a multiple of `lanes`.
+
+Raises nothing.
+
+### `scatterLanes`
+
+```nim fragment
+proc scatterLanes[T: SampleType](x: openArray[T]; b: RowBlock[T]; first: int;
+                                 lanes = fftLanes)
+```
+
+The reverse of `gatherLanes`: writes lane `l` of `x` to row `first + l` of `b` (rows past `b.len` are skipped), its first `min(n, b.cols)` samples. Checks as for `gatherLanes`.
+
+Raises nothing.
+
+## processSEG/fft/spectrogram
+
+[Module doc comments](../src/processSEG/fft/spectrogram.nim)
+
+### `SpectrogramPlan`
+
+```nim fragment
+SpectrogramPlan[T] = object
+```
+
+The short-time Fourier amplitudes of traces of up to `samples` samples; see the module documentation.
+
+### `initSpectrogramPlan`
+
+```nim fragment
+proc initSpectrogramPlan(T: typedesc[SampleType]; windowLen, hop: int;
+                         dtMs: float64; samples: int; nfft = 0): SpectrogramPlan[
+    T]
+```
+
+Hann frames of `windowLen` samples centred on columns 0, `hop`, `2 * hop`, and so on, for traces of up to `samples` samples at `dtMs` ms. Frames are zero padded to `nfft` (0: the next power of two of the window). Raises `ValueError` for `windowLen < 2`, `hop < 1`, `samples < 1`, a `dtMs` that is not finite and positive, or an `nfft` below the window or not 2·3·5-smooth.
+
+### `frames`
+
+```nim fragment
+func frames[T](sg: SpectrogramPlan[T]): int
+```
+
+Number of frames, `(samples - 1) div hop + 1`.
+
+Raises nothing.
+
+### `bins`
+
+```nim fragment
+func bins[T](sg: SpectrogramPlan[T]): int
+```
+
+The bins of a frame, `nfft div 2 + 1`.
+
+Raises nothing.
+
+### `windowLen`
+
+```nim fragment
+func windowLen[T](sg: SpectrogramPlan[T]): int
+```
+
+The frame length in samples.
+
+Raises nothing.
+
+### `hop`
+
+```nim fragment
+func hop[T](sg: SpectrogramPlan[T]): int
+```
+
+The samples between two frames' centres.
+
+Raises nothing.
+
+### `nfft`
+
+```nim fragment
+func nfft[T](sg: SpectrogramPlan[T]): int
+```
+
+The FFT length.
+
+Raises nothing.
+
+### `samples`
+
+```nim fragment
+func samples[T](sg: SpectrogramPlan[T]): int
+```
+
+The longest trace the plan takes.
+
+Raises nothing.
+
+### `dtMs`
+
+```nim fragment
+func dtMs[T](sg: SpectrogramPlan[T]): float64
+```
+
+The sample interval in ms.
+
+Raises nothing.
+
+### `frameCol`
+
+```nim fragment
+func frameCol[T](sg: SpectrogramPlan[T]; frame: int): int
+```
+
+The trace column frame `frame` is centred on, `frame·hop`.
+
+Raises nothing.
+
+### `binHz`
+
+```nim fragment
+func binHz[T](sg: SpectrogramPlan[T]; k: int): float64
+```
+
+The frequency of bin `k`, Hz.
+
+Raises nothing.
+
+### `amplitudesFinite`
+
+```nim fragment
+func amplitudesFinite(x: ptr UncheckedArray[float64]; n: int): bool
+```
+
+Whether the `n` amplitudes starting at `x` are all finite. Used by both forms of `averageSpectrogramInto`.
+
+Raises nothing.
+
+### `workspaceSize`
+
+```nim fragment
+func workspaceSize[T](sg: SpectrogramPlan[T]): WorkspaceSize
+```
+
+The scratch `spectrogramInto` needs.
+
+Raises nothing.
+
+### `spectrogramInto`
+
+```nim fragment
+proc spectrogramInto[T: SampleType](sg: SpectrogramPlan[T]; x: openArray[T];
+                                    amp: var openArray[float64];
+                                    ws: var Workspace)
+```
+
+The amplitudes of every frame of `x` (at most `samples` values, zeros after it) into `amp` (`frames·bins` values, frame after frame: bin `k` of frame `i` is `amp[i·bins + k]`). Scales the modulus by the sum of the Hann weights that overlap the trace, and doubles positive-frequency bins except Nyquist. An empty frame gives zeros. A bin-centred tone reads its amplitude, up to leakage from its mirror frequency. Reserve `sg.workspaceSize`. Invalid lengths raise `AssertionDefect`.
+
+Raises nothing.
+
+### `averagedRow`
+
+```nim fragment
+func averagedRow[T: SampleType](x: ptr UncheckedArray[T]; n: int): bool
+```
+
+Whether the `n` input samples starting at `x` pass the pre-transform check in `averageSpectrogramInto`. A float64 row that `leavesFloat64Range` flags is left out (not summed, not counted, no FFT): a NaN, an infinity, a subnormal, or a nonzero magnitude below 1e-100 or above 1e140. A float32 row is kept here. A non-finite spectrogram is still dropped afterwards.
+
+Raises nothing.
+
+### `averageWorkspace`
+
+```nim fragment
+func averageWorkspace[T](sg: SpectrogramPlan[T]): WorkspaceSize
+```
+
+Scratch for the serial `averageSpectrogramInto`, including `workspaceSize` and `frames * bins` float64 amplitudes for one trace.
+
+Raises nothing.
+
+### `averageSpectrogramInto`
+
+```nim fragment
+proc averageSpectrogramInto[T: SampleType](sg: SpectrogramPlan[T];
+    b: RowBlock[T]; meta: ChunkMeta; amp: var openArray[float64];
+    ws: var Workspace; rows = 0 .. high(int); stop: StopCheck = nil): int
+```
+
+The power average of `spectrogramInto` over the live rows of `b` in `rows` (clipped to the block), into `amp` (`frames·bins` values, the same layout and scale). A float64 row is skipped before the transform if it contains a live sample that is NaN, infinite, subnormal, or has a nonzero magnitude outside 1e-100..1e140. Rows with nonfinite spectrograms and rows without live samples are skipped too. Returns the rows used. With none, `amp` is all zero. `stop` (nil: never) is asked once per live row that has a sample, never per sample; true abandons the job and returns `Stopped`, and `amp` is then unspecified. The plan is unchanged and the workspace stays usable. Raises `ValueError` if the row counts or interval differ, or a live row exceeds `sg.samples`. An incorrect output length or a workspace smaller than `averageWorkspace` raises `AssertionDefect`. Nothing allocates.
+
+### `averageSpectrogramInto`
+
+```nim fragment
+proc averageSpectrogramInto[T: SampleType](sg: SpectrogramPlan[T];
+    samples: Tensor[T]; meta: ChunkMeta; amp: var openArray[float64];
+    ws: var Workspace; rows = 0 .. high(int); stop: StopCheck = nil): int
+```
+
+`averageSpectrogramInto` on a `[rows, cols]` tensor. Returns the rows used, or `Stopped` when `stop` abandons (`amp` then unspecified). The plan and the workspace stay usable.
+
+## processSEG/fft/spectrum
+
+[Module doc comments](../src/processSEG/fft/spectrum.nim)
+
+### `SpectrumPlan`
+
+```nim fragment
+SpectrumPlan[T] = object
+```
+
+A windowed amplitude spectrum of one window length; see the module documentation.
+
+### `DbReference`
+
+```nim fragment
+DbReference = enum
+  dbPeak,                   ## the largest amplitude of the spectrum
+  dbAbsolute                 ## `refAmplitude` in sample units, 1 by default
+```
+
+The 0 dB level of `toDbInto`.
+
+### `initSpectrumPlan`
+
+```nim fragment
+proc initSpectrumPlan(T: typedesc[SampleType]; dtMs: float64; windowLen: int;
+                      taperFraction = 0.1; nfft = 0; demean = true): SpectrumPlan[
+    T]
+```
+
+A spectrum of windows of `windowLen` samples at `dtMs` ms. Subtracts the mean when `demean` is true, uses a Tukey taper over `taperFraction` (0..0.5) of each end, and zero-pads to `nfft` (0: `nextPowerOfTwo(windowLen)`). Raises `ValueError` for `windowLen < 1`, a `dtMs` that is not finite and positive, a taper fraction outside 0 .. 0.5, or an `nfft` shorter than the window or not 2·3·5-smooth.
+
+### `sides`
+
+```nim fragment
+func sides[T](sp: SpectrumPlan[T]; k: int): float64
+```
+
+The one-sided factor of bin `k`. Returns 1 at 0 Hz and at Nyquist (an even FFT length), and 2 elsewhere.
+
+### `bins`
+
+```nim fragment
+func bins[T](sp: SpectrumPlan[T]): int
+```
+
+The number of frequency bins, `nfft div 2 + 1`.
+
+Raises nothing.
+
+### `windowLen`
+
+```nim fragment
+func windowLen[T](sp: SpectrumPlan[T]): int
+```
+
+The window length in samples.
+
+Raises nothing.
+
+### `dtMs`
+
+```nim fragment
+func dtMs[T](sp: SpectrumPlan[T]): float64
+```
+
+The sample interval in ms.
+
+Raises nothing.
+
+### `nfft`
+
+```nim fragment
+func nfft[T](sp: SpectrumPlan[T]): int
+```
+
+The FFT length (the window plus zero padding).
+
+Raises nothing.
+
+### `binHz`
+
+```nim fragment
+func binHz[T](sp: SpectrumPlan[T]; k: int): float64
+```
+
+The frequency of bin `k`, in Hz: `k / (nfft·dt)`.
+
+Raises nothing.
+
+### `workspaceSize`
+
+```nim fragment
+func workspaceSize[T](sp: SpectrumPlan[T]): WorkspaceSize
+```
+
+The scratch of `averageAmplitudeInto`, which also covers `amplitudeInto`.
+
+Raises nothing.
+
+### `amplitudePhaseInto`
+
+```nim fragment
+proc amplitudePhaseInto[T: SampleType](re, im: openArray[T];
+                                       amp, phase: var openArray[T])
+```
+
+The modulus and the phase (radians, `arctan2(im, re)`, in −π .. π) of each bin of a spectrum from `forward`, unscaled. All four have the same length (an `AssertionDefect` otherwise).
+
+Raises nothing.
+
+### `toDbInto`
+
+```nim fragment
+proc toDbInto(amp: openArray[float64]; db: var openArray[float64];
+              reference = dbPeak; floorDb = -120.0; refAmplitude = 1.0)
+```
+
+`20·log10(amp / ref)` per bin (module documentation), clamped below at `floorDb`. With `dbAbsolute`, 0 dB is an amplitude of `refAmplitude` (1 by default). `dbPeak` uses the largest finite positive amplitude and ignores `refAmplitude`. NaN and nonpositive amplitudes map to the floor, as does every bin when there is no positive reference. With a finite positive reference, positive infinity maps to positive infinity. `amp` and `db` have the same length (an `AssertionDefect` otherwise).
+
+Raises nothing.
+
+### `unwrapPhaseInto`
+
+```nim fragment
+proc unwrapPhaseInto(phaseDeg: openArray[float64]; shown: openArray[bool];
+                     dst: var openArray[float64])
+```
+
+Unwraps `phaseDeg` along the bins `shown` marks, into `dst` (all three the same length; an `AssertionDefect` otherwise). A bin that is not shown, or whose phase is not finite, is a gap: `dst` is NaN there, and the gap is not crossed — the next shown finite bin is unwrapped from the last drawn value, not from the bins in between. A step of more than 180° from that value is brought back by ±360° until it is in (−180, 180]. The first drawn bin is copied as it is. Nothing allocates.
+
+Raises nothing.
+
+### `circularMeanDeg`
+
+```nim fragment
+func circularMeanDeg(angles: openArray[float64]): tuple[
+    meanDeg, resultant: float64]
+```
+
+The circular mean of `angles` (degrees) and the mean resultant length, from the sum of their unit vectors: `meanDeg` is its argument in (−180, 180], and `resultant` is its length over the count, 0 (opposite angles) to 1 (all equal). A plain mean of wrapped angles is wrong near ±180°. NaN angles are left out; an angle that is infinite counts as NaN. With none left (an empty or all-NaN input) the result is `(NaN, 0)`. When the unit vectors cancel (both sums under `1e-12`, as for opposite angles) the direction is undefined: `meanDeg` is NaN and `resultant` is the (near zero) length. Nothing allocates.
+
+Raises nothing.
+
+### `removeDelayInto`
+
+```nim fragment
+proc removeDelayInto(unwrapped, hz: openArray[float64]; shown: openArray[bool];
+                     dst: var openArray[float64]): float64
+```
+
+Removes the least-squares line `p = a + b·f` from the drawn finite bins of an unwrapped phase (`unwrapped` degrees, `hz` the frequency of each bin), into `dst`: `dst = p − (a + b·f)` there and NaN elsewhere. Returns the delay in ms, `−b·1000/360` (a delay of τ ms is a slope of `−360·τ/1000` degrees per Hz). NaN, and `dst` all NaN, when fewer than two bins are drawn and finite, or the absolute normal-equation denominator is below `1e-12·max(1, Σf²)` (a fit the frequencies do not determine). All four have the same length (an `AssertionDefect` otherwise). Nothing allocates.
+
+Raises nothing.
+
+### `amplitudeInto`
+
+```nim fragment
+proc amplitudeInto[T: SampleType](sp: SpectrumPlan[T]; x: openArray[T];
+                                  amp, phase: var openArray[T];
+                                  ws: var Workspace)
+```
+
+The scaled amplitude (module documentation) and the phase (radians) of one window of a trace. Uses at most the first `windowLen` samples and zero-pads a shorter input. A nonfinite window sum gives NaN amplitudes. Both outputs need `bins` values (an `AssertionDefect` otherwise). `ws` must hold `sp.workspaceSize`.
+
+Raises nothing.
+
+### `addPowerRows`
+
+```nim fragment
+proc addPowerRows[T: SampleType](sp: SpectrumPlan[T]; b: RowBlock[T];
+                                 meta: ChunkMeta; firstCol, row0, row1: int;
+                                 acc: var openArray[float64]; ws: var Workspace): int
+```
+
+Adds the scaled power of rows `row0 .. row1` into `acc` (`bins` values), in row order: each kept row contributes `(re² + im²) / Σw²`, the same quantity `averageAmplitudeInto` sums. Returns how many were added. A row that is not live, that has no live sample past `firstCol`, or whose window holds a NaN or an infinite sample is left out (`acc` unchanged for that row). `ws` must hold `sp.workspaceSize`. Exported for the pool form, which sums fixed batches with this and averages them itself. For a nonempty range, supply valid row indices and a nonnegative `firstCol`. An incorrect `acc` length raises `AssertionDefect`.
+
+Raises nothing.
+
+### `averageAmplitudeInto`
+
+```nim fragment
+proc averageAmplitudeInto[T: SampleType](sp: SpectrumPlan[T]; b: RowBlock[T];
+    meta: ChunkMeta; firstCol: int; amp: var openArray[float64];
+    ws: var Workspace; rows = 0 .. high(int)): int
+```
+
+The power-averaged amplitude spectrum (module documentation) of the window `firstCol ..< firstCol + windowLen` of the live rows of `b` in `rows` (clipped to the block), into `amp` (`bins` values). Returns the number of rows averaged. Skips windows with no live samples or with a nonfinite input sum, including NaN and infinite samples. With no rows, `amp` is all zero. The one-sided scale reports the amplitude of a bin-centred tone, up to leakage from its mirror frequency. `ws` must hold `sp.workspaceSize`. Raises `ValueError` when `b` does not match `meta`, its rows' interval is not the plan's, or for a negative `firstCol`; an `amp.len != bins` is an `AssertionDefect`, as in the other spectrum procs. No sample of `b` changes.
+
+### `averageAmplitudeInto`
+
+```nim fragment
+proc averageAmplitudeInto[T: SampleType](sp: SpectrumPlan[T];
+    samples: Tensor[T]; meta: ChunkMeta; firstCol: int;
+    amp: var openArray[float64]; ws: var Workspace; rows = 0 .. high(int)): int
+```
+
+`averageAmplitudeInto` on a `[rows, cols]` tensor (C-contiguous; raises `ValueError` otherwise).
+
+### `SpectrumAccumulator`
+
+```nim fragment
+SpectrumAccumulator[T] = object
+```
+
+A power sum of `averageAmplitudeInto` over several calls, so a spectrum panel can average windows the caller feeds one block at a time. Build it with `initSpectrumAccumulator`.
+
+### `initSpectrumAccumulator`
+
+```nim fragment
+proc initSpectrumAccumulator(T: typedesc[SampleType]; dtMs: float64;
+                             windowLen: int; nfft = 0; taperFraction = 0.1;
+                             demean = true): SpectrumAccumulator[T]
+```
+
+An accumulator of windows of `windowLen` samples at `dtMs`, with the same taper, padding and demean as `initSpectrumPlan`. Raises `ValueError` as that does. Allocates the power sum; `add` does not.
+
+### `bins`
+
+```nim fragment
+func bins[T](acc: SpectrumAccumulator[T]): int
+```
+
+The number of frequency bins.
+
+Raises nothing.
+
+### `windowLen`
+
+```nim fragment
+func windowLen[T](acc: SpectrumAccumulator[T]): int
+```
+
+The window length in samples.
+
+Raises nothing.
+
+### `nfft`
+
+```nim fragment
+func nfft[T](acc: SpectrumAccumulator[T]): int
+```
+
+The FFT length.
+
+Raises nothing.
+
+### `dtMs`
+
+```nim fragment
+func dtMs[T](acc: SpectrumAccumulator[T]): float64
+```
+
+The sample interval in ms.
+
+Raises nothing.
+
+### `binHz`
+
+```nim fragment
+func binHz[T](acc: SpectrumAccumulator[T]; k: int): float64
+```
+
+The frequency of bin `k`, in Hz.
+
+Raises nothing.
+
+### `used`
+
+```nim fragment
+func used[T](acc: SpectrumAccumulator[T]): int
+```
+
+The rows added so far.
+
+Raises nothing.
+
+### `workspaceSize`
+
+```nim fragment
+func workspaceSize[T](acc: SpectrumAccumulator[T]): WorkspaceSize
+```
+
+The scratch `add` needs (the plan's).
+
+Raises nothing.
+
+### `clear`
+
+```nim fragment
+proc clear[T](acc: var SpectrumAccumulator[T])
+```
+
+Resets the power sum and the count of rows used.
+
+Raises nothing.
+
+### `add`
+
+```nim fragment
+proc add[T: SampleType](acc: var SpectrumAccumulator[T]; b: RowBlock[T];
+                        meta: ChunkMeta; firstCol: int; ws: var Workspace;
+                        rows = 0 .. high(int)): int
+```
+
+Adds the window `averageAmplitudeInto` would average, as `amp²·rows`, to the power sum. Returns the rows added (0 when the window has none). The same `ValueError`s as `averageAmplitudeInto`. `ws` must hold `acc.workspaceSize`. Nothing allocates.
+
+### `add`
+
+```nim fragment
+proc add[T: SampleType](acc: var SpectrumAccumulator[T]; samples: Tensor[T];
+                        meta: ChunkMeta; firstCol: int; ws: var Workspace;
+                        rows = 0 .. high(int)): int
+```
+
+Adds a window from a C-contiguous `[rows, cols]` tensor. Uses the same row selection, workspace and checks as the `RowBlock` overload.
+
+### `amplitudesInto`
+
+```nim fragment
+proc amplitudesInto[T](acc: SpectrumAccumulator[T]; dst: var openArray[float64])
+```
+
+`sqrt(power / used)` into `dst` (`bins` values; an `AssertionDefect` otherwise): the power-averaged amplitude, on the same scale as `averageAmplitudeInto` (a sinusoid of amplitude A on a bin reads A). All zero when nothing has been added.
+
+Raises nothing.
+
+## processSEG/filescales
+
+[Module doc comments](../src/processSEG/filescales.nim)
+
+### `ScaleGroup`
+
+```nim fragment
+ScaleGroup = object
+  first*: int                ## The first of them.
+  count*: int                ## How many of the traces asked about.
+  channelSet*: int           ## The 0-based SEG-D channel set; -1 for SEG-Y and SEG-2.
+  fields*: seq[(string, float64)] ## The header values as read, named as parseSEG names them
+                                  ## (`trace.transductionMantissa`, `ext1.physicalUnit`; channel set
+                                  ## descriptor fields as `cs.<field>`, the Sensor Info block as
+                                  ## `sensorInfo.<field>`); NaN where the trace has no such field.
+  scale*: FileScale          ## What `fileScalesInto` makes of them.
+  reason*: string            ## Why contradictory headers give no scale. Empty otherwise.
+```
+
+Traces whose scale headers hold the same values (`scaleReport`).
+
+### `fileScalesInto`
+
+```nim fragment
+proc fileScalesInto(f: SeismicFile; traces: openArray[int];
+                    dst: var openArray[FileScale])
+```
+
+Writes one `FileScale` per trace from the file headers. SEG-D uses the MP factor, Rev 3 descale and Sensor Info STY (assumed mV per physical unit). SEG-Y uses bytes 169–170 and 203–212. A count is 2 to the power of minus the trace weighting factor in the stated unit. When the trace value unit is Pa, m/s, m/s² or N, a finite nonzero transduction constant in another of those units, or in the same unit with a value other than 1, gives an unset scale. `scaleReport` explains the contradiction. All-zero SEG-Y headers also yield an unknown scale. SEG-2 uses DESCALING_FACTOR and STACK. Allocates scratch for the headers. Raises `ValueError` for a destination length different from the trace list, or a trace index outside the file.
+
+Raises ValueError, SegTruncatedError, IOError.
+
+### `fileScalesInto`
+
+```nim fragment
+proc fileScalesInto(f: SeismicFile; traces: Slice[int];
+                    dst: var openArray[FileScale])
+```
+
+`fileScalesInto` for a range of traces.
+
+Raises ValueError, SegTruncatedError, IOError.
+
+### `fileScalesInto`
+
+```nim fragment
+proc fileScalesInto(f: SeismicFile; rows: TraceRows;
+                    dst: var openArray[FileScale])
+```
+
+`fileScalesInto` for the traces of a view (a prefetch chunk's `rows`), one per row.
+
+Raises ValueError, SegTruncatedError, IOError.
+
+### `scaleReport`
+
+```nim fragment
+proc scaleReport(f: SeismicFile; traces: Slice[int]): seq[ScaleGroup]
+```
+
+What the headers of `traces` say about their scale, grouped: one `ScaleGroup` per distinct combination of channel set, header values and resulting `FileScale`, in order of first appearance, with the raw values (`fields`) to check against a recorder's documentation or a sensor's spec sheet before calibrating. Includes gain fields for SEG-Y (bytes 119–124) and SEG-2 (FIXED_GAIN), and the SEG-D format code. `reason` explains conflicting SEG-Y headers. Costs a header read per trace: ask about a record, not a whole survey. Raises `ValueError` for traces outside the file or a closed file.
+
+Raises ValueError, IOError, SegTruncatedError.
+
+### `scaleReport`
+
+```nim fragment
+proc scaleReport(f: SeismicFile): seq[ScaleGroup]
+```
+
+`scaleReport` of every trace of the file.
+
+Raises ValueError, IOError, SegTruncatedError.
+
+### `$`
+
+```nim fragment
+func `$`(g: ScaleGroup): string
+```
+
+Formats the traces, channel set, header values, scale and any reason the scale is unset on one line, e.g. `"3 traces from 1, channel set 1: cs.mpFactor = -10, ext1.sensorType = 2 → 9.76562e-07 V/count, no sensitivity"`.
+
+Raises nothing.
+
+### `segyUnitOverrides`
+
+```nim fragment
+proc segyUnitOverrides(unit: AmplitudeUnit): seq[HeaderOverride]
+```
+
+Returns SEG-Y trace header overrides for parseSEG's `writeTrace`. Sets the trace value unit (bytes 203–204) to Pa 1, V 2, m/s 6, m/s² 7, N 8 or `auRecorded` 0, and zeros the weighting factor (169–170) and transduction fields (205–212). `fileScalesInto` interprets the resulting pressure, velocity, acceleration and force traces as physical at scale one, voltage traces as volts at scale one, and `auRecorded` as unknown.
+
+Raises nothing.
+
+## processSEG/filter/apply
+
+[Module doc comments](../src/processSEG/filter/apply.nim)
+
+### `FilterPlan`
+
+```nim fragment
+FilterPlan[T] = object
+```
+
+A zero-phase filter for traces of up to `samples` samples; see the module documentation.
+
+### `initFilterPlan`
+
+```nim fragment
+proc initFilterPlan(T: typedesc[SampleType]; spec: FilterSpec; dtMs: float64;
+                    samples: int; trend = trLinear): FilterPlan[T]
+```
+
+A plan applying `spec` to traces of up to `samples` samples at `dtMs` ms. With `trLinear` and a response below 0.5 at DC before explicit DC suppression, uses zero padding of `min(L, samples)` per side. Otherwise uses tapered odd reflections of `L` samples, with zero space between the wrapped ends. Here `L` is `requiredMargin`. Raises `ValueError` for an invalid response or sample interval (see `validate`), `samples < 1`, or a response too narrow to design (see `impulseLength`).
+
+### `requiredMargin`
+
+```nim fragment
+func requiredMargin[T](plan: FilterPlan[T]): int
+```
+
+The samples a zoom window needs on each side: the impulse length `L`.
+
+Raises nothing.
+
+### `samples`
+
+```nim fragment
+func samples[T](plan: FilterPlan[T]): int
+```
+
+The longest trace the plan takes.
+
+Raises nothing.
+
+### `nfft`
+
+```nim fragment
+func nfft[T](plan: FilterPlan[T]): int
+```
+
+FFT length. At least `samples + 2 * min(L, samples)` with zero padding, or `samples + 4 * L` with reflection, for `L = requiredMargin`.
+
+Raises nothing.
+
+### `spec`
+
+```nim fragment
+func spec[T](plan: FilterPlan[T]): lent FilterSpec
+```
+
+The response the plan applies.
+
+Raises nothing.
+
+### `dtMs`
+
+```nim fragment
+func dtMs[T](plan: FilterPlan[T]): float64
+```
+
+The plan's sample interval in ms.
+
+Raises nothing.
+
+### `binHz`
+
+```nim fragment
+func binHz[T](plan: FilterPlan[T]): float64
+```
+
+The bin spacing of the plan's FFT, in Hz.
+
+Raises nothing.
+
+### `gainAt`
+
+```nim fragment
+func gainAt[T](plan: FilterPlan[T]; k: int): float64
+```
+
+The gain the plan applies at bin `k` (0 .. nfft div 2).
+
+### `workspaceSize`
+
+```nim fragment
+func workspaceSize[T](plan: FilterPlan[T]): WorkspaceSize
+```
+
+The scratch of `applyFilter` (block and single-trace forms).
+
+Raises nothing.
+
+### `applyFilter`
+
+```nim fragment
+proc applyFilter[T: SampleType](plan: FilterPlan[T]; x: var openArray[T];
+                                ws: var Workspace)
+```
+
+Filters one trace, `x` (its live samples, at most `plan.samples`; an `AssertionDefect` otherwise), in place. `ws` must hold `plan.workspaceSize`. An empty `x` is left as it is.
+
+Raises nothing.
+
+### `applyFilter`
+
+```nim fragment
+proc applyFilter[T: SampleType](plan: FilterPlan[T]; b: RowBlock[T];
+                                meta: ChunkMeta; ws: var Workspace)
+```
+
+Filters live samples in place, batching `lanesFor` rows at a time. Padding beyond the live samples stays intact. Reserve `plan.workspaceSize` in `ws`. Raises `ValueError`, before any sample changes, when `b` does not match `meta`, has more columns than `plan.samples`, or its rows' interval (`meta.dtMs`) is not the plan's.
+
+### `applyFilter`
+
+```nim fragment
+proc applyFilter[T: SampleType](plan: FilterPlan[T]; samples: var Tensor[T];
+                                meta: ChunkMeta; ws: var Workspace)
+```
+
+`applyFilter` on a `[rows, cols]` tensor (C-contiguous; raises `ValueError` otherwise).
+
+## processSEG/filter/design
+
+[Module doc comments](../src/processSEG/filter/design.nim)
+
+### `Corners`
+
+```nim fragment
+Corners = object
+  f1*, f2*, f3*, f4*: float64 ## Low stop, low pass, high pass, and high stop edges.
+```
+
+The corners of a cos² trapezoid in Hz. An active low ramp needs `0 ≤ f1 < f2`, and an active high ramp needs `f3 < f4 < Inf`. When both are active, `f2 ≤ f3`. Use `f1 = f2 = 0` to omit the low cut or `f3 = f4 = Inf` to omit the high cut.
+
+### `ResponseKind`
+
+```nim fragment
+ResponseKind = enum
+  rkTrapezoid,              ## cos² ramps between corners
+  rkButterworth              ## Butterworth magnitude, effective slope in dB/octave
+```
+
+The shape of a `FilterSpec`'s response.
+
+### `Notch`
+
+```nim fragment
+Notch = object
+  freqHz*, widthHz*: float64 ## Centre and full width of the notch in Hz.
+```
+
+A notch: gain 0 at `freqHz`, 1 at `freqHz ± widthHz/2`.
+
+### `FilterSpec`
+
+```nim fragment
+FilterSpec = object
+  notches*: seq[Notch]       ## Notch gains multiplied into the base response.
+  zeroDc*: bool              ## set bin 0 to 0 when applying
+  case kind*: ResponseKind
+  of rkTrapezoid:
+    corners*: Corners        ## Passband and stopband edges of the trapezoid.
+  of rkButterworth:
+    lowHz*, lowSlope*: float64 ## Low-cut corner in Hz and slope in dB/octave. 0 Hz omits it.
+    highHz*, highSlope*: float64 ## High-cut corner in Hz and slope in dB/octave. Inf omits it.
+```
+
+A zero-phase response; see the module documentation. Build it with `bandPass`, `lowCut`, `highCut` or the `butter*` procs, then optionally `withNotch` and `withZeroDc`. `initFilterPlan` validates it against the sample interval.
+
+### `energyFraction`
+
+```nim fragment
+energyFraction = 0.999
+```
+
+The fraction of the impulse response's energy `impulseLength` keeps.
+
+### `nyquistHz`
+
+```nim fragment
+func nyquistHz(dtMs: float64): float64
+```
+
+The Nyquist frequency in Hz, `500 / dtMs` for a sample interval in ms.
+
+Raises nothing.
+
+### `validate`
+
+```nim fragment
+proc validate(spec: FilterSpec; dtMs: float64)
+```
+
+Checks a response at a finite positive sample interval `dtMs` in ms. Active Butterworth corners, the trapezoid low passband edge `f2`, and notch centres must be strictly below Nyquist. The high stopband edge `f4` may equal Nyquist. Raises `ValueError` for an invalid interval, corner, slope or notch.
+
+Raises ValueError.
+
+### `bandPass`
+
+```nim fragment
+proc bandPass(c: Corners): FilterSpec
+```
+
+A cos² trapezoid band-pass (or low-cut, or high-cut; see `Corners`). Raises `ValueError` for corners out of order or without slopes.
+
+Raises ValueError.
+
+### `lowCut`
+
+```nim fragment
+proc lowCut(f1, f2: float64): FilterSpec
+```
+
+A cos² low-cut in Hz, with gain 0 through `f1` and 1 from `f2`. Set both corners to 0 to omit the low cut. An invalid pair raises `ValueError` (see `Corners`).
+
+Raises ValueError.
+
+### `highCut`
+
+```nim fragment
+proc highCut(f3, f4: float64): FilterSpec
+```
+
+A cos² high-cut in Hz, with gain 1 through `f3` and 0 from `f4`. Set both corners to Inf to omit the high cut. An invalid pair raises `ValueError` (see `Corners`).
+
+Raises ValueError.
+
+### `butterBandPass`
+
+```nim fragment
+proc butterBandPass(lowHz, highHz: float64; slopeDbPerOctave = 24.0;
+                    highSlopeDbPerOctave = NaN): FilterSpec
+```
+
+Combines Butterworth edges at `lowHz` and `highHz`, each −6 dB on its own. Slopes are effective dB/octave. A NaN high slope uses `slopeDbPerOctave` for both sides. Set `lowHz` to 0 or `highHz` to Inf to omit that edge. Raises `ValueError` for invalid corners or a nonfinite or nonpositive active slope. Use with `FilterPlan` or a compatible `IirPlan`.
+
+Raises ValueError.
+
+### `butterLowCut`
+
+```nim fragment
+proc butterLowCut(hz: float64; slopeDbPerOctave = 24.0): FilterSpec
+```
+
+A Butterworth low cut with its −6 dB corner at `hz` and an effective slope in dB/octave. Raises `ValueError` unless both are finite and positive.
+
+Raises ValueError.
+
+### `butterHighCut`
+
+```nim fragment
+proc butterHighCut(hz: float64; slopeDbPerOctave = 24.0): FilterSpec
+```
+
+A Butterworth high cut with its −6 dB corner at `hz` and an effective slope in dB/octave. Raises `ValueError` unless both are finite and positive.
+
+Raises ValueError.
+
+### `withNotch`
+
+```nim fragment
+proc withNotch(spec: sink FilterSpec; freqHz, widthHz: float64): FilterSpec
+```
+
+Adds a notch centred at `freqHz`, with unit gain at `freqHz ± widthHz/2`. Raises `ValueError` unless both frequency and width are finite and positive.
+
+Raises ValueError.
+
+### `withZeroDc`
+
+```nim fragment
+func withZeroDc(spec: sink FilterSpec): FilterSpec
+```
+
+`spec` with bin 0 set to 0 when applied (module documentation).
+
+Raises nothing.
+
+### `response`
+
+```nim fragment
+func response(spec: FilterSpec; f, dtMs: float64): float64
+```
+
+The gain of `spec` at `f` Hz (0 .. Nyquist) for samples `dtMs` apart (the Butterworth forms depend on it, the others do not), without the 0 Hz suppression of `withZeroDc`, which acts on bin 0 only.
+
+Raises nothing.
+
+### `responseInto`
+
+```nim fragment
+proc responseInto[T: SampleType](spec: FilterSpec; dtMs: float64; nfft: int;
+                                 h: var openArray[T])
+```
+
+The gain of each bin `k = 0 .. nfft div 2` of an FFT of `nfft` samples at `dtMs`, at `k/(nfft·dt)` Hz, with bin 0 set to 0 for `withZeroDc`. `h` has `nfft div 2 + 1` values (an `AssertionDefect` otherwise).
+
+Raises nothing.
+
+### `narrowestRampHz`
+
+```nim fragment
+func narrowestRampHz(spec: FilterSpec): float64
+```
+
+The width in Hz of the narrowest feature of `spec`: a cos² ramp, half a notch, or for a Butterworth edge `fc·min(1, 4/k)/2` (its transition band). `Inf` for a flat response.
+
+Raises nothing.
+
+### `impulseLength`
+
+```nim fragment
+proc impulseLength(spec: FilterSpec; dtMs: float64): int
+```
+
+The zoom margin `L` in samples per side. Measures the span containing `energyFraction` (99.9%) of the zero-phase impulse energy of each edge and notch in isolation and returns the longest span. A flat response gives 0. Each response is sampled on a grid fine enough to resolve its ramp and long enough to hold its impulse (up to 2²⁴ points), and inverted with a float64 FFT. Raises `ValueError` for a `spec` that `validate` rejects, or a response so narrow that its impulse is longer than 2²¹ samples.
+
+Raises ValueError.
+
+## processSEG/filter/edges
+
+[Module doc comments](../src/processSEG/filter/edges.nim)
+
+### `TrendRemoval`
+
+```nim fragment
+TrendRemoval = enum
+  trNone,                   ## nothing
+  trMean,                   ## the mean
+  trLinear                   ## the least-squares line (also removes the mean)
+```
+
+What is removed from a trace before it is padded and filtered (and added back after, scaled by the gain at 0 Hz).
+
+## processSEG/filter/iir
+
+[Module doc comments](../src/processSEG/filter/iir.nim)
+
+### `IirPhase`
+
+```nim fragment
+IirPhase = enum
+  ipZero,                   ## forward-backward: zero phase, gain |H|²
+  ipMinimum                  ## one causal pass: minimum phase, gain |H|
+```
+
+How an `IirPlan` runs its cascade.
+
+### `IirPlan`
+
+```nim fragment
+IirPlan[T] = object
+```
+
+A Butterworth biquad cascade for traces of up to `samples` samples; see the module documentation.
+
+### `causalEnergyFraction`
+
+```nim fragment
+causalEnergyFraction = 0.9999
+```
+
+The energy a minimum-phase margin holds. Stricter than the zero-phase `energyFraction` (0.999): all the error of a causal filter's start comes from the history before a window, and at 0.999 a zoom window was off by 2 % of its peak; at 0.9999, under 0.7 %.
+
+### `initIirPlan`
+
+```nim fragment
+proc initIirPlan(T: typedesc[SampleType]; spec: FilterSpec; dtMs: float64;
+                 samples: int; phase = ipZero; trend = trLinear): IirPlan[T]
+```
+
+A Butterworth cascade for `spec` (a `butter*` spec without notches or 0 Hz suppression) on traces of up to `samples` samples at `dtMs` ms. Minimum-phase filtering restores a removed linear trend with the cascade's DC gain and its DC slope correction. Raises `ValueError` for another spec, a slope that is not a multiple of 12 dB/octave (zero phase) or 6 (minimum phase) within 1..32 poles per active edge, `samples < 1`, or what `validate` rejects.
+
+### `requiredMargin`
+
+```nim fragment
+func requiredMargin[T](plan: IirPlan[T]): int
+```
+
+The samples a zoom window needs on each side (before it, for minimum phase): the impulse length of the spec for zero phase (its `|H|²` is the spec's response), and for minimum phase the 99.99 %-energy length of the cascade's own causal impulse (slope/6 poles ring longer).
+
+Raises nothing.
+
+### `samples`
+
+```nim fragment
+func samples[T](plan: IirPlan[T]): int
+```
+
+The longest trace the plan takes.
+
+Raises nothing.
+
+### `dtMs`
+
+```nim fragment
+func dtMs[T](plan: IirPlan[T]): float64
+```
+
+The plan's sample interval in ms.
+
+Raises nothing.
+
+### `phase`
+
+```nim fragment
+func phase[T](plan: IirPlan[T]): IirPhase
+```
+
+Zero or minimum phase.
+
+Raises nothing.
+
+### `order`
+
+```nim fragment
+func order[T](plan: IirPlan[T]): int
+```
+
+The number of poles of one pass.
+
+Raises nothing.
+
+### `spec`
+
+```nim fragment
+func spec[T](plan: IirPlan[T]): lent FilterSpec
+```
+
+The spec the plan was designed from.
+
+Raises nothing.
+
+### `magnitudeAt`
+
+```nim fragment
+func magnitudeAt[T](plan: IirPlan[T]; f: float64): float64
+```
+
+The gain the plan applies at `f` Hz, from its sections: `|H|` for minimum phase, `|H|²` for zero phase.
+
+Raises nothing.
+
+### `iirLanes`
+
+```nim fragment
+iirLanes = 24
+```
+
+Traces per batch of the block form: a block of `iirLanes` live rows (or a multiple) fills every batch.
+
+### `workspaceSize`
+
+```nim fragment
+func workspaceSize[T](plan: IirPlan[T]): WorkspaceSize
+```
+
+The scratch of `applyFilter` (block and single-trace forms).
+
+Raises nothing.
+
+### `applyFilter`
+
+```nim fragment
+proc applyFilter[T: SampleType](plan: IirPlan[T]; x: var openArray[T];
+                                ws: var Workspace)
+```
+
+Filters one trace, `x` (its live samples, at most `plan.samples`; an `AssertionDefect` otherwise), in place. `ws` must hold `plan.workspaceSize`. An empty `x` is left as it is.
+
+Raises nothing.
+
+### `applyFilter`
+
+```nim fragment
+proc applyFilter[T: SampleType](plan: IirPlan[T]; b: RowBlock[T];
+                                meta: ChunkMeta; ws: var Workspace)
+```
+
+Filters the live rows of `b` in place, each to its live length, `iirLanes` rows at a time (module documentation). `ws` must hold `plan.workspaceSize`. Raises `ValueError`, before any sample changes, when `b` does not match `meta`, has more columns than `plan.samples`, or its rows' interval (`meta.dtMs`) is not the plan's.
+
+### `applyFilter`
+
+```nim fragment
+proc applyFilter[T: SampleType](plan: IirPlan[T]; samples: var Tensor[T];
+                                meta: ChunkMeta; ws: var Workspace)
+```
+
+`applyFilter` on a `[rows, cols]` tensor (C-contiguous; raises `ValueError` otherwise).
+
+## processSEG/gain/curves
+
+[Module doc comments](../src/processSEG/gain/curves.nim)
+
+### `GainKnot`
+
+```nim fragment
+GainKnot = object
+  tMs*: float64              ## Time, ms.
+  dB*: float64               ## Gain, dB.
+```
+
+A point of a `knotGain` curve.
+
+### `GainCurveKind`
+
+```nim fragment
+GainCurveKind = enum
+  gcKnots,                  ## linear in dB between knots
+  gcPower,                  ## `(t / refMs)^power`
+  gcExponential              ## `dbPerS` dB per second
+```
+
+The shape of a `GainCurve`.
+
+### `GainCurve`
+
+```nim fragment
+GainCurve = object
+  case
+  of gcKnots:
+  of gcPower:
+  of gcExponential:
+```
+
+A gain against time; build it with `knotGain`, `powerGain` or `exponentialGain`, which validate it.
+
+### `GainCurvePlan`
+
+```nim fragment
+GainCurvePlan[T] = object
+```
+
+A gain curve tabulated for traces of `samples` samples at `dtMs`; see the module documentation. Build it with `initGainCurvePlan`.
+
+### `knotGain`
+
+```nim fragment
+proc knotGain(knots: openArray[GainKnot]): GainCurve
+```
+
+A gain linear in dB between `knots`, flat outside them. Raises `ValueError` unless there is at least one knot, every value is finite, and the times strictly increase.
+
+Raises ValueError.
+
+### `powerGain`
+
+```nim fragment
+proc powerGain(power: float64; refMs = 1000.0; minMs = 1.0): GainCurve
+```
+
+A gain `(max(t, minMs) / refMs)^power`: unity at `refMs`, `power = 2` for the usual spherical divergence correction. Raises `ValueError` for a `power` that is not finite, or a `refMs` or `minMs` that is not finite and positive.
+
+Raises ValueError.
+
+### `exponentialGain`
+
+```nim fragment
+proc exponentialGain(dbPerS: float64): GainCurve
+```
+
+A gain of `dbPerS` dB per second of time, 0 dB at `t = 0`. Raises `ValueError` for a `dbPerS` that is not finite.
+
+Raises ValueError.
+
+### `kind`
+
+```nim fragment
+func kind(c: GainCurve): GainCurveKind
+```
+
+The curve's shape.
+
+Raises nothing.
+
+### `gainDbAt`
+
+```nim fragment
+func gainDbAt(c: GainCurve; tMs: float64): float64
+```
+
+The gain at `tMs`, in dB. NaN for a NaN time, or for a default (unbuilt) curve.
+
+Raises nothing.
+
+### `factorAt`
+
+```nim fragment
+func factorAt(c: GainCurve; tMs: float64): float64
+```
+
+The amplitude factor at `tMs`, `10^(gainDbAt / 20)` (computed directly for `powerGain`, so it does not round-trip through dB).
+
+Raises nothing.
+
+### `heldGain`
+
+```nim fragment
+proc heldGain(curve: GainCurve; untilMs: float64; step = 1.02): GainCurve
+```
+
+Returns a knot curve held at the gain at `untilMs` for all later times. It is also flat before its first knot. For an exponential, the knots are at 0 and `untilMs`. For a power curve, it approximates the original with times starting at `minMs` and multiplied by `step` up to `untilMs`. With `step = 1.02` and power 2, the interpolation is within 0.001 dB. If `untilMs <= minMs`, the result is a single knot. For a knot curve, keeps knots before `untilMs` and adds a knot at `untilMs`.
+
+Raises `ValueError` when `untilMs` is not finite and positive, `step` is not finite and greater than 1, the curve was not built, or a power curve would need more than 100_000 knots.
+
+Raises ValueError.
+
+### `initGainCurvePlan`
+
+```nim fragment
+proc initGainCurvePlan(T: typedesc[SampleType]; curve: GainCurve; dtMs: float64;
+                       samples: int; tMinMs = 0.0; tMaxMs = NaN): GainCurvePlan[
+    T]
+```
+
+A plan applying `curve` to traces of up to `samples` samples at `dtMs`, with a table over `tMinMs .. tMaxMs` (`tMaxMs` NaN: the record length, `tMinMs + (samples − 1)·dtMs`). Outside the table, the curve is evaluated directly at each time. Raises `ValueError` for a `dtMs` that is not finite and positive, `samples < 1`, non-finite limits, `tMaxMs < tMinMs`, a table over 2²⁶ samples, or a gain in the table that overflows `T` (e.g. 800 dB in float32).
+
+### `samples`
+
+```nim fragment
+func samples[T](p: GainCurvePlan[T]): int
+```
+
+The longest trace the plan takes.
+
+Raises nothing.
+
+### `dtMs`
+
+```nim fragment
+func dtMs[T](p: GainCurvePlan[T]): float64
+```
+
+The sample interval the plan was built for.
+
+Raises nothing.
+
+### `curve`
+
+```nim fragment
+func curve[T](p: GainCurvePlan[T]): lent GainCurve
+```
+
+The curve the plan applies.
+
+Raises nothing.
+
+### `tableLen`
+
+```nim fragment
+func tableLen[T](p: GainCurvePlan[T]): int
+```
+
+The number of tabulated times.
+
+Raises nothing.
+
+### `tableMs`
+
+```nim fragment
+func tableMs[T](p: GainCurvePlan[T]): Slice[float64]
+```
+
+The times the table covers.
+
+Raises nothing.
+
+### `workspaceSize`
+
+```nim fragment
+func workspaceSize[T](p: GainCurvePlan[T]): WorkspaceSize
+```
+
+The scratch of the block form that takes a workspace: one row of factors.
+
+Raises nothing.
+
+### `applyGainCurve`
+
+```nim fragment
+proc applyGainCurve[T: SampleType](plan: GainCurvePlan[T]; x: var openArray[T];
+                                   startMs: float64)
+```
+
+The curve on one trace, `x` (its live samples, at most `plan.samples`; an `AssertionDefect` otherwise), whose sample 0 is at `startMs`, in place. A NaN `startMs` leaves `x` as it is.
+
+Raises nothing.
+
+### `applyGainCurve`
+
+```nim fragment
+proc applyGainCurve[T: SampleType](plan: GainCurvePlan[T]; b: RowBlock[T];
+                                   meta: ChunkMeta)
+```
+
+The curve on the live rows of `b` in place, each to its live length and at its own times (`meta.sampleTimeMs(row, 0)` onwards). Raises `ValueError`, before any sample changes, when `b` does not match `meta` or has more columns than `plan.samples`, or the intervals differ.
+
+### `applyGainCurve`
+
+```nim fragment
+proc applyGainCurve[T: SampleType](plan: GainCurvePlan[T]; b: RowBlock[T];
+                                   meta: ChunkMeta; ws: var Workspace)
+```
+
+As the form without a workspace, for blocks that may lie off the plan's table (a zoom window under a plan made for its width, traces with a recording delay): the factors off the table are computed once per run of rows that share a time axis, into `ws` (`plan.workspaceSize`), and multiplied in, instead of once per sample of every row. On the table it is the same code; off it, the factor is rounded to the sample type before the multiply, so results differ from the other form by a rounding. Raises as that form.
+
+### `applyGainCurve`
+
+```nim fragment
+proc applyGainCurve[T: SampleType](plan: GainCurvePlan[T];
+                                   samples: var Tensor[T]; meta: ChunkMeta)
+```
+
+`applyGainCurve` on a `[rows, cols]` tensor (C-contiguous; raises `ValueError` otherwise).
+
+### `applyGainCurve`
+
+```nim fragment
+proc applyGainCurve[T: SampleType](plan: GainCurvePlan[T];
+                                   samples: var Tensor[T]; meta: ChunkMeta;
+                                   ws: var Workspace)
+```
+
+The workspace form on a `[rows, cols]` tensor.
+
+## processSEG/gain/gain
+
+[Module doc comments](../src/processSEG/gain/gain.nim)
+
+### `NormStat`
+
+```nim fragment
+NormStat = enum
+  normMax,                  ## maximum |x|
+  normRms,                  ## RMS
+  normPercentile             ## a percentile of |x| (a robust maximum)
+```
+
+The statistic `normalize` brings to its target.
+
+### `NormScope`
+
+```nim fragment
+NormScope = enum
+  perTrace, perPanel
+```
+
+Whether each trace gets its own factor, or the whole block one.
+
+### `NormalizePlan`
+
+```nim fragment
+NormalizePlan = object
+```
+
+A normalization; see the module documentation. Build it with `initNormalizePlan`.
+
+### `AgcMode`
+
+```nim fragment
+AgcMode = enum
+  agcRms,                   ## the RMS of the window
+  agcMeanAbs                 ## the mean |x| of the window
+```
+
+The window level that AGC divides by.
+
+### `AgcPlan`
+
+```nim fragment
+AgcPlan = object
+```
+
+An AGC for traces of up to `samples` samples; see the module documentation. Build it with `initAgcPlan`.
+
+### `dbToFactor`
+
+```nim fragment
+func dbToFactor(dB: float64): float64
+```
+
+The amplitude factor of a gain of `dB`: `10^(dB / 20)`.
+
+Raises nothing.
+
+### `scaleDb`
+
+```nim fragment
+proc scaleDb[T: SampleType](x: var openArray[T]; dB: float64)
+```
+
+Multiplies every sample by `10^(dB / 20)` (6.02 dB doubles the amplitude). Supply a finite `dB` whose factor fits the sample type. The block forms raise `ValueError` for invalid gains.
+
+Raises nothing.
+
+### `scaleDb`
+
+```nim fragment
+proc scaleDb[T: SampleType](b: RowBlock[T]; meta: ChunkMeta; dB: float64)
+```
+
+`scaleDb` on the live samples of each live row of `b`. Raises `ValueError` for a `dB` that is not finite or whose factor overflows `T` (800 dB in float32), or a block that does not match `meta`.
+
+### `scaleDb`
+
+```nim fragment
+proc scaleDb[T: SampleType](samples: var Tensor[T]; meta: ChunkMeta; dB: float64)
+```
+
+`scaleDb` on the live part of a `[rows, cols]` tensor (C-contiguous; raises `ValueError` otherwise, or as the block form).
+
+### `initNormalizePlan`
+
+```nim fragment
+proc initNormalizePlan(stat: NormStat; samples: int; scope = perTrace;
+                       target = 1.0; percentile = 99.0): NormalizePlan
+```
+
+A normalization bringing `stat` of each trace (`perTrace`) or of the block (`perPanel`) to `target`, for traces of up to `samples` samples. `percentile` (0 .. 100) is used by `normPercentile` only. Raises `ValueError` for `samples < 1`, a `target` that is not finite and positive, or a percentile outside `0 .. 100`.
+
+Raises ValueError.
+
+### `stat`
+
+```nim fragment
+func stat(p: NormalizePlan): NormStat
+```
+
+The statistic brought to the target.
+
+Raises nothing.
+
+### `scope`
+
+```nim fragment
+func scope(p: NormalizePlan): NormScope
+```
+
+Per trace or per panel.
+
+Raises nothing.
+
+### `target`
+
+```nim fragment
+func target(p: NormalizePlan): float64
+```
+
+The value the statistic is brought to.
+
+Raises nothing.
+
+### `percentile`
+
+```nim fragment
+func percentile(p: NormalizePlan): float64
+```
+
+The percentile `normPercentile` uses.
+
+Raises nothing.
+
+### `samples`
+
+```nim fragment
+func samples(p: NormalizePlan): int
+```
+
+The longest trace the plan takes.
+
+Raises nothing.
+
+### `workspaceSize`
+
+```nim fragment
+func workspaceSize(p: NormalizePlan): WorkspaceSize
+```
+
+The scratch of `normalize` (none unless it uses a percentile).
+
+Raises nothing.
+
+### `normalize`
+
+```nim fragment
+proc normalize[T: SampleType](plan: NormalizePlan; x: var openArray[T];
+                              ws: var Workspace)
+```
+
+Normalizes one trace, `x` (its live samples, at most `plan.samples`; an `AssertionDefect` otherwise), whatever the plan's scope. `ws` must hold `plan.workspaceSize`. An all-zero or non-finite trace is left as it is.
+
+Raises nothing.
+
+### `panelFactor`
+
+```nim fragment
+proc panelFactor[T: SampleType](plan: NormalizePlan; b: RowBlock[T];
+                                meta: ChunkMeta; ws: var Workspace): float64
+```
+
+The one factor a `perPanel` normalization of `b` multiplies its live rows by (whatever `plan.scope` says), or NaN when it would leave the block alone (a statistic of 0 or not finite, or a factor that does not fit `T`). The pipeline uses it to fuse the factor into later steps; a viewer can use it as a display-gain uniform. `ws` must hold `panelStatsWorkspace` for `normPercentile`. Raises `ValueError` when `b` does not match `meta`.
+
+### `normalize`
+
+```nim fragment
+proc normalize[T: SampleType](plan: NormalizePlan; b: RowBlock[T];
+                              meta: ChunkMeta; ws: var Workspace)
+```
+
+Normalizes the live rows of `b` in place, per trace or with one factor for the block. Per-trace normalization leaves all-zero and non-finite traces alone. Per-panel normalization excludes non-finite rows from its statistic and applies a valid factor to all live rows. A zero or non-finite panel statistic leaves the block alone. `ws` must hold `plan.workspaceSize`. Raises `ValueError`, before any sample changes, when `b` does not match `meta` or has more columns than `plan.samples`.
+
+### `normalize`
+
+```nim fragment
+proc normalize[T: SampleType](plan: NormalizePlan; samples: var Tensor[T];
+                              meta: ChunkMeta; ws: var Workspace)
+```
+
+`normalize` on a `[rows, cols]` tensor (C-contiguous; raises `ValueError` otherwise).
+
+### `initAgcPlan`
+
+```nim fragment
+proc initAgcPlan(windowMs, dtMs: float64; samples: int; mode = agcRms;
+                 target = 1.0; epsilon = 1e-9): AgcPlan
+```
+
+An AGC over a centred window of about `windowMs` (`2h + 1` samples, `h = round(windowMs / (2·dtMs))`) for traces of up to `samples` samples at `dtMs`, bringing the window level (`mode`) to `target`, with `ε = epsilon · rms(trace)`. Raises `ValueError` for a `dtMs`, `target` or `epsilon` that is not finite and positive, `samples < 1`, or a window shorter than 3 samples (`windowMs < 3·dtMs`, about).
+
+Raises ValueError.
+
+### `requiredMargin`
+
+```nim fragment
+func requiredMargin(p: AgcPlan): int
+```
+
+The samples a zoom window needs on each side: half the window, `h`.
+
+Raises nothing.
+
+### `windowSamples`
+
+```nim fragment
+func windowSamples(p: AgcPlan): int
+```
+
+The window length, `2h + 1` samples.
+
+Raises nothing.
+
+### `windowMs`
+
+```nim fragment
+func windowMs(p: AgcPlan): float64
+```
+
+The window length in ms, `(2h + 1)·dtMs`.
+
+Raises nothing.
+
+### `mode`
+
+```nim fragment
+func mode(p: AgcPlan): AgcMode
+```
+
+The window level divided by.
+
+Raises nothing.
+
+### `samples`
+
+```nim fragment
+func samples(p: AgcPlan): int
+```
+
+The longest trace the plan takes.
+
+Raises nothing.
+
+### `target`
+
+```nim fragment
+func target(p: AgcPlan): float64
+```
+
+The level each window is brought to.
+
+Raises nothing.
+
+### `epsilon`
+
+```nim fragment
+func epsilon(p: AgcPlan): float64
+```
+
+ε relative to the trace RMS.
+
+Raises nothing.
+
+### `dtMs`
+
+```nim fragment
+func dtMs(p: AgcPlan): float64
+```
+
+The sample interval the plan was built for.
+
+Raises nothing.
+
+### `workspaceSize`
+
+```nim fragment
+func workspaceSize(p: AgcPlan): WorkspaceSize
+```
+
+The scratch of `agc`: two float64 sums per sample.
+
+Raises nothing.
+
+### `agc`
+
+```nim fragment
+proc agc[T: SampleType](plan: AgcPlan; x: var openArray[T]; ws: var Workspace)
+```
+
+AGC on one trace, `x` (its live samples, at most `plan.samples`; an `AssertionDefect` otherwise), in place. `ws` must hold `plan.workspaceSize`. An all-zero trace is left as it is.
+
+Raises nothing.
+
+### `agc`
+
+```nim fragment
+proc agc[T: SampleType](plan: AgcPlan; x: var openArray[T];
+                        gain: var openArray[T]; ws: var Workspace)
+```
+
+`agc` on one trace, also storing the gain of each sample in `gain` (`gain.len == x.len`, an `AssertionDefect` otherwise; 1 everywhere for an all-zero trace).
+
+Raises nothing.
+
+### `agc`
+
+```nim fragment
+proc agc[T: SampleType](plan: AgcPlan; b: RowBlock[T]; meta: ChunkMeta;
+                        ws: var Workspace)
+```
+
+AGC on the live rows of `b` in place, each to its live length. `ws` must hold `plan.workspaceSize`. Raises `ValueError`, before any sample changes, when `b` does not match `meta`, has more columns than `plan.samples`, or the rows' `dtMs` is not the plan's.
+
+### `agc`
+
+```nim fragment
+proc agc[T: SampleType](plan: AgcPlan; b: RowBlock[T]; meta: ChunkMeta;
+                        gains: RowBlock[T]; ws: var Workspace)
+```
+
+`agc` on the live rows of `b`, also storing each sample's gain in `gains` (a block of the same shape): 1 for every sample left untouched (rows that are not live, padding past a trace's end, all-zero traces). Raises `ValueError` as the other form, and when `gains` differs in shape.
+
+### `agc`
+
+```nim fragment
+proc agc[T: SampleType](plan: AgcPlan; samples: var Tensor[T]; meta: ChunkMeta;
+                        ws: var Workspace)
+```
+
+`agc` on a `[rows, cols]` tensor (C-contiguous; raises `ValueError` otherwise).
+
+### `agc`
+
+```nim fragment
+proc agc[T: SampleType](plan: AgcPlan; samples: var Tensor[T]; meta: ChunkMeta;
+                        gains: var Tensor[T]; ws: var Workspace)
+```
+
+`agc` on a tensor, keeping the gain in `gains`, a tensor of the same shape (C-contiguous; raises `ValueError` otherwise).
+
+### `removeGain`
+
+```nim fragment
+proc removeGain[T: SampleType](x: var openArray[T]; gain: openArray[T])
+```
+
+Divides each sample by its gain (`gain.len == x.len`, an `AssertionDefect` otherwise), undoing `agc` with its kept gain.
+
+Raises nothing.
+
+### `removeGain`
+
+```nim fragment
+proc removeGain[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
+                               gains: RowBlock[T])
+```
+
+`removeGain` on the live samples of each live row of `b`, with `gains` from `agc` (same shape). Raises `ValueError` when the shapes differ or `b` does not match `meta`.
+
+### `removeGain`
+
+```nim fragment
+proc removeGain[T: SampleType](samples: var Tensor[T]; meta: ChunkMeta;
+                               gains: Tensor[T])
+```
+
+`removeGain` on a tensor, with `gains` of the same shape (C-contiguous; raises `ValueError` otherwise).
+
+## processSEG/gain/stats
+
+[Module doc comments](../src/processSEG/gain/stats.nim)
+
+### `TraceStats`
+
+```nim fragment
+TraceStats = object
+  rms*: float64              ## `sqrt(Σ x² / n)`; 0 for an empty trace.
+  maxAbs*: float64           ## `max |x|`; 0 for an empty trace.
+```
+
+The amplitude statistics of one trace's live samples.
+
+### `PanelStats`
+
+```nim fragment
+PanelStats = object
+  rms*: float64              ## `sqrt(Σ x² / samples)` over the rows used.
+  maxAbs*: float64           ## `max |x|` over the rows used.
+  clip*: float64             ## The `clipPercentile` of `|x|`; NaN when not asked for.
+  rows*: int                 ## The rows used: live, with finite statistics.
+  samples*: int              ## The samples used.
+```
+
+The amplitude statistics of a panel's live samples (module documentation). All 0, and `clip` NaN, when no row was used.
+
+### `panelStatsWorkspace`
+
+```nim fragment
+panelStatsWorkspace = (f32: 0, f64: 0, u32: 262144)
+```
+
+The scratch `panelStats` needs (four 256 KB histograms).
+
+### `percentileWorkspace`
+
+```nim fragment
+func percentileWorkspace(samples: int): WorkspaceSize
+```
+
+The scratch `percentileAbs` needs for a trace of up to `samples` samples.
+
+Raises nothing.
+
+### `traceStats`
+
+```nim fragment
+func traceStats[T: SampleType](x: openArray[T]): TraceStats
+```
+
+The RMS and maximum absolute value of `x` (the live samples of one trace). See the module documentation for NaN and Inf.
+
+Raises nothing.
+
+### `percentileAbs`
+
+```nim fragment
+proc percentileAbs[T: SampleType](x: openArray[T]; p: float64; ws: var Workspace): float64
+```
+
+The exact `p`-th percentile of `|x|` (linear between order statistics, module documentation), by selection on a copy in `ws`, which must hold `percentileWorkspace(x.len)`. 0 for an empty `x`; NaN when `x` holds a NaN, +Inf for an Inf at that rank. Raises `ValueError` for `p` outside `0 .. 100`. O(n) on average.
+
+### `traceStatsInto`
+
+```nim fragment
+proc traceStatsInto[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
+                                   stats: var openArray[TraceStats])
+```
+
+The statistics of each row of `b` into `stats` (one per row): of the live samples for a live row, NaN for a dead, auxiliary or failed row. Raises `ValueError` when `b` does not match `meta` or `stats.len != b.len`.
+
+### `traceStatsInto`
+
+```nim fragment
+proc traceStatsInto[T: SampleType](samples: Tensor[T]; meta: ChunkMeta;
+                                   stats: var openArray[TraceStats])
+```
+
+`traceStatsInto` on a `[rows, cols]` tensor (C-contiguous; raises `ValueError` otherwise).
+
+### `panelStats`
+
+```nim fragment
+proc panelStats[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
+                               ws: var Workspace; clipPercentile = 99.0;
+                               rows = 0 .. high(int)): PanelStats
+```
+
+The statistics of the live rows of `b` in `rows` (clipped to the block), over their live samples, leaving out rows with a NaN or Inf (module documentation). `clip` is the `clipPercentile` of `|x|`, from a histogram in `ws` (which must hold `panelStatsWorkspace`). The histogram has 0.4% relative resolution over the normal float32 range. Pass `clipPercentile = NaN` to skip it (then one pass over the rows instead of two, and `ws` is not used). Raises `ValueError` when `b` does not match `meta`, or for a percentile outside `0 .. 100`.
+
+### `panelStats`
+
+```nim fragment
+proc panelStats[T: SampleType](samples: Tensor[T]; meta: ChunkMeta;
+                               ws: var Workspace; clipPercentile = 99.0;
+                               rows = 0 .. high(int)): PanelStats
+```
+
+`panelStats` on a `[rows, cols]` tensor (C-contiguous; raises `ValueError` otherwise).
+
+## processSEG/pipeline
+
+[Module doc comments](../src/processSEG/pipeline.nim)
+
+### `OpKind`
+
+```nim fragment
+OpKind = enum
+  opDemean,                 ## remove the mean (`demeanOp`)
+  opDetrend,                ## remove a least-squares line (`detrendOp`)
+  opScale,                  ## multiply by a factor (`scaleOp`)
+  opGainDb,                 ## a fixed gain in dB (`gainDbOp`)
+  opClip,                   ## clip to `lo .. hi` (`clipOp`)
+  opPolarity,               ## reverse the polarity (`polarityOp`)
+  opMuteTop,                ## a top mute (`muteTopOp`)
+  opMuteBottom,             ## a bottom mute (`muteBottomOp`)
+  opFilter,                 ## a zero-phase FFT filter (`filterOp`, `bandPassOp`)
+  opIir,                    ## a Butterworth biquad filter (`iirOp`)
+  opAgc,                    ## automatic gain control (`agcOp`)
+  opNormalize,              ## normalization per trace or panel (`normalizeOp`)
+  opGainCurve,              ## a time-variant gain (`gainCurveOp`)
+  opCalibrate,              ## recorded values to volts or physical units (`calibrateOp`)
+  opUncalibrate              ## the inverse, back to recorded values (`uncalibrateOp`)
+```
+
+The kind of an `Op`.
+
+### `PlanAmplitude`
+
+```nim fragment
+PlanAmplitude = enum
+  paRecorded = "recorded",  ## As recorded: no calibration op (or one undone).
+  paCalibrated = "calibrated", ## In the per-row units of the calibration (`resolveInto`).
+  paRelative = "relative"    ## Calibrated, then changed by a gain, AGC, normalization, scale or clip.
+```
+
+What a plan's output amplitudes are (`amplitudeUnits`), for input in recorded values.
+
+### `ClipParams`
+
+```nim fragment
+ClipParams = object
+  lo*, hi*: float64          ## Lower and upper amplitude limits in the input sample units.
+```
+
+The limits of an `opClip`.
+
+### `MuteParams`
+
+```nim fragment
+MuteParams = object
+  curve*: MuteCurve          ## Mute cutoff time by offset.
+  taperMs*: float64          ## Length of the transition on the muted side, in milliseconds.
+```
+
+An `opMuteTop` or `opMuteBottom`: the mute time per offset and the taper length on the muted side.
+
+### `FilterParams`
+
+```nim fragment
+FilterParams = object
+  spec*: FilterSpec          ## Frequency response to apply.
+  trend*: TrendRemoval       ## Trend removed before FFT filtering.
+```
+
+An `opFilter`: the response and the trend removed before filtering.
+
+### `IirParams`
+
+```nim fragment
+IirParams = object
+  spec*: FilterSpec          ## Butterworth filter design.
+  phase*: IirPhase           ## Selects zero-phase or minimum-phase filtering.
+  trend*: TrendRemoval       ## Trend removed before IIR filtering.
+```
+
+An `opIir`: a Butterworth spec, the phase and the trend removal.
+
+### `AgcParams`
+
+```nim fragment
+AgcParams = object
+  windowMs*: float64         ## Centred AGC window length in milliseconds.
+  mode*: AgcMode             ## Selects RMS or mean absolute amplitude for the window level.
+  target*: float64           ## Desired level of the selected amplitude statistic after AGC.
+  epsilon*: float64          ## Multiplier of the trace RMS added to the window level to limit gain.
+```
+
+An `opAgc`; see `initAgcPlan`.
+
+### `NormalizeParams`
+
+```nim fragment
+NormalizeParams = object
+  stat*: NormStat            ## Amplitude statistic that the normalization scales to the target.
+  scope*: NormScope          ## Computes one statistic per trace or one for the live traces in the panel.
+  target*: float64           ## Desired level of the selected amplitude statistic after normalization.
+  percentile*: float64       ## Percentile on a 0 to 100 scale, used with the percentile statistic.
+```
+
+An `opNormalize`; see `initNormalizePlan`.
+
+### `GainCurveParams`
+
+```nim fragment
+GainCurveParams = object
+  curve*: GainCurve          ## Time-varying gain curve in dB.
+  tMinMs*, tMaxMs*: float64  ## Endpoints in milliseconds on the trace axis. NaN upper end uses the record end.
+```
+
+An `opGainCurve`; see `initGainCurvePlan` (`tMaxMs = NaN`: the end of the record).
+
+### `Op`
+
+```nim fragment
+Op = object
+  case
+  of opDemean, opDetrend, opPolarity:
+    nil
+  of opScale:
+  of opGainDb:
+  of opClip:
+  of opMuteTop, opMuteBottom:
+  of opFilter:
+  of opIir:
+  of opAgc:
+  of opNormalize:
+  of opGainCurve:
+  of opCalibrate, opUncalibrate:
+```
+
+One operation of a `Pipeline`. Build it with the operation builders and edit its parameters through the matching accessors, for example `flow[2].agc.windowMs = 300`. Accessing parameters for another kind raises `ValueError` in every build mode. Builders defer parameter validation to `compile`, except that `bandPassOp` validates its corners.
+
+### `Pipeline`
+
+```nim fragment
+Pipeline = object
+```
+
+An ordered list of `Op`s; see the module documentation.
+
+### `PipelinePlan`
+
+```nim fragment
+PipelinePlan[T] = object
+```
+
+A compiled `Pipeline` for one `dtMs` and trace length; see the module documentation. Build it with `compile`.
+
+### `kind`
+
+```nim fragment
+func kind(op: Op): OpKind
+```
+
+The kind of the op, set by its builder.
+
+Raises nothing.
+
+### `factor`
+
+```nim fragment
+func factor(op`gensym1: Op): lent float64
+```
+
+Raises ValueError.
+
+### `factor`
+
+```nim fragment
+func factor(op`gensym1: var Op): var float64
+```
+
+Raises ValueError.
+
+### `dB`
+
+```nim fragment
+func dB(op`gensym4: Op): lent float64
+```
+
+Raises ValueError.
+
+### `dB`
+
+```nim fragment
+func dB(op`gensym4: var Op): var float64
+```
+
+Raises ValueError.
+
+### `clip`
+
+```nim fragment
+func clip(op`gensym7: Op): lent ClipParams
+```
+
+Raises ValueError.
+
+### `clip`
+
+```nim fragment
+func clip(op`gensym7: var Op): var ClipParams
+```
+
+Raises ValueError.
+
+### `mute`
+
+```nim fragment
+func mute(op`gensym10: Op): lent MuteParams
+```
+
+Raises ValueError.
+
+### `mute`
+
+```nim fragment
+func mute(op`gensym10: var Op): var MuteParams
+```
+
+Raises ValueError.
+
+### `filter`
+
+```nim fragment
+func filter(op`gensym13: Op): lent FilterParams
+```
+
+Raises ValueError.
+
+### `filter`
+
+```nim fragment
+func filter(op`gensym13: var Op): var FilterParams
+```
+
+Raises ValueError.
+
+### `iir`
+
+```nim fragment
+func iir(op`gensym16: Op): lent IirParams
+```
+
+Raises ValueError.
+
+### `iir`
+
+```nim fragment
+func iir(op`gensym16: var Op): var IirParams
+```
+
+Raises ValueError.
+
+### `agc`
+
+```nim fragment
+func agc(op`gensym19: Op): lent AgcParams
+```
+
+Raises ValueError.
+
+### `agc`
+
+```nim fragment
+func agc(op`gensym19: var Op): var AgcParams
+```
+
+Raises ValueError.
+
+### `norm`
+
+```nim fragment
+func norm(op`gensym22: Op): lent NormalizeParams
+```
+
+Raises ValueError.
+
+### `norm`
+
+```nim fragment
+func norm(op`gensym22: var Op): var NormalizeParams
+```
+
+Raises ValueError.
+
+### `gainCurve`
+
+```nim fragment
+func gainCurve(op`gensym25: Op): lent GainCurveParams
+```
+
+Raises ValueError.
+
+### `gainCurve`
+
+```nim fragment
+func gainCurve(op`gensym25: var Op): var GainCurveParams
+```
+
+Raises ValueError.
+
+### `calibration`
+
+```nim fragment
+func calibration(op`gensym28: Op): lent Calibration
+```
+
+Raises ValueError.
+
+### `calibration`
+
+```nim fragment
+func calibration(op`gensym28: var Op): var Calibration
+```
+
+Raises ValueError.
+
+### `demeanOp`
+
+```nim fragment
+func demeanOp(): Op
+```
+
+Removes each trace's mean.
+
+Raises nothing.
+
+### `detrendOp`
+
+```nim fragment
+func detrendOp(): Op
+```
+
+Removes each trace's least-squares line.
+
+Raises nothing.
+
+### `scaleOp`
+
+```nim fragment
+func scaleOp(factor: float64): Op
+```
+
+Multiplies by `factor` (finite).
+
+Raises nothing.
+
+### `gainDbOp`
+
+```nim fragment
+func gainDbOp(dB: float64): Op
+```
+
+A fixed gain of `dB` (finite).
+
+Raises nothing.
+
+### `clipOp`
+
+```nim fragment
+func clipOp(lo, hi: float64): Op
+```
+
+Clips to `lo .. hi` (`lo ≤ hi`, not NaN).
+
+Raises nothing.
+
+### `polarityOp`
+
+```nim fragment
+func polarityOp(): Op
+```
+
+Reverses the polarity.
+
+Raises nothing.
+
+### `muteTopOp`
+
+```nim fragment
+func muteTopOp(curve: MuteCurve; taperMs = 0.0): Op
+```
+
+Zeroes each trace before its `curve` time, with a taper of `taperMs` on the muted side (`muteTop`).
+
+Raises nothing.
+
+### `muteBottomOp`
+
+```nim fragment
+func muteBottomOp(curve: MuteCurve; taperMs = 0.0): Op
+```
+
+Zeroes each trace after its `curve` time (`muteBottom`).
+
+Raises nothing.
+
+### `filterOp`
+
+```nim fragment
+func filterOp(spec: FilterSpec; trend = trLinear): Op
+```
+
+A zero-phase FFT filter with the padding and trend handling of `FilterPlan`.
+
+Raises nothing.
+
+### `bandPassOp`
+
+```nim fragment
+proc bandPassOp(corners: Corners; trend = trLinear): Op
+```
+
+`filterOp(bandPass(corners))`. Raises `ValueError` for corners that `bandPass` rejects.
+
+Raises ValueError.
+
+### `iirOp`
+
+```nim fragment
+func iirOp(spec: FilterSpec; phase = ipZero; trend = trLinear): Op
+```
+
+A Butterworth biquad filter (`IirPlan`; `spec` from `butterBandPass`, `butterLowCut` or `butterHighCut`).
+
+Raises nothing.
+
+### `agcOp`
+
+```nim fragment
+func agcOp(windowMs: float64; mode = agcRms; target = 1.0; epsilon = 1e-9): Op
+```
+
+AGC over a centred window of about `windowMs` (`AgcPlan`).
+
+Raises nothing.
+
+### `normalizeOp`
+
+```nim fragment
+func normalizeOp(stat: NormStat; scope = perTrace; target = 1.0;
+                 percentile = 99.0): Op
+```
+
+Brings `stat` of each trace, or of the panel, to `target` (`NormalizePlan`).
+
+Raises nothing.
+
+### `gainCurveOp`
+
+```nim fragment
+func gainCurveOp(curve: GainCurve; tMinMs = 0.0; tMaxMs = NaN): Op
+```
+
+A time-variant gain (`GainCurvePlan`), tabulated over `tMinMs .. tMaxMs` (NaN: to the end of the record).
+
+Raises nothing.
+
+### `calibrateOp`
+
+```nim fragment
+func calibrateOp(cal: Calibration): Op
+```
+
+Converts recorded samples to volts or physical units per row using `cal` and the file factors in `meta.scales`. Converts dead rows and converts auxiliary rows to volts. Compile at most one calibration and one inverse calibration, both before scale, gain, clip, AGC, normalization or gain curve.
+
+Raises nothing.
+
+### `uncalibrateOp`
+
+```nim fragment
+func uncalibrateOp(cal: Calibration): Op
+```
+
+Converts rows from the calibration units back to recorded values, using the file factors in `meta.scales`. Dead and auxiliary rows are also converted. Compile at most one inverse calibration, before scale, gain, clip, AGC, normalization or gain curve.
+
+Raises nothing.
+
+### `initPipeline`
+
+```nim fragment
+func initPipeline(ops: openArray[Op] = []): Pipeline
+```
+
+A pipeline running `ops` in order.
+
+Raises nothing.
+
+### `len`
+
+```nim fragment
+func len(p: Pipeline): int
+```
+
+The number of ops.
+
+Raises nothing.
+
+### `[]`
+
+```nim fragment
+func `[]`(p: Pipeline; i: int): lent Op
+```
+
+Raises nothing.
+
+### `[]`
+
+```nim fragment
+func `[]`(p: var Pipeline; i: int): var Op
+```
+
+Raises nothing.
+
+### `[]=`
+
+```nim fragment
+func `[]=`(p: var Pipeline; i: int; op: sink Op)
+```
+
+Replaces op `i`.
+
+Raises nothing.
+
+### `add`
+
+```nim fragment
+func add(p: var Pipeline; op: sink Op)
+```
+
+Appends `op`.
+
+Raises nothing.
+
+### `insert`
+
+```nim fragment
+func insert(p: var Pipeline; op: sink Op; i: int)
+```
+
+Inserts `op` before op `i` (`i = len` appends).
+
+Raises nothing.
+
+### `delete`
+
+```nim fragment
+func delete(p: var Pipeline; i: int)
+```
+
+Removes op `i`, keeping the order of the rest.
+
+Raises nothing.
+
+### `clear`
+
+```nim fragment
+func clear(p: var Pipeline)
+```
+
+Removes every op.
+
+Raises nothing.
+
+### `items`
+
+```nim fragment
+iterator items(p: Pipeline): lent Op
+```
+
+The ops, in order.
+
+Raises nothing.
+
+### `pairs`
+
+```nim fragment
+iterator pairs(p: Pipeline): tuple[key: int, val: lent Op]
+```
+
+The ops with their indices.
+
+Raises nothing.
+
+### `compile`
+
+```nim fragment
+proc compile(p: Pipeline; T: typedesc[SampleType]; dtMs: float64; samples: int;
+             recordSamples = 0): PipelinePlan[T]
+```
+
+Validates every op of `p` for blocks of up to `samples` samples at `dtMs` and precomputes them, giving a plan with a new `generation`.
+
+`recordSamples` is the length of the traces when `samples` is the width of a window of them (a zoom; 0: the blocks are whole traces). Tables on the trace's time axis (the gain curves) then reach the end of the record: a window lies at `t0Ms + firstSample·dtMs`, far past a table made for its width alone, and off its table a gain curve costs a `pow` per sample (45 times the table's cost, measured).
+
+Raises `ValueError` for `dtMs` not finite and positive, `samples < 1`, a `recordSamples` that is negative or (when given) below `samples`, or any invalid op; the message starts with the op's index and kind (`op 1 (opFilter): ...`). An empty pipeline compiles: it copies (`src → dst`) or does nothing (in place).
+
+### `requiredMargin`
+
+```nim fragment
+proc requiredMargin(p: Pipeline; dtMs: float64): int
+```
+
+The `requiredMargin` of `p` compiled at `dtMs`, without compiling it: it does not depend on the trace length, so a viewer can size a zoom window's decode before building the plan for its width. Raises `ValueError` as `compile` for an op that sets a margin (a filter, an IIR filter or an AGC); other ops are not checked here.
+
+Raises ValueError, ValueError.
+
+### `decodeWindow`
+
+```nim fragment
+func decodeWindow(shown: Slice[int]; margin, traceLen: int): Slice[int]
+```
+
+The samples to decode for a zoom that shows samples `shown` of traces `traceLen` samples long: `shown` widened by `margin` on each side and clamped to `0 ..< traceLen`. Decode it (as the prefetcher's `firstSample` and `cols`, or `readTracesInto`'s sample window), process it, and draw columns `shown.a − result.a .. shown.b − result.a`. `shown` must lie in `0 ..< traceLen` (else the result does not hold it); a negative `margin` counts as 0.
+
+Raises nothing.
+
+### `generation`
+
+```nim fragment
+func generation[T](plan: PipelinePlan[T]): uint64
+```
+
+The plan's id: never 0, and larger for every later `compile` in the process, so 0 can mean "never processed".
+
+Raises nothing.
+
+### `dtMs`
+
+```nim fragment
+func dtMs[T](plan: PipelinePlan[T]): float64
+```
+
+The sample interval the plan was compiled for.
+
+Raises nothing.
+
+### `amplitudeUnits`
+
+```nim fragment
+func amplitudeUnits[T](plan: PipelinePlan[T]): PlanAmplitude
+```
+
+What the plan's output amplitudes are for input in recorded values: `paCalibrated` after a calibration op with nothing after it that changes amplitudes (label each row with `resolveInto`'s unit), `paRelative` when a gain, AGC, normalization, scale or clip follows it, `paRecorded` without one (or when an `uncalibrateOp` undoes it).
+
+Raises nothing.
+
+### `samples`
+
+```nim fragment
+func samples[T](plan: PipelinePlan[T]): int
+```
+
+The widest block the plan takes. Any narrower block works too (a zoom window with its margin): there is no need to recompile for it, only the cost of FFTs sized for `samples`.
+
+Raises nothing.
+
+### `recordSamples`
+
+```nim fragment
+func recordSamples[T](plan: PipelinePlan[T]): int
+```
+
+The trace length the plan's time-axis tables cover: `compile`'s `recordSamples`, or `samples` when it was not given.
+
+Raises nothing.
+
+### `len`
+
+```nim fragment
+func len[T](plan: PipelinePlan[T]): int
+```
+
+The number of compiled ops.
+
+Raises nothing.
+
+### `requiredMargin`
+
+```nim fragment
+func requiredMargin[T](plan: PipelinePlan[T]): int
+```
+
+The samples a zoom window needs on each side: the sum of the ops' margins.
+
+Raises nothing.
+
+### `workspaceSize`
+
+```nim fragment
+func workspaceSize[T](plan: PipelinePlan[T]): WorkspaceSize
+```
+
+Scratch required by `apply`. Call `ws.reserve(plan)` before applying the plan.
+
+Raises nothing.
+
+### `checkApply`
+
+```nim fragment
+proc checkApply[T](plan: PipelinePlan[T]; src, dst: RowBlock[T]; meta: ChunkMeta)
+```
+
+Checks that `plan` can be applied from `src` (no rows: in place) into `dst` with `meta`, as `apply` does before touching a sample: the shapes, `dtMs`, the width, and that `src` and `dst` are the same block or do not overlap. Raises `ValueError` otherwise.
+
+### `partCount`
+
+```nim fragment
+func partCount[T](plan: PipelinePlan[T]): int
+```
+
+Number of sequential stages, split before each per-panel normalization after the first op. To process rows on caller-managed threads, start with `checkApply`. For each part, compute `panelFactorOf` over the whole block if `partNeedsPanel`, then call `runPart` on disjoint row ranges. Complete one part before starting the next.
+
+Raises nothing.
+
+### `partNeedsPanel`
+
+```nim fragment
+func partNeedsPanel[T](plan: PipelinePlan[T]; part: int): bool
+```
+
+Part `part` starts with a per-panel normalization, whose factor (`panelFactorOf`) must be computed over the whole block first.
+
+Raises nothing.
+
+### `panelFactorOf`
+
+```nim fragment
+proc panelFactorOf[T](plan: PipelinePlan[T]; b: RowBlock[T]; meta: ChunkMeta;
+                      part: int; ws: var Workspace): float64
+```
+
+The factor of part `part`'s per-panel normalization over the whole block `b` (the data as the previous parts left it), or NaN when it leaves the block alone. Needs `checkApply` first; an `AssertionDefect` for a part that does not start with a per-panel normalization, or a `ws` smaller than `plan.workspaceSize`.
+
+Raises nothing.
+
+### `runPart`
+
+```nim fragment
+proc runPart[T](plan: PipelinePlan[T]; src, dst: RowBlock[T]; meta: ChunkMeta;
+                part: int; factor: float64; ws: var Workspace)
+```
+
+Runs part `part` of `plan` on the rows of `dst`, tile by tile. When `src` has rows, each tile is first copied from `src` (the same shape as `dst`), so pass it for the first part of a `src → dst` apply only. A finite `factor` (from `panelFactorOf`) scales the live rows first. `ws` must hold `plan.workspaceSize` (an `AssertionDefect` otherwise, as for a part outside `0 ..< partCount`). Needs `checkApply` first.
+
+Raises nothing.
+
+### `apply`
+
+```nim fragment
+proc apply[T: SampleType](plan: PipelinePlan[T]; b: RowBlock[T];
+                          meta: ChunkMeta; ws: var Workspace)
+```
+
+Runs `plan` on the block `b` in place. `ws` must hold `plan.workspaceSize` (`ws.reserve(plan)`; an `AssertionDefect` otherwise). Raises `ValueError`, before any sample changes, when `b` does not match `meta`, is wider than `plan.samples`, or the rows' `dtMs` is not the plan's. Allocates nothing.
+
+### `apply`
+
+```nim fragment
+proc apply[T: SampleType](plan: PipelinePlan[T]; src, dst: RowBlock[T];
+                          meta: ChunkMeta; ws: var Workspace)
+```
+
+Runs `plan` on `src` into `dst` (the same shape; raises `ValueError` otherwise), leaving `src` as it is. Rows that are not live are copied unchanged (a calibration op converts dead and auxiliary rows too). The copy is fused into the first op, tile by tile. `src` and `dst` must not overlap, unless they are the same block (then it runs in place: raises `ValueError` for a partial overlap). Raises as the in-place form. The caller reserves `ws`: `apply` never grows it.
+
+### `apply`
+
+```nim fragment
+proc apply[T: SampleType](plan: PipelinePlan[T]; samples: var Tensor[T];
+                          meta: ChunkMeta; ws: var Workspace)
+```
+
+`apply` in place on a `[rows, cols]` tensor (C-contiguous; raises `ValueError` otherwise).
+
+### `apply`
+
+```nim fragment
+proc apply[T: SampleType](plan: PipelinePlan[T]; src: Tensor[T];
+                          dst: var Tensor[T]; meta: ChunkMeta; ws: var Workspace)
+```
+
+`apply` from the tensor `src` into `dst`, a tensor of the same shape (both C-contiguous; raises `ValueError` otherwise). `dst` is not resized: allocate it once and reuse it.
+
+### `appliedResponseInto`
+
+```nim fragment
+proc appliedResponseInto(flow: Pipeline; T: typedesc[SampleType]; dtMs: float64;
+                         samples: int; hz: openArray[float64];
+                         gain: var openArray[float64]; ws: var Workspace)
+```
+
+The response of `flow` as applied, not the design response: a unit impulse at sample `samples div 2` is run through `compile` and `apply`, and `gain[i]` is the modulus of that output's DFT at `hz[i]` Hz, `|Σ x[j] exp(−2πi·f·j·dt)|`, at arbitrary frequencies, not only bin centres. The sum is a complex rotation per sample, snapped onto that angle (Θ(`samples` · `hz.len`) arithmetic, one sine and cosine per frequency, not per sample). FFT and IIR ops are applied with `trNone`, so a trend removal does not bend the impulse; the caller's flow is not changed. Edges are in the result (a short trace's stop band is not `response()`).
+
+The impulse row is live, at `t0Ms = 0` and offset 0, with no file scales: a calibration uses the table alone, a mute sees offset 0, a gain curve sees time from 0. Raises `ValueError` when the flow will not compile (`dtMs`, `samples`, or an op). `hz` and `gain` have the same length (an `AssertionDefect` otherwise).
+
+This compiles a plan on every call, so it allocates the plan and the impulse trace. The rotation state stays in registers. `ws` is grown to the plan when it does not already hold it; a second call with a workspace that fits does not grow it, but the plan is still built.
+
+## processSEG/qc/amplitude
+
+[Module doc comments](../src/processSEG/qc/amplitude.nim)
+
+### `AmplitudeFlag`
+
+```nim fragment
+AmplitudeFlag = enum
+  afNonFinite = "non-finite", ## A NaN or Inf sample.
+  afDead = "dead",          ## Every finite sample is 0.
+  afConstant = "constant",  ## Every finite sample is the same non-zero value.
+  afClipped = "clipped",    ## Two runs of samples at the maximum, or a long one.
+  afSpiky = "spiky",        ## Samples far above their neighbours.
+  afDcOffset = "dc offset", ## A mean large against the deviation.
+  afWeak = "weak",          ## RMS far below the record's (`recordAmplitude`).
+  afNoisy = "noisy"          ## RMS far above the record's (`recordAmplitude`).
+```
+
+Why a trace stands out (module documentation).
+
+### `AmplitudeParams`
+
+```nim fragment
+AmplitudeParams = object
+  startMs*: float64 = -inf   ## Window start on the trace axis, ms.
+  endMs*: float64 = 0x7FF0000000000000'f64 ## Window end, ms (both ends included).
+  clipRun*: int = 3          ## Shortest run at the maximum that is a clip (≥ 2).
+  clipTolerance*: float64 = 0.0 ## Relative drop allowed below a clipping rail. A polarity counts only if
+                                ## its extreme is within the greater of this tolerance and 1% of the peak
+                                ## magnitude. Clip flags require two runs or one of at least twice `clipRun`.
+  spikeFactor*: float64 = 10.0 ## Deviation threshold in multiples of neighbouring RMS deviation.
+                               ## Inf disables spikes.
+  spikeHalfWindowMs*: float64 = 20.0 ## Neighbour window to each side, in ms, with at least one sample when available.
+  dcRatio*: float64 = 0.2    ## DC offset: `|mean| > dcRatio × σ` (Inf: off).
+  outlierZ*: float64 = 3.5   ## Weak / noisy: `|robustZ| > outlierZ` (Inf: off).
+```
+
+What the amplitude QC measures and its thresholds; the defaults suit field records.
+
+### `TraceAmplitude`
+
+```nim fragment
+TraceAmplitude = object
+  samples*: int              ## Samples examined: live, in the window.
+  rmsDb*: float64            ## `20·log₁₀ RMS` of the finite samples; NaN without any.
+  maxDb*: float64            ## `20·log₁₀ max |x|`; NaN without finite samples.
+  mean*: float64             ## The mean (DC level); NaN without finite samples.
+  nonFinite*: int            ## NaN and Inf samples.
+  clipped*: int              ## Samples in runs of `clipRun` and more at the maximum.
+  spikes*: int               ## Spike samples.
+  robustZ*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Of `rmsDb` in its record (`recordAmplitude`).
+  flags*: set[AmplitudeFlag] ## Conditions detected on this trace. Record-level outliers are
+                             ## assigned separately.
+```
+
+Statistics of one trace window. `samples` includes NaN and Inf, counted separately in `nonFinite`. RMS, peak and mean use the finite samples.
+
+### `RecordAmplitude`
+
+```nim fragment
+RecordAmplitude = object
+  traces*: int               ## Traces in the statistics (module documentation).
+  medianRmsDb*: float64      ## Their median `rmsDb`; NaN without traces.
+  madDb*: float64            ## The median absolute deviation of `rmsDb`, dB.
+  counts*: array[AmplitudeFlag, int] ## Traces with each flag.
+  flagged*: int              ## Traces with any flag.
+```
+
+The amplitude statistics of one record.
+
+### `validate`
+
+```nim fragment
+proc validate(p: AmplitudeParams)
+```
+
+Raises `ValueError` for NaN or reversed window bounds, `clipRun < 2`, or `clipTolerance` outside `0 ..< 1`. The spike factor, DC ratio and outlier threshold must be positive (Inf disables the corresponding check). The spike half-window must be finite and positive.
+
+Raises ValueError.
+
+### `traceAmplitude`
+
+```nim fragment
+proc traceAmplitude[T: SampleType](x: openArray[T]; dtMs: float64;
+                                   params = AmplitudeParams()): TraceAmplitude
+```
+
+The amplitude statistics of one trace's samples `x` (all of them: the window is not applied), `dtMs` apart, with scratch of its own (it allocates; `traceAmplitudeInto` does not). Raises `ValueError` for invalid `params` or a `dtMs` that is not positive and finite.
+
+### `traceAmplitudeWorkspace`
+
+```nim fragment
+func traceAmplitudeWorkspace(cols: int): WorkspaceSize
+```
+
+The scratch `traceAmplitudeInto` needs for a block `cols` samples wide: `2·cols + 1` float64 (the spike pass's window sums).
+
+Raises nothing.
+
+### `traceAmplitudeInto`
+
+```nim fragment
+proc traceAmplitudeInto[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
+                                       params: AmplitudeParams;
+                                       dst: var openArray[TraceAmplitude];
+                                       ws: var Workspace)
+```
+
+Writes stats from each live row's finite samples within the requested window. A window other than the whole trace needs a known sample origin. For a non-live row or empty window, sample count is zero and RMS, maximum and mean are NaN. Reserve `traceAmplitudeWorkspace(b.cols)` in `ws`. Raises `ValueError` for invalid parameters, a block that does not match `meta`, an incorrect destination length or insufficient scratch. Allocates nothing. Use `recordAmplitude` to assign record-level outliers.
+
+### `traceAmplitudeInto`
+
+```nim fragment
+proc traceAmplitudeInto[T: SampleType](samples: Tensor[T]; meta: ChunkMeta;
+                                       params: AmplitudeParams;
+                                       dst: var openArray[TraceAmplitude];
+                                       ws: var Workspace)
+```
+
+`traceAmplitudeInto` on a `[rows, cols]` tensor (C-contiguous; raises `ValueError` otherwise).
+
+### `recordAmplitudeWorkspace`
+
+```nim fragment
+func recordAmplitudeWorkspace(traces: int): WorkspaceSize
+```
+
+The scratch `recordAmplitude` needs for a record of up to `traces` traces.
+
+Raises nothing.
+
+### `recordAmplitude`
+
+```nim fragment
+proc recordAmplitude(traces: var openArray[TraceAmplitude];
+                     params: AmplitudeParams; ws: var Workspace): RecordAmplitude
+```
+
+Computes median and MAD from traces with samples, finite RMS in dB, and neither the dead nor constant flag. Sets their `robustZ` to the deviation from median divided by `1.4826 * MAD`. With zero MAD, equal values score zero and other values signed Inf. Clears prior weak and noisy flags and assigns them using the new scores. Returns counts across all input traces. Requires `recordAmplitudeWorkspace(traces.len)`. Raises `ValueError` for invalid parameters or insufficient scratch. Allocates nothing.
+
+Raises ValueError.
+
+## processSEG/qc/breakfit
+
+[Module doc comments](../src/processSEG/qc/breakfit.nim)
+
+### `ConfidentPick`
+
+```nim fragment
+ConfidentPick = 0.5
+```
+
+The confidence from which a pick counts (`ShotFitParams.minConfidence`).
+
+### `MadToSigma`
+
+```nim fragment
+MadToSigma = 1.4826
+```
+
+A MAD scaled to a normal distribution's standard deviation.
+
+### `TrimSigmas`
+
+```nim fragment
+TrimSigmas = 3.0
+```
+
+Picks farther than this many sigmas from the model are left out of it.
+
+### `TrimFloorMs`
+
+```nim fragment
+TrimFloorMs = 12.0
+```
+
+The trim is never closer than this (ms).
+
+### `TrimRounds`
+
+```nim fragment
+TrimRounds = 5
+```
+
+The most fit-and-drop rounds.
+
+### `MinTrimmedPicks`
+
+```nim fragment
+MinTrimmedPicks = 10
+```
+
+The fewest picks left that make a model to trust.
+
+### `StartLines`
+
+```nim fragment
+StartLines = 300
+```
+
+The pairs of picks the start's robust line is chosen from.
+
+### `MinSecondPicks`
+
+```nim fragment
+MinSecondPicks = 15
+```
+
+The fewest trimmed picks beyond the crossover that keep a second segment, and the fewest dropped picks that start another trim.
+
+### `SecondGain`
+
+```nim fragment
+SecondGain = 0.9
+```
+
+The second segment must bring the robust sigma below this share of the single line's.
+
+### `SecondGainMs`
+
+```nim fragment
+SecondGainMs = 0.5
+```
+
+And by at least this many ms: on picks that all lie on the line within a sample, a second segment of the same velocity is no finding.
+
+### `RestartSigmaShare`
+
+```nim fragment
+RestartSigmaShare = 1.1
+```
+
+A trim restarted from the picks the first one dropped replaces it when its robust sigma is at most this share of the first's.
+
+### `RestartSigmaFloorMs`
+
+```nim fragment
+RestartSigmaFloorMs = 2.0
+```
+
+The floor of the first trim's sigma in that comparison (ms).
+
+### `ModelFn`
+
+```nim fragment
+ModelFn = proc (use: openArray[bool]): seq[float64] {.closure.}
+```
+
+The model's time (ms) at every trace, fitted to the picks `use` marks; empty when it cannot be fitted.
+
+### `Trimmed`
+
+```nim fragment
+Trimmed = object
+  trusted*: bool             ## At least `MinTrimmedPicks` picks were left, and a model was fitted.
+  model*: seq[float64]       ## The last fit's times; empty unless `trusted`.
+  kept*: seq[bool] ## The picks the last fit used. When the next set falls under
+                   ## `MinTrimmedPicks`, `used` is the rejected count while
+                   ## `kept` is still the set just fitted (12 confident picks,
+                   ## the fit matches 9: trusted=false, used=9, 10 trues in
+                   ## `kept`, model empty).
+  used*: int ## How many, except when the next set falls under
+             ## `MinTrimmedPicks`: then `used` is the rejected count while
+             ## `kept` is still the set just fitted (12 confident picks, the
+             ## fit matches 9: trusted=false, used=9, 10 trues in `kept`,
+             ## model empty).
+  sigmaMs*: float64          ## The robust sigma of the kept picks' residuals; NaN for none.
+  rounds*: int               ## Fits made.
+```
+
+What `trimmedModel` found.
+
+### `median`
+
+```nim fragment
+func median(xs: openArray[float64]): float64
+```
+
+The median of `xs`; NaN when empty. The middle value, or the mean of the two middle values.
+
+Raises nothing.
+
+### `robustSigma`
+
+```nim fragment
+func robustSigma(xs: openArray[float64]): float64
+```
+
+`MadToSigma` times the median absolute deviation about the median; NaN when empty.
+
+Raises nothing.
+
+### `lineFit`
+
+```nim fragment
+func lineFit(x, t: openArray[float64]; use: openArray[bool]): tuple[
+    interceptMs, msPerUnit: float64, ok: bool]
+```
+
+The straight line `t = a + s x` through the points `use` marks, by least absolute deviations (iteratively reweighted least squares, 40 rounds). `ok` is false for fewer than two points, all at one `x`, or a line that does not rise. Skips NaN coordinates or times. Raises `ValueError` when `x`, `t` and `use` differ in length.
+
+Raises ValueError.
+
+### `medianIfCloser`
+
+```nim fragment
+func medianIfCloser(dev: var openArray[float64]; best: float64): float64
+```
+
+The median of `dev` when it can lie below `best`, else +Inf. `dev` is rearranged when that median is selected. A NaN in `dev` is taken by a full sort, whose order with a NaN in it is whatever the sort makes of it.
+
+At least half the distances must lie below `best` before the median is selected, one more when the count is odd: fewer, and the median cannot be below `best`. For an even count the bound is half, not one more, because the median is the mean of the two middle values.
+
+Raises nothing.
+
+### `medianLineStart`
+
+```nim fragment
+func medianLineStart(offs, pickMs: openArray[float64];
+                     confident: openArray[bool]): seq[(float64, int)]
+```
+
+The confident picks with their distance from the sampled straight line with the smallest median absolute residual. Tries `StartLines` pairs from a fixed generator. Returns distances and row indices, nearest first. That line is not pulled by up to half of the picks being noise, which a fit of all of them is. Raises `ValueError` when `offs`, `pickMs` and `confident` differ in length. Skips NaN offsets and returns an empty sequence for fewer than two candidates or if no line can be scored.
+
+A line's median distance is looked for only when it can beat the best so far (`medianIfCloser`): at least half of the distances must lie below it, which one count over them shows (a random pair of picks mostly gives a line that fails that), and then the median is selected, not sorted. The line chosen is the one a full sort of every line's distances chooses.
+
+Raises ValueError.
+
+### `trimmedModel`
+
+```nim fragment
+proc trimmedModel(offsetAbs, pickMs, confidence: openArray[float64];
+                  fit: ModelFn): Trimmed
+```
+
+A model that noise picks do not set. It starts from the closer half of the confident picks to a robust straight line (`medianLineStart`); then, performs up to `TrimRounds` updates to the selection. Each update fits the picks kept, then keeps the confident picks within `max(TrimFloorMs, TrimSigmas * sigma)` of that model kept for the next round (sigma: the robust sigma of the picks it was fitted to), until the set no longer changes. Picks dropped may come back when the model moves to them. Not `trusted` when `fit` gives nothing or fewer than `MinTrimmedPicks` picks are left. A trim whose start lies on the record's second segment drops the first as gross: it is made again from the picks kept and the nearest dropped ones when at least `MinSecondPicks` were dropped. The restart must retain at least that many extra picks with sigma at most `RestartSigmaShare` times the larger of the first sigma and `RestartSigmaFloorMs`. A rejected restart calls `fit` again on the first result’s mask to restore that fit. Raises `ValueError` when `offsetAbs`, `pickMs` and `confidence` differ in length.
+
+Raises ValueError, Exception.
+
+### `keepSecond`
+
+```nim fragment
+func keepSecond(beyond: int; sigmaOne, sigmaTwo: float64): bool
+```
+
+Whether a second segment stays: at least `MinSecondPicks` trimmed picks lie beyond the crossover and it brings the robust sigma below `SecondGain` of the single line's, and by at least `SecondGainMs`.
+
+Raises nothing.
+
+## processSEG/qc/breakrule
+
+[Module doc comments](../src/processSEG/qc/breakrule.nim)
+
+### `GuideSigmas`
+
+```nim fragment
+GuideSigmas = 4.0
+```
+
+the guided search half-window is this many sigmas of the fit that guides the pass
+
+### `GuideMinMs`
+
+```nim fragment
+GuideMinMs = 20.0
+```
+
+the narrowest that half-window may be (ms)
+
+### `GuideMaxMs`
+
+```nim fragment
+GuideMaxMs = 100.0
+```
+
+the widest that half-window may be (ms); also used when the scatter is not known
+
+### `LimitFloorMs`
+
+```nim fragment
+LimitFloorMs = 12.0
+```
+
+the smallest limit, on the model and on the neighbours (ms)
+
+### `LimitSigmas`
+
+```nim fragment
+LimitSigmas = 3.0
+```
+
+the record's limit: this many sigmas of the comparable residuals
+
+### `StationSigmas`
+
+```nim fragment
+StationSigmas = 4.0
+```
+
+the neighbours' limit: this many sigmas of the differences from both sides' mean
+
+### `NeighbourCount`
+
+```nim fragment
+NeighbourCount = 3
+```
+
+neighbours on each side that set a station's expectation
+
+### `NeighbourReach`
+
+```nim fragment
+NeighbourReach = 6
+```
+
+the farthest (in places along the line) a neighbour is looked for on each side
+
+### `MinNeighbours`
+
+```nim fragment
+MinNeighbours = 3
+```
+
+the fewest usable neighbours (in all) a trace needs to be judged by them
+
+### `DriftMinTraces`
+
+```nim fragment
+DriftMinTraces = 2
+```
+
+the fewest far-off traces next to a trace that make the drift it may be the shoulder of
+
+### `FarOffMaxMs`
+
+```nim fragment
+FarOffMaxMs = 400.0
+```
+
+the farthest a first-pass pick may be from the model to be "far off" it; farther is noise
+
+### `RangeBins`
+
+```nim fragment
+RangeBins = 20
+```
+
+the offset bins `expectedRange` cuts the record into
+
+### `RangeBinTraces`
+
+```nim fragment
+RangeBinTraces = 10
+```
+
+the fewest traces a bin holds (a sparser one is merged outward)
+
+### `RangeShare`
+
+```nim fragment
+RangeShare = 0.2
+```
+
+the share of a bin's traces with a confident pick near the model below which no break is expected there
+
+### `RangeSupportedPercentile`
+
+```nim fragment
+RangeSupportedPercentile = 0.95
+```
+
+the expected range is never beyond this share of the supported picks' offsets
+
+### `MinLeanEigen`
+
+```nim fragment
+MinLeanEigen = 0.15
+```
+
+the smaller eigenvalue of the azimuths' (cos, sin) scatter matrix, per trace, below which no lean is fitted (a full ring gives 0.5; a line through the source, 0)
+
+### `MismatchSigmas`
+
+```nim fragment
+MismatchSigmas = 2.0
+```
+
+a given model whose misfit scatter is more than this many times the pick scatter does not match the record
+
+### `StatementFloorMs`
+
+```nim fragment
+StatementFloorMs = 10.0
+```
+
+the smallest lean or constant that is said (ms)
+
+### `StatementSigmas`
+
+```nim fragment
+StatementSigmas = 2.0
+```
+
+... or this many sigmas
+
+### `LeanMinSpanDeg`
+
+```nim fragment
+LeanMinSpanDeg = 180.0
+```
+
+the azimuths must cover this much of the circle
+
+### `LeanMinTraces`
+
+```nim fragment
+LeanMinTraces = 20
+```
+
+the fewest comparable traces with an azimuth that the lean is fitted to
+
+### `guideWindowMs`
+
+```nim fragment
+func guideWindowMs(sigmaMs: float64): float64
+```
+
+The guided search half-window (ms) for a fit whose robust scatter is `sigmaMs`: `GuideSigmas` times that scatter, never under `GuideMinMs` or over `GuideMaxMs`. A NaN or non-positive scatter is not a scatter, so the window is `GuideMaxMs`.
+
+Raises nothing.
+
+### `RuleGeometry`
+
+```nim fragment
+RuleGeometry = object
+  eligible*: seq[bool]       ## the traces the model is about (the fitted sensor's)
+  lines*: seq[seq[int]] ## Receiver lines in station order from `stationLines`.
+                        ## An empty list uses record order.
+  azimuth*: seq[float64]     ## source to receiver, radians counter-clockwise from +x; NaN unknown
+  offsetAbs*: seq[float64]   ## |offset| per trace; NaN unknown (empty: every trace is in range)
+  rangeMax*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## the largest offset at which a break is expected (`expectedRange`). This limit applies
+                                              ## only when `offsetAbs` has one entry per trace. Traces beyond it are counted separately
+                                              ## and never judged. NaN gives no limit
+  firstMs*, firstConf*: seq[float64] ## the first (unguided) pass's pick and confidence per trace; empty: none
+  ownSigmaMs*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## `misfitSigmaMs` from `applyRule` over the record's own fit with `guideWindowMs` set to
+                                                ## the first pass's half-window. This scatter sets the limits for any model. NaN uses the
+                                                ## scatter about the model being judged
+  ownComparable*: int = -1 ## `nComparable` from the same `applyRule` call over the record's own fit at the first
+                           ## pass's half-window, with this call's `rangeMax` and `offsetAbs` set. A given model that
+                           ## finds fewer than half as many comparable traces does not match. Use -1 when the count is
+                           ## unknown
+  guideWindowMs*: float64 = 100.0 ## the guided search half-window (ms) of the picks being judged: a confident pick this far
+                                  ## from the model, or farther, is not comparable, and a first-pass pick as far or farther
+                                  ## (at most `FarOffMaxMs`) is far off. `GuideMaxMs` when the scatter is not known
+```
+
+Where each trace of a record is, and what the record's own fit says, as far as the rule needs. Empty arrays omit optional geometry or evidence.
+
+### `LeanKind`
+
+```nim fragment
+LeanKind = enum
+  lkNone,                   ## nothing said (never put in `statement`: an empty set says nothing)
+  lkConstant,               ## every pick is early or late by `constantMs`
+  lkSide                     ## the picks lean to one side by `leanMs`, earliest towards `earlyTowardDeg`
+```
+
+what the rule says of the source, as members of `BreakRule.statement`
+
+### `BreakRule`
+
+```nim fragment
+BreakRule = object
+  comparable*, noBreak*, beyond*, farOff*, offModel*, offNeighbours*, flagged*: seq[
+      bool] ## per trace, as the module doc names them; `flagged` is off the model, off its neighbours
+            ## or far off
+  firstPick*: seq[bool]      ## comparable on the first pass's pick (`RuleGeometry.firstMs`): the guided one was not
+  nComparable*, nNoBreak*, nBeyond*, nFarOff*, nOffModel*, nOffNeighbours*,
+  nFlagged*: int             ## the traces each of those masks holds
+  nFirstPick*: int           ## the comparable traces judged on the first pass's pick
+  nInRange*: int             ## traces with a model time within the expected offsets
+  limitMs*: float64          ## the record limit (ms); NaN when there is no scatter to go by
+  sigmaMs*: float64          ## the pick scatter the limits come from (`ownSigmaMs`, else the comparable residuals')
+  misfitSigmaMs*: float64    ## robust sigma of the comparable residuals about the model shown
+  stationLimitMs*, stationSigmaMs*: float64 ## the neighbours' limit (ms) and the scatter of the differences it comes from; NaN for none
+  medianMs*: float64         ## median of the comparable residuals; NaN for none
+  constantMs*: float64       ## Estimated constant timing shift in ms. NaN when unavailable.
+  leanMs*: float64 ## Amplitude of the fitted directional timing variation, in ms.
+                   ## NaN when unavailable.
+  earlyTowardDeg*: float64   ## the angle (degrees from +x towards +y) the picks are earliest at
+  statement*: set[LeanKind]  ## Constant shift, directional lean, or both.
+                             ## Empty on mismatch or when neither is found.
+  mismatch*: bool            ## a given model that does not match the record's breaks
+  guideWindowMs*: float64 = 100.0 ## the guided search half-window (ms) this rule applied
+```
+
+What the rule found; per-trace seqs are indexed as the record's traces.
+
+### `isComparable`
+
+```nim fragment
+func isComparable(pickMs, confidence, modelMs, bandMs: float64): bool
+```
+
+Whether a guided pick is compared with the model: of confidence from `ConfidentPick` and strictly inside `bandMs` (the guided half-window) of the model's time `modelMs`. On the band's edge is outside it, as the first or last sample of the search is.
+
+Raises nothing.
+
+### `isSupported`
+
+```nim fragment
+func isSupported(pickMs, confidence, modelMs: float64; kept: bool;
+                 sigmaMs: float64): bool
+```
+
+Whether a first-pass pick supports the expected range (`expectedRange`'s `supported`): kept by the record's trimmed fit, of confidence from `ConfidentPick`, and within `max(TrimFloorMs, TrimSigmas * sigmaMs)` of its model time, the boundary included. A NaN scatter counts as 0, so the cut is `TrimFloorMs`; a NaN pick or model time is not within it.
+
+Raises nothing.
+
+### `stationLines`
+
+```nim fragment
+func stationLines(line, point: openArray[float64]; eligible: openArray[bool]): seq[
+    seq[int]]
+```
+
+Groups eligible traces by receiver line in ascending order, with unknown lines grouped first. Orders each group by receiver point. If any point in a group is unknown, keeps that group in file order. Use NaN for unknown lines or points. The three arrays must have equal lengths.
+
+Raises nothing.
+
+### `expectedRange`
+
+```nim fragment
+func expectedRange(offsetAbs: openArray[float64];
+                   eligible, seen, supported: openArray[bool]): float64
+```
+
+The largest offset at which a break is expected. Only eligible traces with finite, non-negative offsets contribute to the bins and supported picks. The largest such offset sets the width of `RangeBins` equal bins. A bin with fewer than `RangeBinTraces` traces merges with the next one out, a short last one with the one before. The range ends at the outer edge of the farthest bin where at least `RangeShare` of the traces have a `seen` pick (a comparable guided one), whatever lies between (a stretch of noise, dead traces or a drift the window misses does not end it when such bins lie beyond), and never beyond `RangeSupportedPercentile` of the offsets of the `supported` picks (those both passes agree on: a guided pick alone may be noise its window held). NaN when no trace has a supported pick at a usable offset. Uses the supported percentile if the bin width rounds to zero or no bin reaches `RangeShare`. The four arrays must have equal lengths.
+
+Raises nothing.
+
+### `applyRule`
+
+```nim fragment
+func applyRule(pickMs, confidence, modelMs: openArray[float64]; g: RuleGeometry;
+               given = false; interceptMs = NaN): BreakRule
+```
+
+The rule over one record: per trace, its pick, the pick's confidence and the model's time in ms (NaN where it has none). The three arrays must have equal lengths. Prefers a comparable guided pick, then a comparable first-pass pick. The traces `g.eligible` says are not part of it are not counted; those beyond `g.rangeMax` are counted apart and never judged. `given`: the model is one the user gave, which may not match the record (`mismatch`). `interceptMs` is the model time at offset 0. The inclusive lower bound for a far-off first-pass pick is `interceptMs - limitMs`, using `LimitFloorMs` when `limitMs` is unknown. A NaN intercept omits the bound.
+
+Raises nothing.
+
+## processSEG/qc/exclusion
+
+[Module doc comments](../src/processSEG/qc/exclusion.nim)
+
+### `GatherDomain`
+
+```nim fragment
+GatherDomain = enum
+  gdCommonSource = "common source", ## A shot gather: the far end is the receiver.
+  gdCommonReceiver = "common receiver" ## A receiver gather: the far end is the source.
+```
+
+Selects which end of the trace varies across a gather.
+
+### `SensorClass`
+
+```nim fragment
+SensorClass = enum
+  scSingle = "single", scPressure = "pressure", scMotion = "motion"
+```
+
+Groups pressure and motion separately. Single identifies an unclassified sensor.
+
+### `AreaChoice`
+
+```nim fragment
+AreaChoice = enum
+  acAuto = "automatic", acFixedTime = "fixed time",
+  acFixedRadius = "fixed radius", acSteps = "station steps", acOff = "off", acTrend = "first-break trend (experimental)" ## Never chosen by acAuto (module doc).
+```
+
+Selects the exclusion-area policy. Auto tries model, radius and station steps in order and can leave the gather with no area. The experimental trend is opt-in.
+
+### `AreaRule`
+
+```nim fragment
+AreaRule = enum
+  arModel = "refraction model", arTrend = "first-break trend",
+  arRadius = "radius", arSteps = "station steps", arFixedTime = "fixed time",
+  arFixedRadius = "fixed radius", arNone = "none"
+```
+
+Identifies the rule that set the exclusion area.
+
+### `AreaReason`
+
+```nim fragment
+AreaReason = enum
+  rnNoPicks = "no first breaks", rnFewPicks = "too few coherent first breaks",
+  rnNoOffsets = "no offsets",
+  rnNoPosition = "no source position along any line",
+  rnFewTraces = "too few usable traces",
+  rnNoLoudness = "no near-source loudness", rnOverrideNeedsModel = "a fixed time needs the refraction model (first breaks, offsets)",
+  rnOverrideNeedsOffsets = "a fixed radius needs offsets",
+  rnFewArrivals = "a group had too few arrivals for an edge",
+  rnAllInside = "the area covers a whole group: weak judged against all of it", rnUnknownSensors = "sensor classes unknown: judged per station on summed energy",
+  rnNoStationIds = "stations not identified: not judged per node",
+  rnNoHeaderOffsets = "no header offsets for the model",
+  rnBadModel = "the refraction model is not physical",
+  rnOneStation = "every far end at one station"
+```
+
+Why a rule did not apply (a set in `NoiseResult.reasons`).
+
+### `OffsetOrigin`
+
+```nim fragment
+OffsetOrigin = enum
+  ooUnknown = "", ooHeaders = "trace headers", ooSurvey = "survey"
+```
+
+Indicates where offsets came from for reporting.
+
+### `LineSource`
+
+```nim fragment
+LineSource = enum
+  lsHeaders = "header line numbers", lsCoordinates = "coordinates",
+  lsStations = "station numbers",
+  lsUnknown = "unknown (the record taken as one line)"
+```
+
+How the lines of a gather were found.
+
+### `NoiseState`
+
+```nim fragment
+NoiseState = enum
+  nsJudged = "judged", nsInArea = "not judged: inside the exclusion area",
+  nsUnusable = "not judged: no usable samples",
+  nsIncompleteNode = "not judged: node incomplete",
+  nsUngrouped = "not judged: sensor or station unknown"
+```
+
+Whether a trace entered the group noise comparison, or why it was left out.
+
+### `NeighbourState`
+
+```nim fragment
+NeighbourState = enum
+  nbJudged = "judged", nbInArea = "not judged: inside the exclusion area",
+  nbUnusable = "not judged: no usable samples",
+  nbFewNeighbours = "not judged: too few neighbours on its line",
+  nbUngrouped = "not judged: sensor or station unknown"
+```
+
+Whether a trace entered the line-neighbour comparison, or why it was left out.
+
+### `TraceRole`
+
+```nim fragment
+TraceRole = object
+  sensor*: SensorClass       ## Sensor class used to compare like measurements.
+  rotated*: bool             ## Whether motion was rotated. Rotated components form separate groups.
+  group*: int32              ## Statistics group (`traceRolesInto` numbers them from 0); -1: none.
+  node*: int32               ## Motion rows of one node share it; -1 for none.
+  line*: int32               ## The far end's line, record-local; -1 unknown.
+  station*: float64          ## The far end's position along its line.
+  guessed*: bool             ## Sensor class unknown in a multi-component record: judged per station.
+```
+
+Where a trace stands in the statistics (module documentation).
+
+### `ExclusionParams`
+
+```nim fragment
+ExclusionParams = object
+  choice*: AreaChoice = acAuto ## Area-selection policy including fixed overrides and the experimental trend.
+  minConfidence*: float64 = 0.5 ## Picks below it are not used.
+  trendTraces*: int = 7      ## Stations without a pick a line's trend bridges.
+  levelDb*: float64 = 6.0    ## The level drop that places the edge.
+  edgeMs*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## `acFixedTime`.
+  radius*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## `acFixedRadius`, offset units.
+  steps*: int = 8            ## `acSteps`, and the automatic fallback.
+  stepsOnAllLines*: bool = false ## Steps on every line, not only those reached.
+  minArrivals*: int = 8      ## Coherent picks needed (and `minFraction` of rows).
+  minFraction*: float64 = 0.05 ## Minimum fraction of gather rows required as coherent arrivals.
+  neighbours*: int = 7       ## Units each side for the neighbour median.
+  minNeighbours*: int = 4    ## Minimum number of usable neighbours required for a comparison.
+  neighbourZ*: float64 = 3.5 ## Per-row robust z-score against line neighbours. NaN when
+                             ## unavailable.
+  offsetOrigin*: OffsetOrigin = ooUnknown ## Echoed into the result's wording only.
+```
+
+What `noiseQc` does; times in ms, distances in offset units.
+
+### `GroupNoise`
+
+```nim fragment
+GroupNoise = object
+  sensor*: SensorClass       ## Sensor class represented by the group.
+  component*: uint8          ## Rotated motion: the component; else 0.
+  units*, judged*, inArea*, noisy*, weak*, louder*: int ## Counts statistical units. Unrotated
+                                                        ## motion traces of a node count together.
+  medianDb*, madDb*: float64 ## Of the judged units: the gather's level; NaN if none.
+  edge*: float64             ## This group's edge (time or distance); NaN: none.
+```
+
+One group's counts, in units (a node is one unit).
+
+### `NoiseResult`
+
+```nim fragment
+NoiseResult = object
+  domain*: GatherDomain      ## Which end of the gather varies.
+  rule*: AreaRule            ## Rule that set the area, or `arNone` when no area applies.
+  reasons*: set[AreaReason]  ## Reasons for unavailable rules or limits on the judgement.
+  offsetOrigin*: OffsetOrigin ## Offset provenance supplied by the caller for reporting.
+  edgeMs*: float64           ## Time rules: the first group's edge; NaN else.
+  radius*: float64           ## Radius rules; NaN else.
+  steps*: int                ## `arSteps`; 0 else.
+  lines*, linesReached*: int ## Lines found; lines with a unit inside the area.
+  linesFromHeaders*: bool    ## False: from coordinates, station numbers or one line.
+  lineSource*: LineSource    ## Source of the line assignments used for the neighbour comparison.
+  agreement*: float64 ## With a trend area and usable model, share of usable rows whose
+                      ## inside/outside classification agrees. NaN when unavailable.
+  excluded*, judged*, notJudged*: int ## Traces (rows).
+  arrival*: seq[float64]     ## Per row: the rule's arrival; NaN: none.
+  inside*: seq[bool]         ## Per row, whether it falls inside the exclusion area.
+  state*: seq[NoiseState]    ## Per-row status of the group noise comparison.
+  partial*: seq[bool]        ## Its node was judged on 2 of 3 components.
+  neighbourDb*: seq[float64] ## The residual against its line neighbours; NaN none.
+  neighbourZ*: seq[float64]  ## Robust score against line neighbours. NaN when unavailable.
+  louder*: seq[bool]         ## "Louder than its neighbours".
+  neighbourState*: seq[NeighbourState] ## Per-row status of the line-neighbour comparison.
+  earlyBreak*: seq[bool] ## Confident pick before the edge outside a time-based area, or before
+                         ## the expected arrival by more than pick noise inside it. Informational.
+  groups*: seq[GroupNoise]   ## Group results in the order of the role group indices.
+```
+
+Exclusion-area and noise statistics from `noiseQc`. Per-row sequences are resized as needed and reused. An experimental trend can follow a late confident noise pick at a line end, pick a long burst as a flank, or be misled by station numbering across lines.
+
+### `validate`
+
+```nim fragment
+proc validate(p: ExclusionParams)
+```
+
+Raises `ValueError` when `p` is not valid: `levelDb`, `minConfidence` (0 .. 1) or `minFraction` (0 .. 1) not finite or out of range; `trendTraces`, `minArrivals`, `neighbours` or `minNeighbours` below 1; `steps` below 0; `neighbourZ` NaN or not above 0; a NaN `edgeMs` with `acFixedTime`, or a `radius` that is not positive with `acFixedRadius`.
+
+Raises ValueError.
+
+### `gatherDomainOf`
+
+```nim fragment
+func gatherDomainOf(meta: ChunkMeta): GatherDomain
+```
+
+`gdCommonReceiver` when every seismic row has the same receiver station and more than one source station; else `gdCommonSource`.
+
+Raises nothing.
+
+### `traceRolesInto`
+
+```nim fragment
+proc traceRolesInto(meta: ChunkMeta; domain: GatherDomain;
+                    rotated: openArray[bool]; dst: var openArray[TraceRole])
+```
+
+Assigns rows to statistical groups and nodes and records the far-end line and station. Sensor classes use SEG-D `sensorType` or SEG-Y trace codes 11 (pressure), 12–14 (motion) and 15–17 (rotated motion). Determines lines from their header numbers, coordinates, station numbers or a single fallback line, in that order. Non-live rows get group −1. Raises `ValueError` unless `dst` has one value per row and `rotated` has one flag per row or is empty.
+
+Raises ValueError.
+
+### `noiseWorkspace`
+
+```nim fragment
+func noiseWorkspace(rows: int): WorkspaceSize
+```
+
+The scratch `noiseQc` needs for a gather of up to `rows` traces.
+
+Raises nothing.
+
+### `noiseQc`
+
+```nim fragment
+proc noiseQc(meta: ChunkMeta; amps: var openArray[TraceAmplitude];
+             picks: openArray[FirstBreakPick]; fit: ShotFit;
+             roles: openArray[TraceRole]; amp: AmplitudeParams;
+             params: ExclusionParams; domain: GatherDomain;
+             res: var NoiseResult; ws: var Workspace)
+```
+
+Compares a gather's levels outside the exclusion area and against neighbours on each line. Updates `robustZ`, `afNoisy` and `afWeak` in `amps` and fills `res`. Supply the existing `fitShot` result and one amplitude and role per row. Picks may be empty. Uses the model only when its velocities are finite and positive and times do not fall by more than 1 ms with increasing absolute offset. A one-station gather skips the station-steps rule. After the first call for a gather size, reuses scratch and result storage. Raises `ValueError` for mismatched input lengths, invalid parameters or insufficient `noiseWorkspace(meta.len)`.
+
+Raises ValueError.
+
+### `noiseQc`
+
+```nim fragment
+proc noiseQc(meta: ChunkMeta; amps: var openArray[TraceAmplitude];
+             picks: openArray[FirstBreakPick]; roles: openArray[TraceRole];
+             amp: AmplitudeParams; params: ExclusionParams;
+             domain: GatherDomain; res: var NoiseResult; ws: var Workspace)
+```
+
+`noiseQc` that fits the shot itself from `picks` (`fitShot` without correlation; it allocates a few times). Without picks there is no fit.
+
+Raises ValueError.
+
+## processSEG/qc/firstbreak
+
+[Module doc comments](../src/processSEG/qc/firstbreak.nim)
+
+### `PickMethod`
+
+```nim fragment
+PickMethod = enum
+  pmStaLta,                 ## Trailing STA over the LTA before it.
+  pmEnergyRatio,            ## Modified energy ratio: after over before, times |x|.
+  pmCoppens                  ## Modified Coppens: trailing window over cumulative energy.
+```
+
+The picker (see the module documentation).
+
+### `FirstBreakParams`
+
+```nim fragment
+FirstBreakParams = object
+  pickMethod*: PickMethod = pmEnergyRatio ## Attribute whose peak selects the pick.
+  windowMs*: float64 = 20.0  ## STA, energy-ratio and Coppens window.
+  ltaMs*: float64 = 100.0    ## `pmStaLta`: the long window.
+  stabilization*: float64 = 0.2 ## `pmCoppens`: β, relative to the mean window energy.
+  lowCutHz*: float64 = 0.0   ## Band-pass low cut before picking; 0: none.
+  highCutHz*: float64 = 0x7FF0000000000000'f64 ## Band-pass high cut before picking; Inf: none.
+  slopeDbPerOctave*: float64 = 24.0 ## Each cut's slope (a multiple of 6).
+  searchStartMs*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Earliest pick time; NaN: the trace's start.
+  searchEndMs*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Latest pick time; NaN: the trace's end.
+  guideVelocity*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## LMO guide velocity; NaN: no guide.
+  guideT0Ms*: float64 = 0.0  ## LMO guide intercept time.
+  beforeMs*: float64 = 50.0  ## Guided window before the LMO time.
+  afterMs*: float64 = 100.0  ## Guided window after the LMO time.
+  snrWindowMs*: float64 = 40.0 ## Confidence windows.
+  lowDb*: float64 = 6.0      ## SNR of confidence 0.
+  highDb*: float64 = 20.0    ## SNR of confidence 1.
+```
+
+What `initFirstBreakPlan` builds a plan from. Times in ms, velocities in offset units per second.
+
+### `FirstBreakPick`
+
+```nim fragment
+FirstBreakPick = object
+  timeMs*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Pick time (`t0Ms` based); NaN: no pick, or no `t0Ms`.
+  col*: int = -1             ## The pick's column in the block; −1: no pick.
+  snrDb*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Energy after / before the pick, in dB; NaN: none.
+  confidence*: float64       ## 0 .. 1 from `snrDb` (`lowDb` .. `highDb`); 0 without a pick.
+```
+
+One trace's pick; as built, `FirstBreakPick()`, no pick.
+
+### `FirstBreakPlan`
+
+```nim fragment
+FirstBreakPlan[T] = object
+```
+
+A compiled picker for traces of up to `samples` samples at `dtMs`.
+
+### `noPick`
+
+```nim fragment
+func noPick(): FirstBreakPick
+```
+
+Returns `FirstBreakPick()`: column −1, time and SNR NaN, and confidence 0.
+
+Raises nothing.
+
+### `initFirstBreakPlan`
+
+```nim fragment
+proc initFirstBreakPlan(T: typedesc[SampleType]; params: FirstBreakParams;
+                        dtMs: float64; samples: int): FirstBreakPlan[T]
+```
+
+A plan picking with `params` on traces of up to `samples` samples at `dtMs`. Supports fixed or LMO-guided search windows and optional minimum-phase filtering. Raises `ValueError` for windows that are not finite and positive, `ltaMs < windowMs`, a negative or NaN stabilization, `lowDb ≥ highDb`, a search window with `searchEndMs < searchStartMs`, a guide velocity that is not positive, negative or NaN guide margins, cuts or a slope the Butterworth design rejects at `dtMs` (`butterBandPass`; the slope a multiple of 6 dB/octave), `samples < 1`, or a `dtMs` that is not finite and positive.
+
+### `params`
+
+```nim fragment
+func params[T](plan: FirstBreakPlan[T]): lent FirstBreakParams
+```
+
+What the plan was built from.
+
+Raises nothing.
+
+### `dtMs`
+
+```nim fragment
+func dtMs[T](plan: FirstBreakPlan[T]): float64
+```
+
+The sample interval the plan was built for.
+
+Raises nothing.
+
+### `samples`
+
+```nim fragment
+func samples[T](plan: FirstBreakPlan[T]): int
+```
+
+The longest trace the plan takes.
+
+Raises nothing.
+
+### `requiredMargin`
+
+```nim fragment
+func requiredMargin[T](plan: FirstBreakPlan[T]): int
+```
+
+The samples a block must hold on each side of a row's search window for the row to pick as the whole trace does, bit for bit. Uses the larger of the attribute and confidence lookbacks plus any filter margin. The trace’s own ends clip the margins: `decodeWindow(searchColumns, plan.requiredMargin, traceLen)` is such a zoom window. `plan.samples` for a plan that reads whole traces (no search window, or `pmCoppens`): no window of the trace picks as all of it does.
+
+Raises nothing.
+
+### `workspaceSize`
+
+```nim fragment
+func workspaceSize[T](plan: FirstBreakPlan[T]): WorkspaceSize
+```
+
+The scratch of `pick` and `pickInto`: the filter's and `iirLanes` filtered copies of the traces (for a plan with a band-pass), and two float64 arrays of `samples + 1`.
+
+Raises nothing.
+
+### `pick`
+
+```nim fragment
+proc pick[T: SampleType](plan: FirstBreakPlan[T]; x: openArray[T];
+                         ws: var Workspace; offset = NaN; t0Ms = 0.0): FirstBreakPick
+```
+
+The pick on one trace `x` (its live samples, at most `plan.samples`; an `AssertionDefect` otherwise) whose sample 0 is at `t0Ms`, with source–receiver `offset` for a guided window. `ws` must hold `plan.workspaceSize`. Leaves `x` unchanged and ignores leading and trailing zeros. With a search window, STA/LTA and energy ratio evaluate and filter only the window and its margins.
+
+Raises nothing.
+
+### `checkPick`
+
+```nim fragment
+proc checkPick[T: SampleType](plan: FirstBreakPlan[T]; b: RowBlock[T];
+                              meta: ChunkMeta; picks: int)
+```
+
+The checks of `pickInto` on `b`, `meta` and the length `picks` of its `dst`, without picking: raises `ValueError` when `b` does not match `meta`, has more columns than `plan.samples`, its interval is not the plan's (beyond a relative 1e-9), or `picks` is not `meta.len`.
+
+### `pickInto`
+
+```nim fragment
+proc pickInto[T: SampleType](plan: FirstBreakPlan[T]; b: RowBlock[T];
+                             meta: ChunkMeta;
+                             dst: var openArray[FirstBreakPick];
+                             ws: var Workspace)
+```
+
+The pick of every live row of `b` into `dst[row]` (each row to its live length, on `meta`'s time axis; non-live rows get `noPick`). `ws` must hold `plan.workspaceSize`. Leaves samples unchanged and applies the same live-span and search-window rules as `pick`. Raises `ValueError` as `checkPick`.
+
+### `pickInto`
+
+```nim fragment
+proc pickInto[T: SampleType](plan: FirstBreakPlan[T]; samples: Tensor[T];
+                             meta: ChunkMeta;
+                             dst: var openArray[FirstBreakPick];
+                             ws: var Workspace)
+```
+
+`pickInto` on a row-major `[rows, samples]` tensor.
+
+## processSEG/qc/fold
+
+[Module doc comments](../src/processSEG/qc/fold.nim)
+
+### `surveyGrid`
+
+```nim fragment
+proc surveyGrid(g: SurveyGeometry; binInline = NaN; binCrossline = NaN;
+                azimuthDeg = NaN; centre = true; trimStrays = true;
+                maxBins = 1 shl 26): Binning
+```
+
+Returns a midpoint grid with inlines along `azimuthDeg` (degrees clockwise from north), spaced `binInline` along and `binCrossline` across in survey coordinate units. These are `gridBinning`'s crossline and inline spacings, respectively. NaN defaults to the median receiver-line bearing and half the median receiver and source intervals, respectively. Measurements use consecutive stations on each line. Each axis spans half the sum of the source and receiver extents, with bin numbers starting at 1. With `centre`, the origin is within half a bin of the minimum corner, aligned to the dominant midpoint phase on each axis when the receiver and source phases support one. Otherwise use the corner. With `trimStrays`, extent measurements skip stations beyond the quartile fences, extended by three times the larger of the IQR and ten bins. Pair counting still uses the original station coordinates. Raises `ValueError` for invalid arguments, missing coordinates, an unmeasurable default or a grid exceeding `maxBins`. The size error reports the bin sizes and midpoint extent.
+
+Raises ValueError.
+
+### `FoldOptions`
+
+```nim fragment
+FoldOptions = object
+  offsetBounds*: seq[float64] ## Offset edges in survey coordinate units. Each class includes its lower edge
+                              ## and excludes its upper edge. Empty disables offset classes.
+  azimuthSectors*: int ## Equal sectors of the source-to-receiver bearing. Zero disables sector
+                       ## counts.
+  sectorStartDeg*: float64 ## Sector k starts at this angle plus k times 360 degrees divided by
+                           ## the sector count.
+  offsetRange*: bool         ## Keep each bin's minimum and maximum offset.
+```
+
+What a `FoldMap` counts besides the fold.
+
+### `FoldMap`
+
+```nim fragment
+FoldMap = object
+```
+
+Source–receiver pairs per bin; build it with `initFoldMap` or `preplotFold`. It is moved, not copied: its counts are tensors, and a copy would share them (`clone` makes an independent map).
+
+### `=copy`
+
+```nim fragment
+proc `=copy`(dst: var FoldMap; src: FoldMap)
+```
+
+Copying a fold map would share its count storage. Use `clone` for a snapshot.
+
+### `=dup`
+
+```nim fragment
+proc `=dup`(src: FoldMap): FoldMap
+```
+
+Duplicating a fold map would share its count storage. Use `clone` for a snapshot.
+
+### `initFoldMap`
+
+```nim fragment
+proc initFoldMap(binning: Binning; opts = FoldOptions(); maxBins = 1 shl 26): FoldMap
+```
+
+An empty fold map over `binning`, of at most `maxBins` bins: the fold is an int32 per bin, and each offset class and azimuth sector another. Raises `ValueError` when the offset bounds are given but fewer than two, not finite or not strictly ascending, when `azimuthSectors` is negative, `sectorStartDeg` not finite, or the binning has more than `maxBins` bins (a mistyped bin size: nothing is allocated).
+
+Raises ValueError.
+
+### `clone`
+
+```nim fragment
+proc clone(m: FoldMap): FoldMap
+```
+
+An independent copy of `m`, with its own counts: a snapshot, or a map to go on adding to. (Assigning a `FoldMap` is a compile-time error.)
+
+Raises ValueError.
+
+### `binning`
+
+```nim fragment
+func binning(m: FoldMap): lent Binning
+```
+
+Raises nothing.
+
+### `options`
+
+```nim fragment
+func options(m: FoldMap): lent FoldOptions
+```
+
+Raises nothing.
+
+### `fold`
+
+```nim fragment
+func fold(m: FoldMap): lent Tensor[int32]
+```
+
+Raises nothing.
+
+### `offsetFold`
+
+```nim fragment
+func offsetFold(m: FoldMap): lent Tensor[int32]
+```
+
+Raises nothing.
+
+### `azimuthFold`
+
+```nim fragment
+func azimuthFold(m: FoldMap): lent Tensor[int32]
+```
+
+Raises nothing.
+
+### `offsetMin`
+
+```nim fragment
+func offsetMin(m: FoldMap): lent Tensor[float32]
+```
+
+Raises nothing.
+
+### `offsetMax`
+
+```nim fragment
+func offsetMax(m: FoldMap): lent Tensor[float32]
+```
+
+Raises nothing.
+
+### `binned`
+
+```nim fragment
+func binned(m: FoldMap): int
+```
+
+Pairs counted in a bin.
+
+Raises nothing.
+
+### `outside`
+
+```nim fragment
+func outside(m: FoldMap): int
+```
+
+Pairs whose midpoint is in no bin.
+
+Raises nothing.
+
+### `noCoordinates`
+
+```nim fragment
+func noCoordinates(m: FoldMap): int
+```
+
+Pairs left out because a station has no coordinates (traces: no midpoint, and no source and receiver coordinates to make one).
+
+Raises nothing.
+
+### `notLive`
+
+```nim fragment
+func notLive(m: FoldMap): int
+```
+
+Traces left out by `addFold` as not live (dead, auxiliary, failed).
+
+Raises nothing.
+
+### `clear`
+
+```nim fragment
+proc clear(m: var FoldMap)
+```
+
+Zeroes every count (offset ranges back to NaN); the storage is kept.
+
+Raises nothing.
+
+### `preplotFold`
+
+```nim fragment
+proc preplotFold(g: SurveyGeometry; binning: Binning; opts = FoldOptions();
+                 domain = rdSource; maxBins = 1 shl 26): FoldMap
+```
+
+Counts each channel in the X relations, or O relations with `rdReceiver`. Uses station coordinates and bins the midpoint with `binAt`. A sorted station index and a cursor per end avoid hashing every pair. Raises `ValueError` for a header binning, invalid fold options or a binning larger than the `maxBins` budget.
+
+Raises ValueError, KeyError.
+
+### `addFold`
+
+```nim fragment
+proc addFold(m: var FoldMap; meta: ChunkMeta)
+```
+
+Adds live and unknown-status rows, skipping failed rows, in any order or chunking. Position bins use CMP coordinates, falling back to the midpoint of the source and receiver coordinates. Header bins use `binOf`. Offset comes from the coordinates or the absolute header offset. Bearings require coordinates. Allocates nothing.
+
+Raises nothing.
+
+### `addFold`
+
+```nim fragment
+proc addFold(m: var FoldMap; rows: TraceRows)
+```
+
+Adds live and unknown-status rows using the same bin, offset and bearing rules as the `ChunkMeta` overload. Allocates nothing. Raises `ValueError` when the view has no keys.
+
+Raises ValueError.
+
+### `foldDifference`
+
+```nim fragment
+proc foldDifference(preplot, actual: FoldMap): Tensor[int32]
+```
+
+Returns pre-plot minus actual fold as an int32 tensor shaped `[inlines, crosslines]`. Positive counts indicate missing traces. Negative counts indicate more traces than listed. Raises `ValueError` when the maps have different bin definitions.
+
+Raises ValueError.
+
+## processSEG/qc/geometry
+
+[Module doc comments](../src/processSEG/qc/geometry.nim)
+
+### `GeometryFlag`
+
+```nim fragment
+GeometryFlag = enum
+  gfNoOffset,               ## The offset is unknown (NaN).
+  gfZeroOffset, ## The offset is 0, or the source and receiver coincide
+                 ## (their distance is within `tolerance`, so a real 0.5 m
+                 ## offset counts with the default of 1).
+  gfNegativeOffset,         ## A signed (SEG-Y) offset below 0: normal on one side of a split spread.
+  gfNoCoordinates,          ## The source or the receiver coordinates are unknown.
+  gfOffsetMismatch,         ## `|offset|` differs from the source–receiver distance.
+  gfMidpointMismatch         ## The header midpoint is not halfway between source and receiver.
+```
+
+A finding on one trace's geometry.
+
+### `GeometryFlags`
+
+```nim fragment
+GeometryFlags = set[GeometryFlag]
+```
+
+The findings on one trace.
+
+### `GeometryQc`
+
+```nim fragment
+GeometryQc = object
+  tolerance*: float64 = 1.0  ## Absolute, in the coordinates' units.
+  relTolerance*: float64 = 0.01 ## Relative to the distance.
+```
+
+The tolerances of `checkGeometry` (see the module documentation).
+
+### `GeometryCheck`
+
+```nim fragment
+GeometryCheck = object
+  flags*: GeometryFlags
+  distance*: float64         ## Source–receiver distance from the coordinates; NaN unknown.
+  offsetError*: float64      ## `|offset| − distance`; NaN when either is unknown.
+  midpointError*: float64    ## Distance of the header midpoint from the halfway point; NaN unknown.
+```
+
+One trace's findings.
+
+### `badGeometry`
+
+```nim fragment
+badGeometry = {gfNoOffset, gfZeroOffset, gfOffsetMismatch}
+```
+
+The flags `flaggedRows` selects by default: geometry that is wrong or missing for processing. A negative offset and missing coordinates alone are not, nor a midpoint mismatch (processed and 3D SEG-Y often hold the bin centre as the CDP X/Y: add `gfMidpointMismatch` when the file holds true midpoints).
+
+### `checkGeometry`
+
+```nim fragment
+func checkGeometry(k: TraceKeys; qc = GeometryQc()): GeometryCheck
+```
+
+The findings on the trace with keys `k`, whatever its status. Negative or NaN tolerances flag every comparable trace (`checkGeometryInto` validates them).
+
+Raises nothing.
+
+### `checkGeometryInto`
+
+```nim fragment
+proc checkGeometryInto(meta: ChunkMeta; dst: var openArray[GeometryCheck];
+                       qc = GeometryQc())
+```
+
+`checkGeometry` of every live row of `meta` into `dst[row]`; non-live rows get no flags and NaN values. Raises `ValueError` when `dst` is not `meta.len` long or a tolerance is negative, NaN or infinite.
+
+Raises ValueError.
+
+### `checkGeometryInto`
+
+```nim fragment
+proc checkGeometryInto(rows: TraceRows; dst: var openArray[GeometryCheck];
+                       qc = GeometryQc())
+```
+
+`checkGeometry` of every live row of `rows` (status live or unknown) into `dst[row]`, as the `ChunkMeta` form: dead and auxiliary rows get no flags and NaN values. Raises `ValueError` as that form, and when the view has no keys.
+
+Raises ValueError.
+
+### `flaggedRows`
+
+```nim fragment
+func flaggedRows(checks: openArray[GeometryCheck]; flags = badGeometry): seq[int]
+```
+
+The rows whose findings include one of `flags`, ascending.
+
+Raises nothing.
+
+## processSEG/qc/record
+
+[Module doc comments](../src/processSEG/qc/record.nim)
+
+### `RecordMatch`
+
+```nim fragment
+RecordMatch = enum
+  rmAuto = "auto",          ## By source station when it has an X record, else FFID.
+  rmSourceStation = "source", ## By the header source station (`recordsAt`).
+  rmFieldRecord = "FFID"     ## By the header field record number.
+```
+
+Selects the X record by source station or header field record number (FFID). A station needs finite line and point values with at least one nonzero. For repeated records at a source, the FFID selects a candidate. Auto also tries the FFID when no candidate exists at the source.
+
+### `TraceMatch`
+
+```nim fragment
+TraceMatch = enum
+  tmAuto = "auto",          ## By station when the headers have receiver stations, else channel.
+  tmStation = "station",    ## By receiver line and point.
+  tmChannel = "channel"      ## By the header channel number.
+```
+
+How traces find their X channels.
+
+### `StationRange`
+
+```nim fragment
+StationRange = object
+  line*, firstPoint*, lastPoint*: float64 ## Receiver line number and first and last missing points, in X order.
+  count*: int                ## Number of missing stations in the run.
+```
+
+A run of consecutive missing X stations on one receiver line, in X order.
+
+### `LineCompleteness`
+
+```nim fragment
+LineCompleteness = object
+  line*: float64             ## Receiver line number.
+  expected*, live*, missing*: int ## Expected stations or channels, those with a live trace, and those with no trace.
+```
+
+Counts on one receiver line. `live` counts expected stations or channels with at least one live trace. `missing` counts expected entries with no trace.
+
+### `RecordCompleteness`
+
+```nim fragment
+RecordCompleteness = object
+  fieldRecord*: float64      ## Header FFID (NaN: none).
+  source*: StationKey        ## Header source station (`hasSource`).
+  hasSource*: bool           ## Whether the header supplied a usable source station.
+  recordMatch*: RecordMatch  ## How the X record was found (never `rmAuto`).
+  traceMatch*: TraceMatch    ## How traces were matched (never `tmAuto`).
+  xpsRecord*: int64          ## The X record; −1 for none (no match, or ambiguous).
+  candidates*: seq[int64]    ## The source station's X records (`rmSourceStation`).
+  xpsSource*: StationKey     ## The X record's source.
+  recordMismatch*: bool      ## The X record's number is not the header FFID.
+  sourceMismatch*: bool      ## The X record's source is not the header source.
+  traces*, live*, dead*, aux*, failed*: int ## Total rows and counts by status. Failed rows count
+                                            ## in `failed`, including failed auxiliary rows.
+  expected*, present*, presentLive*, missing*, unlisted*, duplicates*: int ## Stations (channels with `tmChannel`); `missing` is `expected − present`.
+  channelMismatch*, noStation*: int ## Station matches with a differing header channel, and rows
+                                    ## with no usable matching key.
+  missingStations*: seq[StationKey] ## The expected stations not in the data, as the X record names them, in
+                                    ## X order: `missing` entries.
+  missingRanges*: seq[StationRange] ## The same stations as runs per line.
+  lines*: seq[LineCompleteness] ## Ascending line.
+```
+
+One field record against its X record (see the module documentation).
+
+### `CompletenessSummary`
+
+```nim fragment
+CompletenessSummary = object
+  records*: int              ## Records checked.
+  matched*: int              ## With an X record.
+  unmatched*, ambiguous*: int ## No X record; several candidates, none chosen.
+  recordMismatches*, sourceMismatches*: int ## Numbers of records with a differing X record number
+                                            ## or X source, respectively.
+  xpsWithoutData*: seq[int64] ## X records no checked record matched, ascending.
+  expected*, present*, presentLive*, missing*, unlisted*, duplicates*: int ## Totals over the records.
+```
+
+Many records against the X records of a survey.
+
+### `$`
+
+```nim fragment
+func `$`(c: RecordCompleteness): string
+```
+
+Formats the X match, mismatches, and station and trace counts for one field record.
+
+Raises nothing.
+
+### `recordCompleteness`
+
+```nim fragment
+proc recordCompleteness(g: SurveyGeometry; meta: ChunkMeta;
+                        recordMatch = rmAuto; traceMatch = tmAuto): RecordCompleteness
+```
+
+Checks one field record against its X record. Indexes the data's stations (or channels) once, then walks the X record once. Failed seismic rows count as present with no live contribution. Auxiliary rows contribute to row status totals and take no part in X matching or station counts.
+
+Raises KeyError.
+
+### `recordCompleteness`
+
+```nim fragment
+proc recordCompleteness(g: SurveyGeometry; rows: TraceRows;
+                        recordMatch = rmAuto; traceMatch = tmAuto): RecordCompleteness
+```
+
+`recordCompleteness` of a view with no failed rows. Raises `ValueError` when the view has no keys.
+
+Raises ValueError, KeyError.
+
+### `summarize`
+
+```nim fragment
+proc summarize(g: SurveyGeometry; records: openArray[RecordCompleteness]): CompletenessSummary
+```
+
+Totals over `records` and the X records of `g` that none of them matched.
+
+Raises nothing.
+
+## processSEG/qc/shotfit
+
+[Module doc comments](../src/processSEG/qc/shotfit.nim)
+
+### `RefractionModel`
+
+```nim fragment
+RefractionModel = enum
+  rmTwoSegment,             ## Two lines in |offset| meeting at a crossover; L1 fit.
+  rmOffsetBinned             ## Median time per offset bin, linear between bins.
+```
+
+The model of the first-break times (see the module documentation).
+
+### `ShotFitParams`
+
+```nim fragment
+ShotFitParams = object
+  model*: RefractionModel = rmTwoSegment ## Arrival-time model to fit.
+  minConfidence*: float64 = 0.5 ## Picks below it are not used.
+  binWidth*: float64 = 100.0 ## `rmOffsetBinned`: the offset bin width.
+  localTraces*: int = 3      ## Neighbours on each side for the local median.
+  maxResidualMs*: float64 = 12.0 ## The largest `|localMs|` that does not flag a trace.
+  madFactor*: float64 = 4.0  ## Robust threshold, in MADs of `localMs`.
+  correlate*: bool = true    ## Cross-correlate neighbours (the form with samples).
+  windowMs*: float64 = 80.0  ## Correlation window.
+  maxLagMs*: float64 = 40.0  ## Largest lag searched.
+  lagToleranceMs*: float64 = 8.0 ## The smallest neighbour lag that flags a trace.
+  minCoherence*: float64 = 0.8 ## The neighbours' correlation that makes them agree.
+```
+
+What `fitShot` checks; times in ms, distances in offset units.
+
+### `ShotFit`
+
+```nim fragment
+ShotFit = object
+  model*: RefractionModel    ## Model used for the per-row predictions.
+  interceptMs*: float64      ## The two-segment fit's `a` (fitted with either model).
+  v1*, v2*: float64          ## Its segment velocities (offset units/s); `v2` NaN: one segment.
+  crossover*: float64        ## Distance where the segments meet (Inf for one).
+  used*: int                 ## Picks the fit used.
+  asymmetryMs*: float64      ## Negative minus positive side median residual, in ms.
+  threshold*: float64        ## The `|localMs|` above which a trace is suspect.
+  position*: seq[float64]    ## Signed position along the spread; NaN unknown.
+  modelMs*: seq[float64]     ## The model time at the header offset; NaN unknown.
+  residualMs*: seq[float64]  ## Pick − model; NaN without a used pick.
+  localMs*: seq[float64]     ## Residual − neighbours' median; NaN without one.
+  lagMs*: seq[float64]       ## Best neighbour lag (sign: module docs); NaN without.
+  coherence*: seq[float64]   ## Its correlation coefficient; NaN without.
+  suspect*: seq[bool]        ## Geometry suspect.
+```
+
+One shot's fit and findings. Per-trace sequences are indexed by row, resized and reused by `fitShot`.
+
+### `fitShot`
+
+```nim fragment
+proc fitShot(meta: ChunkMeta; picks: openArray[FirstBreakPick];
+             params: ShotFitParams; fit: var ShotFit)
+```
+
+Fits one shot's rows (`meta`, with `picks[row]` from `qc/firstbreak`) and flags traces whose residuals jump relative to their neighbours. Side-to-side residual asymmetry can indicate a displaced source. Fewer than 3 usable picks give NaN models and residuals and no flags. Raises `ValueError` for bad `params` or `picks.len != meta.len`.
+
+Raises ValueError.
+
+### `fitShot`
+
+```nim fragment
+proc fitShot[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
+                            picks: openArray[FirstBreakPick];
+                            params: ShotFitParams; fit: var ShotFit)
+```
+
+`fitShot` with the shot's samples `b`: also cross-correlates each trace with its neighbours (when `params.correlate`) and flags the odd ones out (module documentation). Raises `ValueError` also when `b` does not match `meta`.
+
+### `fitShot`
+
+```nim fragment
+proc fitShot[T: SampleType](samples: Tensor[T]; meta: ChunkMeta;
+                            picks: openArray[FirstBreakPick];
+                            params: ShotFitParams; fit: var ShotFit)
+```
+
+`fitShot` on a row-major `[rows, samples]` tensor.
+
+## processSEG/qc/signalend
+
+[Module doc comments](../src/processSEG/qc/signalend.nim)
+
+### `RippleFraction`
+
+```nim fragment
+RippleFraction = 0.001
+```
+
+A block quieter than this fraction of the loudest is not signal (-60 dB). `signalEndMs` passes it as `peakFloor`.
+
+### `blockLevels`
+
+```nim fragment
+func blockLevels[T: SampleType](x: openArray[T]; dtMs: float64): (seq[float64],
+    float64)
+```
+
+Returns the largest absolute sample in each block and the nominal block length in ms. Blocks have about 100 ms of samples, with at least two samples per full block. The final block can be shorter. Skips NaN samples and returns zero for an all-NaN block.
+
+Raises nothing.
+
+### `lastLoudMs`
+
+```nim fragment
+proc lastLoudMs(levels, timesMs: openArray[float64]; blockMs = 0.0;
+                peakFloor = 0.0): float64
+```
+
+Returns the last qualifying block time plus `blockMs`, in milliseconds. Sorts the non-NaN levels and uses a tenth of the value at index `int(n * 0.9)` as the threshold. A positive `peakFloor` also requires that fraction of the maximum and includes consecutive following blocks at or above half the combined threshold. Returns NaN for an empty pair or when no signal level qualifies. Raises `ValueError` for different lengths.
+
+Raises ValueError.
+
+### `signalEndMs`
+
+```nim fragment
+func signalEndMs[T: SampleType](x: openArray[T]; dtMs: float64): float64
+```
+
+Where the signal of `x` ends, in ms, from its blocks (`blockLevels`, then the same detector as `lastLoudMs` with `peakFloor` = `RippleFraction`), and not later than `len · dtMs`. NaN when `x` is shorter than 4 samples. A longer trace whose blocks measure no end reads as ending at `len · dtMs`.
+
+Raises nothing.
+
+## processSEG/qc/snr
+
+[Module doc comments](../src/processSEG/qc/snr.nim)
+
+### `SnrEstimator`
+
+```nim fragment
+SnrEstimator = enum
+  seRatio,                  ## `Ps / Pn`: (signal + noise) over noise; noise alone ≈ 0 dB.
+  seExcess                   ## `(Ps − Pn) / Pn`: signal over noise, unbiased.
+```
+
+How a windowed SNR is read from the two mean powers (see the module documentation).
+
+### `WindowSnrParams`
+
+```nim fragment
+WindowSnrParams = object
+  signalStartMs*: float64 = 0.0
+  signalEndMs*: float64 = 40.0
+  noiseStartMs*: float64 = -60.0
+  noiseEndMs*: float64 = -20.0
+  estimator*: SnrEstimator = seRatio
+  floorDb*: float64 = -40.0  ## Returned for no signal; results are clamped up to it.
+  minSamples*: int = 4       ## Minimum live samples in each clipped window (at least 1).
+```
+
+The windows of a windowed SNR, in ms: times on the trace axis, or relative to a pick or a guide. Both ends are included. The defaults suit a pick: 0 .. 40 ms after it over 60 .. 20 ms before it.
+
+### `WindowPowers`
+
+```nim fragment
+WindowPowers = object
+  signal*, noise*: float64   ## NaN for a window with no measurement.
+```
+
+Mean squared amplitude in the two windows of a row.
+
+### `DefaultSnrFloorDb`
+
+```nim fragment
+DefaultSnrFloorDb = -40.0
+```
+
+Default SNR floor in dB, also returned for a nonpositive signal ratio. Pass `floorDb = -Inf` to disable clamping.
+
+### `meanPower`
+
+```nim fragment
+func meanPower[T: SampleType](x: openArray[T]; cols: Slice[int];
+                              removeMean: bool): float64
+```
+
+Mean squared samples, or with `removeMean` the squared deviations from the window mean summed and divided by `n − 1`. Cuts `cols` to `0 ..< x.len` and sums in float64. An empty window gives NaN, and so does one sample with `removeMean`.
+
+Raises nothing.
+
+### `meanPower`
+
+```nim fragment
+func meanPower[T: SampleType](x: openArray[T]; cols: Slice[int]): float64
+```
+
+Raw mean squared samples over `cols`, as used for first-break confidence.
+
+Raises nothing.
+
+### `powerSnrDb`
+
+```nim fragment
+func powerSnrDb(signal, noise: float64; estimator = seRatio;
+                floorDb = DefaultSnrFloorDb; stabilization = 0.0): float64
+```
+
+The SNR in dB from the mean powers of the signal and the noise window (`meanPower`), each plus `stabilization` (≥ 0: keeps a silent window from dividing by zero), read by `estimator`. NaN when either power is NaN or the noise power is not positive; `floorDb` for a ratio ≤ 0 (no signal), and every result clamped up to it.
+
+Raises nothing.
+
+### `windowSnrDb`
+
+```nim fragment
+func windowSnrDb[T: SampleType](x: openArray[T]; signal, noise: Slice[int];
+                                estimator = seRatio;
+                                floorDb = DefaultSnrFloorDb; stabilization = 0.0): float64
+```
+
+The SNR of one trace, in dB: `powerSnrDb` of the mean powers over the columns `signal` and `noise` (cut to `0 ..< x.len`). Uses raw power and accepts any nonempty window for compatibility.
+
+Raises nothing.
+
+### `windowSnrDb`
+
+```nim fragment
+func windowSnrDb[T: SampleType](x: openArray[T]; signal, noise: Slice[int];
+                                minSamples: int; removeMean = false;
+                                estimator = seRatio;
+                                floorDb = DefaultSnrFloorDb; stabilization = 0.0): float64
+```
+
+Windowed SNR with an explicit minimum length after clipping each window. With `removeMean`, take the power about each window's own mean over `n − 1`. A window shorter than `minSamples` gives NaN, and so does a `minSamples` below 1 (this proc does not raise).
+
+Raises nothing.
+
+### `windowSnrInto`
+
+```nim fragment
+proc windowSnrInto[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
+                                  params: WindowSnrParams;
+                                  dst: var openArray[float64];
+                                  removeMean = false)
+```
+
+The windowed SNR of every row of `b` into `dst[row]`, in dB, with the windows at fixed times on the trace axis (`t0Ms` based). Returns NaN for non-live rows, missing times, short windows or zero noise power. Raises `ValueError` when a window is not finite or ends before it starts, `floorDb` is NaN or +Inf, `minSamples` is below 1, `b` does not match `meta`, or `dst` is not `meta.len` long. `removeMean` centers each window's samples before measuring power. Allocates nothing.
+
+### `windowSnrInto`
+
+```nim fragment
+proc windowSnrInto[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
+                                  params: WindowSnrParams;
+                                  refMs: openArray[float64];
+                                  dst: var openArray[float64];
+                                  removeMean = false)
+```
+
+`windowSnrInto` with the windows relative to `refMs[row]`, a time on the trace axis per row (a pick: `FirstBreakPick.timeMs`); a NaN time gives NaN. Raises `ValueError` also when `refMs` is not `meta.len` long.
+
+### `windowSnrInto`
+
+```nim fragment
+proc windowSnrInto[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
+                                  params: WindowSnrParams; guide: Moveout;
+                                  dst: var openArray[float64];
+                                  removeMean = false)
+```
+
+`windowSnrInto` with the windows relative to the moveout `guide` at each row's offset (`linearMoveout(velocity, t0Ms)`: the LMO guide of the first breaks); a NaN offset gives NaN. Raises `ValueError` also for a default (unbuilt) `Moveout`.
+
+### `windowSnrInto`
+
+```nim fragment
+proc windowSnrInto[T: SampleType](samples: Tensor[T]; meta: ChunkMeta;
+                                  params: WindowSnrParams;
+                                  dst: var openArray[float64];
+                                  removeMean = false)
+```
+
+`windowSnrInto` on a row-major `[rows, samples]` tensor.
+
+### `windowSnrInto`
+
+```nim fragment
+proc windowSnrInto[T: SampleType](samples: Tensor[T]; meta: ChunkMeta;
+                                  params: WindowSnrParams;
+                                  refMs: openArray[float64];
+                                  dst: var openArray[float64];
+                                  removeMean = false)
+```
+
+`windowSnrInto` relative to per-row times, on a tensor.
+
+### `windowSnrInto`
+
+```nim fragment
+proc windowSnrInto[T: SampleType](samples: Tensor[T]; meta: ChunkMeta;
+                                  params: WindowSnrParams; guide: Moveout;
+                                  dst: var openArray[float64];
+                                  removeMean = false)
+```
+
+`windowSnrInto` relative to a moveout guide, on a tensor.
+
+### `windowPowersInto`
+
+```nim fragment
+proc windowPowersInto[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
+                                     params: WindowSnrParams;
+                                     dst: var openArray[WindowPowers];
+                                     removeMean = true)
+```
+
+Writes the signal and noise powers of each row into `dst`, one entry per row. Uses the same window and shape rules as `windowSnrInto`. Each unmeasurable window gives NaN. With `removeMean`, a measurable constant window has zero power. The estimator and floor apply when the powers are converted to dB. Allocates nothing.
+
+### `windowPowersInto`
+
+```nim fragment
+proc windowPowersInto[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
+                                     params: WindowSnrParams;
+                                     refMs: openArray[float64];
+                                     dst: var openArray[WindowPowers];
+                                     removeMean = true)
+```
+
+Window powers relative to a reference time per row, as in `windowSnrInto`.
+
+### `windowPowersInto`
+
+```nim fragment
+proc windowPowersInto[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
+                                     params: WindowSnrParams; guide: Moveout;
+                                     dst: var openArray[WindowPowers];
+                                     removeMean = true)
+```
+
+Window powers relative to a moveout guide, as in `windowSnrInto`.
+
+### `windowPowersInto`
+
+```nim fragment
+proc windowPowersInto[T: SampleType](samples: Tensor[T]; meta: ChunkMeta;
+                                     params: WindowSnrParams;
+                                     dst: var openArray[WindowPowers];
+                                     removeMean = true)
+```
+
+Fixed-time window powers on a row-major `[rows, samples]` tensor.
+
+### `windowPowersInto`
+
+```nim fragment
+proc windowPowersInto[T: SampleType](samples: Tensor[T]; meta: ChunkMeta;
+                                     params: WindowSnrParams;
+                                     refMs: openArray[float64];
+                                     dst: var openArray[WindowPowers];
+                                     removeMean = true)
+```
+
+Window powers relative to per-row times, on a tensor.
+
+### `windowPowersInto`
+
+```nim fragment
+proc windowPowersInto[T: SampleType](samples: Tensor[T]; meta: ChunkMeta;
+                                     params: WindowSnrParams; guide: Moveout;
+                                     dst: var openArray[WindowPowers];
+                                     removeMean = true)
+```
+
+Window powers relative to a moveout guide, on a tensor.
+
+### `unitSnrDb`
+
+```nim fragment
+proc unitSnrDb(powers: openArray[WindowPowers]; rows: openArray[int];
+               estimator = seRatio; floorDb = DefaultSnrFloorDb): float64
+```
+
+Sums the signal and noise powers over the given row indices separately and converts the sums to one dB value. NaN for an empty unit, an unmeasurable component or zero total noise power. Raises `ValueError` for an out-of-range or repeated row or an invalid floor. Allocates nothing.
+
+Raises ValueError.
+
+### `unitSnrDb`
+
+```nim fragment
+proc unitSnrDb[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
+                              params: WindowSnrParams;
+                              refMs: openArray[float64]; rows: openArray[int];
+                              removeMean = true): float64
+```
+
+Measures a unit directly from the named rows, with a reference time per row of `b`. Use a NaN reference for a row without a first-break time. Centers each window by default. Uses the same window and shape rules as `windowSnrInto` and returns NaN as the powers overload does. Raises `ValueError` for an out-of-range or repeated row. Allocates nothing.
+
+### `unitSnrDb`
+
+```nim fragment
+proc unitSnrDb[T: SampleType](samples: Tensor[T]; meta: ChunkMeta;
+                              params: WindowSnrParams;
+                              refMs: openArray[float64]; rows: openArray[int];
+                              removeMean = true): float64
+```
+
+Measures a unit directly on a row-major `[rows, samples]` tensor.
+
+### `coherenceSnrWorkspace`
+
+```nim fragment
+func coherenceSnrWorkspace(cols: int): WorkspaceSize
+```
+
+The scratch of `coherenceSnrInto` on a block `cols` samples wide: `6·cols + 2` float64 (the columns' sums and their window sums).
+
+Raises nothing.
+
+### `coherenceSnrInto`
+
+```nim fragment
+proc coherenceSnrInto[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
+                                     windowMs: float64;
+                                     dst: var openArray[float64];
+                                     ws: var Workspace;
+                                     floorDb = DefaultSnrFloorDb)
+```
+
+The coherence SNR of the gather `b` (flattened: NMO or LMO corrected) at each column, into `dst[col]`, in dB: the signal power over the noise power per trace, estimated over `windowMs` centred on the column from the mean trace and its residuals, with each live row contributing over its `liveSpan`. For a nonempty block, `ws` must hold `coherenceSnrWorkspace(b.cols)`. Raises `ValueError` when `windowMs` is not finite and positive, `floorDb` is NaN or +Inf, `b` does not match `meta`, `dst` is not `b.cols` long, or the workspace is too small. Allocates nothing; the time does not depend on the window.
+
+### `coherenceSnrInto`
+
+```nim fragment
+proc coherenceSnrInto[T: SampleType](samples: Tensor[T]; meta: ChunkMeta;
+                                     windowMs: float64;
+                                     dst: var openArray[float64];
+                                     ws: var Workspace;
+                                     floorDb = DefaultSnrFloorDb)
+```
+
+`coherenceSnrInto` on a row-major `[rows, samples]` tensor.
+
+## processSEG/qc/stationfit
+
+[Module doc comments](../src/processSEG/qc/stationfit.nim)
+
+### `StationFitWhy`
+
+```nim fragment
+StationFitWhy = enum
+  sfSuggested,              ## A displacement is resolved and within reach.
+  sfInPlace, ## The recorded position is within the ellipse or movement tolerance. A large
+              ## ellipse means the move is not resolved, not that the position is confirmed.
+  sfTooFew,                 ## Too few usable picks with directions from the receiver.
+  sfOneSided,               ## The shot azimuths span too little of the circle.
+  sfAlongLine,              ## The shots are collinear or their directions poorly constrain one axis.
+  sfNoBetter, ## No resolved fit with positive velocity improves on the recorded position,
+               ## a detected bend exceeds the limit, or the recorded position is nonfinite
+               ## (nothing used).
+  sfBeyondReach              ## The fit requires a move beyond the guided picks' reach.
+```
+
+### `StationFitParams`
+
+```nim fragment
+StationFitParams = object
+  minPicks*: int = 20        ## Minimum usable picks (at least five).
+  minSpanDeg*: float64 = 180.0 ## Minimum azimuth span in degrees (0 to 360).
+  minAzimuthEigen*: float64 = 0.15 ## Minimum smaller azimuth scatter eigenvalue (0 to 0.5).
+  minMoveM*: float64 = 5.0   ## Finite nonnegative movement tolerance, in metres.
+  guideHalfWindowMs*: float64 = 100.0 ## Picking half-window in ms, finite and positive.
+  outlierFloorMs*: float64 = 12.0 ## Finite nonnegative minimum trim limit in ms.
+  outlierSigmas*: float64 = 3.0 ## Finite positive multiple of MAD-scaled scatter.
+                                ## Trim beyond the larger limit, measured from
+                                ## the median residual.
+  maxBendSigmas*: float64 = 4.5 ## Positive bend limit in standard errors.
+                                ## Inf disables bend refusal.
+```
+
+Limits for fitting and reporting a receiver position.
+
+### `StationFit`
+
+```nim fragment
+StationFit = object
+  why*: StationFitWhy = sfTooFew ## Fit verdict.
+  x*, y*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Estimated easting and northing in metres.
+  moveBy*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Metres from the recorded position.
+  bearing*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Movement clockwise from north in degrees, NaN for zero movement.
+  semiMajorM*, semiMinorM*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Semi-axes of the joint 95% ellipse in metres.
+  ellipseBearing*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Major axis clockwise from north, [0, 180).
+  used*, leftOut*: int       ## Retained picks, and all the other rows.
+  sigmaBeforeMs*, sigmaAfterMs*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## RMS residuals in ms on the same retained picks.
+                                                                  ## Both fits allow velocity and intercept to vary.
+  velocity*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Fitted apparent velocity in metres per second.
+  constantMs*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Fitted zero-distance intercept in ms.
+  spanDeg*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## 360° minus the widest gap in retained azimuths.
+  reachM*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Guided half-window times velocity, in metres.
+  bent*: bool                ## True only on refusal for a detected bend.
+```
+
+Fit and evidence. On refusal, the verdict, bend flag, counts, available span and reach hold.
+
+### `fitStation`
+
+```nim fragment
+func fitStation(farX, farY, pickMs: openArray[float64]; use: openArray[bool];
+                x, y: float64; params = StationFitParams()): StationFit
+```
+
+Fits receiver x/y (metres), zero-distance time (ms) and apparent velocity (m/s) on one arrival branch. The positions use a projected grid with eastings in x and northings in y. Assumes fixed shots and one apparent velocity. A common shift in shot positions or delays that vary with azimuth can appear as receiver displacement. Reweighted least squares refines the four best grid starts. The retained fit keeps the most picks, with residual sum of squares breaking ties.
+
+To select the last branch, set `use` for picks whose recorded offsets exceed an upper estimate of the last crossover plus a bound on the receiver's position error, in metres. The remaining shots need enough azimuth coverage. If the suggested move exceeds the bound, recompute the offsets and mask from the suggested position and refit from there. The second verdict, `moveBy`, `bearing` and `sigmaBeforeMs` refer to the first suggestion. An `sfInPlace` verdict applies to that suggestion. Measure the total move from the original recorded coordinates to the final fitted position. If the second fit refuses, discard the suggestion.
+
+The 95% ellipse is centred on the fitted position with velocity and intercept free. It reflects pick scatter, assuming independent, approximately normal errors about the selected branch. Shot delays that slope across the spread can mimic a move outside the ellipse. At 20 ms/km, synthetic gathers with a receiver in place gave apparent moves of about 24 to 44 m across two setups, a ring of shots 200 to 2000 m away at 1800 m/s and a square with an 850 m half-width at 2000 m/s. For a given layout, the move grows in proportion to the fitted velocity. Its size also depends on shot layout. After the false move the lean fell below the reporting threshold.
+
+The bend check is a backstop and can miss mixed branches. A bend detected above `maxBendSigmas` gives `sfNoBetter` with `bent` true. Inf disables bend refusal. The bend term flattens with distance and uses all usable picks. Residuals are clipped to the trim limit and the scatter has a 0.1 ms floor.
+
+Pass equal-length arrays. Masked rows and nonfinite times or shot coordinates are left out. Invalid options and mismatched lengths raise ValueError. On refusal, `used` and `leftOut` describe the last selection and `spanDeg` describes its azimuth coverage if measured. `reachM` is available for `sfBeyondReach`. All other numeric outputs are NaN on refusal.
+
+Raises ValueError.
+
+## processSEG/stack/binning
+
+[Module doc comments](../src/processSEG/stack/binning.nim)
+
+### `BinningKind`
+
+```nim fragment
+BinningKind = enum
+  bnCdp,                    ## 2D, by the header CDP (`ensemble`)
+  bnLine,                   ## 2D, by projecting the midpoint onto a line
+  bnGrid,                   ## 3D, by a rotated grid of midpoints
+  bnInlineCrossline          ## 3D, by the header inline and crossline numbers
+```
+
+How traces are assigned to bins.
+
+### `Binning`
+
+```nim fragment
+Binning = object
+```
+
+A bin definition; build it with `cdpBinning`, `lineBinning`, `gridBinning` or `inlineCrosslineBinning`, which validate it.
+
+### `BinLocation`
+
+```nim fragment
+BinLocation = object
+  cdp*: float64              ## 2D: the CDP number.
+  inline*: float64           ## 3D: the inline number.
+  crossline*: float64        ## 3D: the crossline number.
+  x*, y*: float64            ## The bin centre (line and grid binnings).
+```
+
+What a bin stands for; NaN where the binning does not define it.
+
+### `cdpBinning`
+
+```nim fragment
+proc cdpBinning(firstCdp: float64; count: int; step = 1.0): Binning
+```
+
+2D bins by the header CDP: bin `i` holds CDP `firstCdp + i·step`, for `i in 0 ..< count`. Raises `ValueError` unless `firstCdp` is finite, `count` positive and `step` finite and positive.
+
+Raises ValueError.
+
+### `lineBinning`
+
+```nim fragment
+proc lineBinning(x0, y0, azimuthDeg, binSize: float64; count: int;
+                 firstCdp = 1.0; maxOffLine = Inf; cdpStep = 1.0): Binning
+```
+
+2D bins along a straight line from `(x0, y0)` (the centre of bin 0) along `azimuthDeg`, `binSize` apart; bin `i` is numbered CDP `firstCdp + i·cdpStep`. A midpoint further than `maxOffLine` from the line is in no bin. Raises `ValueError` unless the coordinates, azimuth and `firstCdp` are finite, `binSize` and `cdpStep` finite and positive, `count` positive and `maxOffLine` positive.
+
+Raises ValueError.
+
+### `gridBinning`
+
+```nim fragment
+proc gridBinning(x0, y0, azimuthDeg, crosslineSpacing, inlineSpacing: float64;
+                 inlines, crosslines: int; firstInline = 1.0;
+                 firstCrossline = 1.0; clockwise = true; inlineStep = 1.0;
+                 crosslineStep = 1.0): Binning
+```
+
+3D bins on a rotated grid: `(x0, y0)` is the centre of the bin of inline `firstInline`, crossline `firstCrossline`; crossline numbers increase along `azimuthDeg`, by `crosslineStep` every `crosslineSpacing`, inline numbers 90° clockwise of it (anticlockwise with `clockwise = false`), by `inlineStep` every `inlineSpacing`. Mind the order: the spacings come crossline first, the counts and the first numbers inline first; pass them by name. Raises `ValueError` unless the numbers are finite, the spacings and steps finite and positive, and the counts positive.
+
+Raises ValueError.
+
+### `inlineCrosslineBinning`
+
+```nim fragment
+proc inlineCrosslineBinning(firstInline: float64; inlines: int;
+                            firstCrossline: float64; crosslines: int;
+                            inlineStep = 1.0; crosslineStep = 1.0): Binning
+```
+
+3D bins by the header inline and crossline numbers: inline `firstInline + i·inlineStep`, crossline `firstCrossline + j·crosslineStep`. Raises `ValueError` unless the numbers are finite, the steps finite and positive, and the counts positive.
+
+Raises ValueError.
+
+### `kind`
+
+```nim fragment
+func kind(b: Binning): BinningKind
+```
+
+How traces are assigned.
+
+Raises nothing.
+
+### `len`
+
+```nim fragment
+func len(b: Binning): int
+```
+
+The number of bins (`inlines · crosslines`; 2D: `crosslines`).
+
+Raises nothing.
+
+### `inlines`
+
+```nim fragment
+func inlines(b: Binning): int
+```
+
+Inlines in a 3D binning; 1 in 2D.
+
+Raises nothing.
+
+### `crosslines`
+
+```nim fragment
+func crosslines(b: Binning): int
+```
+
+Crosslines in a 3D binning; the bin count in 2D.
+
+Raises nothing.
+
+### `is3D`
+
+```nim fragment
+func is3D(b: Binning): bool
+```
+
+The binning is a 3D grid.
+
+Raises nothing.
+
+### `crosslineSpacing`
+
+```nim fragment
+func crosslineSpacing(b: Binning): float64
+```
+
+Bin size along the azimuth, in coordinate units. This is `binInline` for a survey grid, `binSize` for a line, and NaN for header binnings.
+
+Raises nothing.
+
+### `inlineSpacing`
+
+```nim fragment
+func inlineSpacing(b: Binning): float64
+```
+
+Bin size across the azimuth, in coordinate units. This is `binCrossline` for a survey grid and NaN for any non-grid binning.
+
+Raises nothing.
+
+### `azimuthDeg`
+
+```nim fragment
+func azimuthDeg(b: Binning): float64
+```
+
+The azimuth in degrees clockwise from north (+y), as passed to `lineBinning` or `gridBinning` or as `surveyGrid` measured it. NaN for header binnings.
+
+Raises nothing.
+
+### `binAt`
+
+```nim fragment
+func binAt(b: Binning; x, y: float64): int
+```
+
+The bin of a midpoint at `(x, y)` in a line or grid binning, or −1 when it falls in none (NaN, outside the bins, too far from the line); always −1 for the header binnings (`bnCdp`, `bnInlineCrossline`). `binOf` uses the same maths.
+
+Raises nothing.
+
+### `binOf`
+
+```nim fragment
+func binOf(b: Binning; k: TraceKeys): int
+```
+
+The bin of a trace with keys `k`, or −1 when it falls in none (a NaN key, outside the bins, too far from the line).
+
+Raises nothing.
+
+### `binsInto`
+
+```nim fragment
+proc binsInto(rows: TraceRows; b: Binning; bins: var openArray[int])
+```
+
+Fills `bins[i]` with row `i`'s bin (−1 for none), for every row whatever its status. Raises `ValueError` when the view has no keys or `bins.len != rows.len`. Allocates nothing.
+
+Raises ValueError.
+
+### `binsInto`
+
+```nim fragment
+proc binsInto(meta: ChunkMeta; b: Binning; bins: var openArray[int])
+```
+
+Writes a bin index for every metadata row, with −1 for rows outside the binning. Raises `ValueError` when `bins.len != meta.len`.
+
+Raises ValueError.
+
+### `location`
+
+```nim fragment
+proc location(b: Binning; bin: int): BinLocation
+```
+
+What bin `bin` stands for: its CDP number (2D), its inline and crossline numbers (3D) and its centre (line and grid binnings); NaN for what the binning does not define. Raises `ValueError` for a bin outside `0 ..< len`.
+
+Raises ValueError.
+
+### `locationOf`
+
+```nim fragment
+func locationOf(b: Binning; k: TraceKeys): BinLocation
+```
+
+The location of the bin a trace with keys `k` falls in, `location(binOf(k))`; every field NaN when it falls in none. It is where a stack with this binning reads a `VelocityField` for the trace (`bruteStack`, and the `Binning` forms of `applyNmo` and `moveoutTimesInto`): the bin's numbers, not the trace's header numbers.
+
+Raises nothing.
+
+## processSEG/stack/nmo
+
+[Module doc comments](../src/processSEG/stack/nmo.nim)
+
+### `NmoParams`
+
+```nim fragment
+NmoParams = object
+```
+
+How NMO interpolates and mutes; build it with `initNmoParams`.
+
+### `initNmoParams`
+
+```nim fragment
+proc initNmoParams(interp = siLinear; maxStretch = 0.3; taperMs = 0.0): NmoParams
+```
+
+NMO with `interp`olation, muting where the stretch exceeds `maxStretch` (a fraction: 0.3 is 30 %; `Inf` mutes nothing) with a `taperMs` ramp. Raises `ValueError` unless `maxStretch` is positive (or `Inf`) and `taperMs` finite and ≥ 0.
+
+Raises ValueError.
+
+### `interp`
+
+```nim fragment
+func interp(p: NmoParams): ShiftInterp
+```
+
+Linear or cubic interpolation.
+
+Raises nothing.
+
+### `maxStretch`
+
+```nim fragment
+func maxStretch(p: NmoParams): float64
+```
+
+The largest stretch kept, as a fraction (`Inf`: no mute).
+
+Raises nothing.
+
+### `taperMs`
+
+```nim fragment
+func taperMs(p: NmoParams): float64
+```
+
+The length of the mute's ramp, in ms.
+
+Raises nothing.
+
+### `nmoStretch`
+
+```nim fragment
+func nmoStretch(offset, vrms, t0Ms: float64): float64
+```
+
+The stretch `t/t₀ − 1` of NMO at a constant velocity `vrms`, at the zero-offset time `t0Ms` (Inf at `t0Ms ≤ 0` with a non-zero offset).
+
+Raises nothing.
+
+### `nmoInto`
+
+```nim fragment
+proc nmoInto[T: SampleType](src: openArray[T]; srcStartMs: float64;
+                            dst: var openArray[T];
+                            dstStartMs, dtMs, offset: float64;
+                            vrms: openArray[float64]; p: NmoParams): int
+```
+
+NMO-corrects the row `src`, whose sample `i` is at `srcStartMs + i·dtMs`, into `dst`, whose sample `j` is at the zero-offset time `dstStartMs + j·dtMs`, with the RMS velocity `vrms[j]` there (`vrms.len == dst.len`). Returns the first column of `dst` the stretch mute does not zero (`dst.len` when it zeroes all). A NaN offset or start time, or a `dtMs` that is not positive, zeroes `dst` (and returns `dst.len`); so does a default `p`. `src` and `dst` must not overlap. Allocates nothing. An `AssertionDefect` when `vrms.len != dst.len`. Float32 rows are interpolated in float32 where all taps are inside the input. For many rows with one velocity column, `nmoSlothInto` saves the inversion.
+
+Raises nothing.
+
+### `nmoSlothInto`
+
+```nim fragment
+proc nmoSlothInto[T: SampleType](src: openArray[T]; srcStartMs: float64;
+                                 dst: var openArray[T];
+                                 dstStartMs, dtMs, offset: float64;
+                                 sloth: openArray[float64]; p: NmoParams): int
+```
+
+`nmoInto` with the sloth `1/Vrms²` of each output sample (from `vrmsToSloth`) in place of its velocity: the same samples and return value, without a division per sample. An `AssertionDefect` when `sloth.len != dst.len`.
+
+Raises nothing.
+
+### `vrmsToSloth`
+
+```nim fragment
+proc vrmsToSloth(v: var openArray[float64])
+```
+
+Replaces each RMS velocity of `v` by its sloth, `1/V²`, in place, for `nmoSlothInto` (a NaN stays NaN; a zero velocity gives Inf, which NMO zeroes like a NaN). Allocates nothing.
+
+Raises nothing.
+
+### `nmoWorkspace`
+
+```nim fragment
+func nmoWorkspace(T: typedesc[SampleType]; cols: int): WorkspaceSize
+```
+
+The scratch the block forms need for rows of `cols` samples: a sloth column and a copy of the row.
+
+### `applyNmo`
+
+```nim fragment
+proc applyNmo[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
+                             f: VelocityFunction; p: NmoParams;
+                             ws: var Workspace)
+```
+
+NMO-corrects every live row of `b` in place with the RMS velocities of `f`, each row from its own time axis. Rows with a NaN offset or `t0Ms` are left alone. `ws` must hold `nmoWorkspace(T, b.cols)` (an `AssertionDefect` otherwise). Raises `ValueError` when `b` and `meta` disagree or `p` is a default. Allocates nothing.
+
+### `applyNmo`
+
+```nim fragment
+proc applyNmo[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
+                             field: VelocityField; p: NmoParams;
+                             ws: var Workspace)
+```
+
+NMO with the field's RMS velocities at each row's location (`ensemble` for a 2D field, `inline` and `crossline` for a 3D one); rows with a NaN location are left alone. Otherwise as the `VelocityFunction` form.
+
+### `applyNmo`
+
+```nim fragment
+proc applyNmo[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
+                             field: VelocityField; binning: Binning;
+                             p: NmoParams; ws: var Workspace)
+```
+
+NMO with the field's RMS velocities at the location of each row's bin (`binning.locationOf`: the bin's CDP number for a 2D field, its inline and crossline for a 3D one), as a stack with `binning` reads them (`bruteStack`); rows in no bin are left alone. Raises `ValueError` as the other field form, or when the field does not suit the binning (`checkSuits`). Allocates nothing.
+
+### `applyNmo`
+
+```nim fragment
+proc applyNmo[T: SampleType](samples: var Tensor[T]; meta: ChunkMeta;
+                             f: VelocityFunction; p: NmoParams;
+                             ws: var Workspace)
+```
+
+`applyNmo` on a `[rows, cols]` tensor, in place. Raises `ValueError` unless it is C-contiguous with `meta.len` rows, or as the block form.
+
+### `applyNmo`
+
+```nim fragment
+proc applyNmo[T: SampleType](samples: var Tensor[T]; meta: ChunkMeta;
+                             field: VelocityField; p: NmoParams;
+                             ws: var Workspace)
+```
+
+`applyNmo` with a field on a `[rows, cols]` tensor, in place.
+
+### `applyNmo`
+
+```nim fragment
+proc applyNmo[T: SampleType](samples: var Tensor[T]; meta: ChunkMeta;
+                             field: VelocityField; binning: Binning;
+                             p: NmoParams; ws: var Workspace)
+```
+
+`applyNmo` with a field read at each row's bin, on a `[rows, cols]` tensor, in place.
+
+## processSEG/stack/stack
+
+[Module doc comments](../src/processSEG/stack/stack.nim)
+
+### `FoldNorm`
+
+```nim fragment
+FoldNorm = enum
+  fnNone,                   ## the sum
+  fnFold,                   ## the sum / fold: the mean of the traces
+  fnSqrtFold                 ## the sum / √fold
+```
+
+How `stackInto` normalizes the sums.
+
+### `StackAccumulator`
+
+```nim fragment
+StackAccumulator[T] = object
+```
+
+Sums and per-sample folds of `bins` stacked traces of `samples` samples each, on the time axis `startMs + j·dtMs`; see the module documentation. Choose the shape with `initStackAccumulator` or pass a default accumulator to `bruteStackInto` to take the shape from the input.
+
+### `=copy`
+
+```nim fragment
+proc `=copy`[T](dst: var StackAccumulator[T]; src: StackAccumulator[T])
+```
+
+A copy owns its sums and folds: it is as large as the original.
+
+### `=dup`
+
+```nim fragment
+proc `=dup`[T](src: StackAccumulator[T]): StackAccumulator[T]
+```
+
+As `=copy`.
+
+### `stackMemory`
+
+```nim fragment
+func stackMemory(T: typedesc[SampleType]; bins, samples: int): int
+```
+
+The bytes a stack of `bins × samples` holds: `sizeof(T) + 4` per sample (the sum and the fold) and 24 per bin (its trace count and midpoint sums). Raises `ValueError` for a negative argument or a size beyond `int`.
+
+### `initStackAccumulator`
+
+```nim fragment
+proc initStackAccumulator[T: SampleType](bins, samples: int; dtMs: float64;
+    startMs = 0.0): StackAccumulator[T]
+```
+
+An empty stack of `bins` traces of `samples` samples at `dtMs` from `startMs`. Allocates `stackMemory(T, bins, samples)` bytes, zeroed. Raises `ValueError` unless `bins` and `samples` are ≥ 0 (and their product does not overflow), `dtMs` is finite and positive and `startMs` finite.
+
+### `bins`
+
+```nim fragment
+func bins[T](acc: StackAccumulator[T]): int
+```
+
+The number of bins.
+
+Raises nothing.
+
+### `samples`
+
+```nim fragment
+func samples[T](acc: StackAccumulator[T]): int
+```
+
+The samples of each stacked trace.
+
+Raises nothing.
+
+### `dtMs`
+
+```nim fragment
+func dtMs[T](acc: StackAccumulator[T]): float64
+```
+
+The sample interval, in ms.
+
+Raises nothing.
+
+### `startMs`
+
+```nim fragment
+func startMs[T](acc: StackAccumulator[T]): float64
+```
+
+The time of sample 0, in ms.
+
+Raises nothing.
+
+### `intervalUs`
+
+```nim fragment
+func intervalUs[T](acc: StackAccumulator[T]): float64
+```
+
+Most recent available header interval in µs. Copies retain it, `merge` takes a nonzero interval from the other accumulator, and `clear` zeros it.
+
+Raises nothing.
+
+### `skipped`
+
+```nim fragment
+func skipped[T](acc: StackAccumulator[T]): int
+```
+
+Live traces skipped across batches.
+
+Raises nothing.
+
+### `failed`
+
+```nim fragment
+func failed[T](acc: StackAccumulator[T]): int
+```
+
+Trace decode failures across batches.
+
+Raises nothing.
+
+### `foldAt`
+
+```nim fragment
+func foldAt[T](acc: StackAccumulator[T]; bin, sample: int): int
+```
+
+The fold of sample `sample` of bin `bin`. An `IndexDefect` for a bin outside `0 ..< bins` or a sample outside `0 ..< samples`, with bound checks on.
+
+Raises nothing.
+
+### `sumAt`
+
+```nim fragment
+func sumAt[T](acc: StackAccumulator[T]; bin, sample: int): T
+```
+
+The sum at sample `sample` of bin `bin`. An `IndexDefect` as `foldAt`.
+
+Raises nothing.
+
+### `tracesAt`
+
+```nim fragment
+func tracesAt[T](acc: StackAccumulator[T]; bin: int): int
+```
+
+The traces added to bin `bin`: the calls of `add` or `addLive` that added at least one sample. An `IndexDefect` for a bin outside `0 ..< bins`, with bound checks on.
+
+Raises nothing.
+
+### `cmpXAt`
+
+```nim fragment
+func cmpXAt[T](acc: StackAccumulator[T]; bin: int): float64
+```
+
+The mean x of the midpoints given for bin `bin` (`addMidpoint`); NaN when none was. An `IndexDefect` as `tracesAt`.
+
+Raises nothing.
+
+### `cmpYAt`
+
+```nim fragment
+func cmpYAt[T](acc: StackAccumulator[T]; bin: int): float64
+```
+
+The mean y of the midpoints given for bin `bin`; NaN when none was.
+
+Raises nothing.
+
+### `add`
+
+```nim fragment
+proc add[T](acc: var StackAccumulator[T]; bin: int; x: openArray[T]; first = 0;
+            last = -1): bool
+```
+
+Adds samples `first ..< last` of the trace `x` (`last = -1`: `x.len`) into bin `bin` in any trace order, sample `j` of `x` onto sample `j` of the bin, counts them in the fold and, when there is at least one, the trace in the bin (`tracesAt`). Returns false, adding nothing, for `bin < 0` (no bin, as `binsInto` reports it) or a NaN or infinite sample in the span. An `AssertionDefect` for a bin past the stack, `x` longer than `samples` or a span outside `x`. Allocates nothing.
+
+Raises nothing.
+
+### `addMidpoint`
+
+```nim fragment
+proc addMidpoint[T](acc: var StackAccumulator[T]; bin: int; cmpX, cmpY: float64)
+```
+
+Counts the midpoint `(cmpX, cmpY)` of a trace added to bin `bin` towards the bin's mean midpoint (`cmpXAt`, `cmpYAt`). A midpoint with a NaN coordinate, or `bin < 0`, is left out. An `AssertionDefect` for a bin past the stack. Allocates nothing.
+
+Raises nothing.
+
+### `liveSpan`
+
+```nim fragment
+func liveSpan[T](x: openArray[T]): Slice[int]
+```
+
+The span from the first to the last non-zero sample of `x` (empty, `0 .. -1`, when all are zero): what `addLive` adds.
+
+Raises nothing.
+
+### `addLive`
+
+```nim fragment
+proc addLive[T](acc: var StackAccumulator[T]; bin: int; x: openArray[T]): bool
+```
+
+Adds the trace `x` into bin `bin` over its `liveSpan`, so muted or padded zeros at either end do not count in the fold. Returns false as `add` (an all-zero trace adds nothing and returns true).
+
+Raises nothing.
+
+### `merge`
+
+```nim fragment
+proc merge[T](acc: var StackAccumulator[T]; other: StackAccumulator[T])
+```
+
+Adds the sums, folds, trace counts, midpoints and batch counts of `other` into `acc`, keeping the last available header interval. Raises `ValueError` unless the bins, samples and time axis agree. Intervals agree by `sameInterval`, starts within 1e-9 of a sample (two accumulators made from a header's interval and a computed one differ in the last bit).
+
+### `clear`
+
+```nim fragment
+proc clear[T](acc: var StackAccumulator[T])
+```
+
+Zeroes the sums, folds, counts and midpoint sums, keeping storage. Resets `intervalUs`, `skipped` and `failed` to zero.
+
+Raises nothing.
+
+### `stackInto`
+
+```nim fragment
+proc stackInto[T](acc: StackAccumulator[T]; dst: var Tensor[T]; norm = fnFold)
+```
+
+The stack, `[bins, samples]`, into `dst` (allocated by the caller), normalized by `norm`; `acc` is left as it is, so more traces can be added. Raises `ValueError` when `dst` has another shape or is not C-contiguous. Allocates nothing.
+
+### `foldInto`
+
+```nim fragment
+proc foldInto[T](acc: StackAccumulator[T]; dst: var Tensor[int32])
+```
+
+The per-sample fold, `[bins, samples]`, into `dst`. Raises `ValueError` as `stackInto`.
+
+### `finishInto`
+
+```nim fragment
+proc finishInto[T](acc: var StackAccumulator[T]; data: var Tensor[T];
+                   fold: var Tensor[int32]; norm = fnFold)
+```
+
+Ends the accumulation without a copy: normalizes the sums in place by `norm` (as `stackInto` does into a copy) and moves the stack into `data` and its fold into `fold`, both `[bins, samples]`, replacing what they held. `acc` is left with no bins (`add` then finds no bin to add to): read its trace counts and midpoints (`tracesAt`, `cmpXAt`, `cmpYAt`) first. A large stack is thus held once, where `stackInto` with `foldInto` holds it twice. Allocates nothing.
+
+Raises nothing.
+
+## processSEG/statics/elevation
+
+[Module doc comments](../src/processSEG/statics/elevation.nim)
+
+### `DatumStatics`
+
+```nim fragment
+DatumStatics = object
+```
+
+A flat datum and a replacement velocity; build it with `datumStatics`, which validates them.
+
+### `datumStatics`
+
+```nim fragment
+proc datumStatics(datumZ, vReplacement: float64): DatumStatics
+```
+
+Statics to the elevation `datumZ` at `vReplacement` (distance units per second). Raises `ValueError` unless `datumZ` is finite and `vReplacement` finite and positive.
+
+Raises ValueError.
+
+### `datumZ`
+
+```nim fragment
+func datumZ(d: DatumStatics): float64
+```
+
+The datum elevation.
+
+Raises nothing.
+
+### `vReplacement`
+
+```nim fragment
+func vReplacement(d: DatumStatics): float64
+```
+
+The replacement velocity, in distance units per second.
+
+Raises nothing.
+
+### `staticMs`
+
+```nim fragment
+func staticMs(d: DatumStatics; k: TraceKeys): float64
+```
+
+The datum static of a trace, in ms (see the module documentation for the sign): NaN when `srcZ` or `rcvZ` is.
+
+Raises nothing.
+
+### `staticMs`
+
+```nim fragment
+func staticMs(d: DatumStatics; k: TraceKeys; st: TraceStatics): float64
+```
+
+The datum static in ms using the trace’s own datum for each station. A NaN datum uses `d.datumZ`. Subtracts each known depth from its station elevation. A NaN depth leaves the elevation as supplied. A NaN source or receiver elevation gives NaN.
+
+Raises nothing.
+
+### `headerStaticMs`
+
+```nim fragment
+func headerStaticMs(st: TraceStatics): float64
+```
+
+The source plus group static the headers record, in ms; NaN when both are unknown, the known one when only one is.
+
+Raises nothing.
+
+### `staticsInto`
+
+```nim fragment
+proc staticsInto(meta: ChunkMeta; d: DatumStatics;
+                 staticsMs: var openArray[float64])
+```
+
+Fills `staticsMs[i]` with row `i`'s datum static, in ms, for every row (whatever its status). Raises `ValueError` when `staticsMs.len != meta.len`. Allocates nothing.
+
+Raises ValueError.
+
+### `staticsInto`
+
+```nim fragment
+proc staticsInto(meta: ChunkMeta; d: DatumStatics;
+                 statics: openArray[TraceStatics];
+                 staticsMs: var openArray[float64])
+```
+
+The form with header columns: `statics[i]` is row `i`'s (`traceStaticsInto(f, traces, statics)` for the same traces). Raises `ValueError` when `statics` or `staticsMs` is not `meta.len` long.
+
+Raises ValueError.
+
+### `headerStaticsInto`
+
+```nim fragment
+proc headerStaticsInto(statics: openArray[TraceStatics];
+                       staticsMs: var openArray[float64])
+```
+
+Fills `staticsMs[i]` with `headerStaticMs(statics[i])`, for `applyStatics` with the statics the headers record. Raises `ValueError` when the lengths differ.
+
+Raises ValueError.
+
+### `applyStatics`
+
+```nim fragment
+proc applyStatics[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
+                                 staticsMs: openArray[float64];
+                                 interp = siLinear)
+```
+
+Shifts every live row `r` of `b` by `staticsMs[r]` ms, in place: the sample at `t` moves to `t + staticsMs[r]` (fractional shifts by linear or cubic interpolation, zeros moved in at the ends of the live part). A NaN static, and dead, auxiliary and failed rows, are left alone. Raises `ValueError` when `b`, `meta` and `staticsMs` disagree. Allocates nothing.
+
+### `applyStatics`
+
+```nim fragment
+proc applyStatics[T: SampleType](samples: var Tensor[T]; meta: ChunkMeta;
+                                 staticsMs: openArray[float64];
+                                 interp = siLinear)
+```
+
+`applyStatics` on a `[rows, cols]` tensor, in place. Raises `ValueError` unless it is C-contiguous with `meta.len` rows, or as the block form.
+
+### `applyStatics`
+
+```nim fragment
+proc applyStatics[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
+                                 d: DatumStatics; interp = siLinear)
+```
+
+Datum statics computed and applied row by row, with no statics buffer: `applyStatics(b, meta, staticsInto(meta, d))`. Raises `ValueError` when `b` and `meta` disagree. Allocates nothing.
+
+### `applyStatics`
+
+```nim fragment
+proc applyStatics[T: SampleType](samples: var Tensor[T]; meta: ChunkMeta;
+                                 d: DatumStatics; interp = siLinear)
+```
+
+The datum form on a `[rows, cols]` tensor, in place.
+
+## processSEG/survey/measuregrid
+
+[Module doc comments](../src/processSEG/survey/measuregrid.nim)
+
+### `LonLat`
+
+```nim fragment
+LonLat = object
+  lon*: float64              ## Degrees, positive east.
+  lat*: float64              ## Degrees, positive north.
+```
+
+A geographic position in degrees.
+
+### `GridDef`
+
+```nim fragment
+GridDef {.requiresInit.} = object
+```
+
+The geographic origin and ellipsoid that define a measuring grid.
+
+### `MeasureGrid`
+
+```nim fragment
+MeasureGrid {.requiresInit.} = object
+```
+
+A measuring grid with its projection coefficients prepared for reuse.
+
+### `origin`
+
+```nim fragment
+func origin(d: GridDef): LonLat
+```
+
+The central meridian and origin latitude in degrees.
+
+Raises nothing.
+
+### `semiMajorAxis`
+
+```nim fragment
+func semiMajorAxis(d: GridDef): float64
+```
+
+The ellipsoid's semi-major axis in metres.
+
+Raises nothing.
+
+### `inverseFlattening`
+
+```nim fragment
+func inverseFlattening(d: GridDef): float64
+```
+
+The ellipsoid's inverse flattening, or zero for a sphere.
+
+Raises nothing.
+
+### `initGridDef`
+
+```nim fragment
+func initGridDef(meridian, originLatitude, semiMajorAxis, inverseFlattening: float64): GridDef
+```
+
+Defines a grid from angles in degrees and a semi-major axis in metres. Raises ValueError unless the meridian is finite, the latitude lies strictly between the poles, the axis is finite and positive and inverse flattening is finite and greater than one or zero (a sphere).
+
+Raises ValueError.
+
+### `initMeasureGrid`
+
+```nim fragment
+func initMeasureGrid(d: GridDef): MeasureGrid
+```
+
+Prepares the metre scale, origin offset and sixth-order Krüger coefficients.
+
+Raises nothing.
+
+### `toGrid`
+
+```nim fragment
+func toGrid(g: MeasureGrid; p: LonLat): tuple[x, y: float64]
+```
+
+Projects longitude east and latitude north in degrees to easting and northing in metres. Returns two NaNs for non-finite coordinates, a latitude at or beyond either pole, a wrapped longitude difference of 90 degrees or more, or excessive easting. Near the equator, accuracy degrades beyond about 75 degrees from the meridian. The grid has scale one on the central meridian and zero false easting and northing. Within 300 km of the origin on each axis, the projection agrees with an independent reference to 0.1 mm.
+
+Raises nothing.
+
+### `toLonLat`
+
+```nim fragment
+func toLonLat(g: MeasureGrid; x, y: float64): LonLat
+```
+
+Recovers a geographic position from easting x and northing y in metres. Longitude is in [-180, 180) degrees. Returns two NaNs for non-finite input or a point outside the grid domain.
+
+Raises nothing.
+
+### `convergence`
+
+```nim fragment
+func convergence(g: MeasureGrid; p: LonLat): float64
+```
+
+The clockwise angle from true north to grid north, in degrees. Subtract it from a true bearing to obtain a grid bearing. The same positions that give NaNs in toGrid give NaN here.
+
+Raises nothing.
+
+### `toGridInto`
+
+```nim fragment
+proc toGridInto(g: MeasureGrid; lons, lats: openArray[float64];
+                x, y: var openArray[float64])
+```
+
+Projects longitudes and latitudes in degrees into separate easting and northing buffers in metres. Each pair has the same result as toGrid. `x` and `y` may be the same buffers as `lons` and `lats`, whole. Any other overlap, or `x` and `y` sharing storage, is not supported. Raises ValueError before writing if the four lengths differ.
+
+Raises ValueError.
+
+### `centredOn`
+
+```nim fragment
+func centredOn(points: openArray[LonLat];
+               semiMajorAxis, inverseFlattening: float64): GridDef
+```
+
+Defines a grid at the midpoint of the latitude extent and the shortest longitude arc containing the survey, rounded to 0.01 degree. Uses temporary storage for sorting when the span relative to the first point exceeds 180 degrees. Ellipsoid parameters follow initGridDef. Raises ValueError for empty or invalid positions, an invalid ellipsoid, or a middle latitude that rounds to a pole.
+
+Raises ValueError.
+
+## processSEG/survey/patch
+
+[Module doc comments](../src/processSEG/survey/patch.nim)
+
+### `LineStation`
+
+```nim fragment
+LineStation = object
+  point*: float64            ## Receiver point number as listed in the R record.
+  index*: int16              ## Point index, as the R record has it.
+  inline*, crossline*: float64 ## Position along and across the receiver lines.
+```
+
+One receiver station of a line in the layout frame.
+
+### `ReceiverLine`
+
+```nim fragment
+ReceiverLine = object
+  line*: float64             ## Line number.
+  stations*: seq[LineStation] ## Stations with coordinates, by point (then index).
+  pointStep*: float64        ## Median point-number increment between its stations (NaN: one station).
+  crossline*: float64        ## Mean crossline position of its stations.
+  inlineMin*, inlineMax*: float64 ## Inline extent of its stations, in survey grid units.
+  short*: bool ## Fewer stations than `minLineStations`: an infill or relocated
+               ## line, not a template line, and left out of the line spacing.
+```
+
+One receiver line in the layout frame.
+
+### `ReceiverLayout`
+
+```nim fragment
+ReceiverLayout = object
+  azimuthDeg*: float64       ## Inline direction, degrees clockwise from north.
+  interval*: float64         ## Median distance between consecutive stations of a line.
+  lineSpacing*: float64      ## Median crossline distance between adjacent lines that are not short.
+  minLineStations*: int      ## Stations a line needs not to be `short`.
+  lines*: seq[ReceiverLine]  ## By ascending crossline position.
+```
+
+The receiver lines of a survey: direction, spacing and extent.
+
+### `PatchSide`
+
+```nim fragment
+PatchSide = enum
+  psInlineBack = "inline back", ## Towards decreasing inline position.
+  psInlineForward = "inline forward", ## Along the azimuth.
+  psCrosslineLeft = "crossline left", ## Anticlockwise of the azimuth.
+  psCrosslineRight = "crossline right" ## Clockwise of the azimuth.
+```
+
+A side of a patch, relative to its source.
+
+### `PatchLine`
+
+```nim fragment
+PatchLine = object
+  line*: float64             ## Receiver line number as listed in the X record.
+  stations*: int             ## Distinct stations (channels of one component).
+  firstPoint*, lastPoint*: float64 ## Lowest and highest point number.
+```
+
+The stations of one receiver line in a record.
+
+### `RecordPatch`
+
+```nim fragment
+RecordPatch = object
+  record*: int64             ## X record number.
+  source*: StationKey        ## Source station as listed in the X record.
+  sourceX*, sourceY*: float64 ## NaN when the source has no coordinates.
+  channels*: int             ## Channels listed (all components).
+  lines*: seq[PatchLine]     ## Ascending line number.
+  noCoordinates*: int        ## Listed receiver stations without coordinates.
+  inlineMin*, inlineMax*: float64 ## Receiver extent relative to the source (NaN: unknown).
+  crosslineMin*, crosslineMax*: float64 ## Crossline extent relative to the source in grid units. NaN when unknown.
+  maxOffset*: float64        ## Farthest receiver distance from the source in grid units. NaN when unknown.
+  clipped*: set[PatchSide]   ## Sides where the receivers stop short of the full patch.
+```
+
+The receivers of one X record.
+
+### `Spread`
+
+```nim fragment
+Spread = object
+  min*, q1*, median*, q3*, max*: float64 ## Minimum, first quartile, median, third quartile and maximum.
+```
+
+Five-number summary (nearest rank); NaN when empty.
+
+### `PatchDescription`
+
+```nim fragment
+PatchDescription = object
+  layout*: ReceiverLayout    ## Receiver-line frame used to measure the patches.
+  records*: seq[RecordPatch] ## Ascending record number.
+  lines*, channels*: Spread  ## Over all records.
+  inlineHalfWidth*, crosslineHalfWidth*, maxOffset*: Spread ## Over records with coordinates.
+  boxInline*, boxCrossline*: float64 ## The full patch: median half-widths.
+  clippedRecords*: int       ## Number of X records with at least one clipped side.
+  noSource*: int             ## Records whose source has no coordinates.
+  regular*: bool             ## Unclipped records share one lines × stations template.
+  templateLines*, templateChannels*: int ## Lines × stations per line: exact when `regular`, else medians of the
+                                         ## unclipped records (stations per line from channels / lines).
+```
+
+The patches of every X record of a survey, and their summary.
+
+### `inlineOf`
+
+```nim fragment
+func inlineOf(layout: ReceiverLayout; x, y: float64): float64
+```
+
+Position of (x, y) along the receiver lines.
+
+Raises nothing.
+
+### `crosslineOf`
+
+```nim fragment
+func crosslineOf(layout: ReceiverLayout; x, y: float64): float64
+```
+
+Position of (x, y) across the receiver lines (90° clockwise of the azimuth).
+
+Raises nothing.
+
+### `spreadOf`
+
+```nim fragment
+func spreadOf(values: openArray[float64]): Spread
+```
+
+Min, quartiles (nearest rank) and max of the values that are not NaN.
+
+Raises nothing.
+
+### `receiverLayout`
+
+```nim fragment
+proc receiverLayout(g: SurveyGeometry; azimuthDeg = NaN; interval = NaN;
+                    lineSpacing = NaN; minLineStations = 0): ReceiverLayout
+```
+
+Measures the receiver lines of `g` (its R stations). The azimuth, the station interval and the line spacing are measured unless given (> 0). A line with fewer than `minLineStations` stations is `short` (0: half the median line's count). Raises `ValueError` for a given value that is not positive and finite, or when a value cannot be measured (no line with two stations, or one line only) and is not given.
+
+Raises ValueError, KeyError.
+
+### `describePatches`
+
+```nim fragment
+proc describePatches(g: SurveyGeometry; layout: ReceiverLayout;
+                     clipTolerance = 0.75): PatchDescription
+```
+
+Describes every X record's patch in `layout`'s frame. A side is clipped when its shortfall from the full patch exceeds `clipTolerance` times the receiver interval inline or the line spacing crossline. Raises `ValueError` for a negative or NaN tolerance.
+
+Raises ValueError, KeyError.
+
+### `describePatches`
+
+```nim fragment
+proc describePatches(g: SurveyGeometry; azimuthDeg = NaN; clipTolerance = 0.75): PatchDescription
+```
+
+`describePatches` in the measured receiver layout of `g` (the azimuth measured unless given).
+
+Raises ValueError, KeyError.
+
+### `PatchEdge`
+
+```nim fragment
+PatchEdge = enum
+  peRoll = "roll",          ## Centred on the source, clipped at the edges (roll on / roll off).
+  peShift = "shift",        ## Kept whole, shifted inside the survey: the source is off-centre.
+  peStatic = "static"        ## One fixed spread for every shot (`PatchTemplate.staticBox`).
+```
+
+What a template patch does at the survey edges.
+
+### `PatchPlacement`
+
+```nim fragment
+PatchPlacement = enum
+  ppCoordinates = "coordinates", ## By position: lines by crossline, stations by inline.
+  ppNumbers = "numbers"      ## By arithmetic on the line and point numbers (`NumberMap`).
+```
+
+How the source's place in the receiver grid is found.
+
+### `NumberMap`
+
+```nim fragment
+NumberMap = object
+  scale* = 1.0               ## Multiplier applied to the source number before adding the offset.
+  offset* = 0.0              ## Addend after scaling the source number.
+```
+
+receiver value = `scale` × source value + `offset`.
+
+### `PatchBox`
+
+```nim fragment
+PatchBox = object
+  inlineMin* = -inf          ## Lower inline bound of the box, in survey grid units.
+  inlineMax* = 0x7FF0000000000000'f64 ## Upper inline bound of the box, in survey grid units.
+  crosslineMin* = -inf       ## Lower crossline bound of the box, in survey grid units.
+  crosslineMax* = 0x7FF0000000000000'f64 ## Upper crossline bound of the box, in survey grid units.
+```
+
+A box in the layout frame, absolute positions; everything by default.
+
+### `PatchTemplate`
+
+```nim fragment
+PatchTemplate = object
+  lines*: int                ## Template lines (`peRoll`, `peShift`).
+  channels*: int             ## Station slots per line.
+  lineOffset*: float64 ## Patch centre relative to the source, in lines: towards higher
+                       ## crossline (`ppCoordinates`) or higher line numbers (`ppNumbers`).
+  stationOffset*: float64 ## Patch centre relative to the source, in stations: along the azimuth
+                          ## (`ppCoordinates`) or towards higher points (`ppNumbers`); e.g.
+                          ## `channels / 2` for an off-end spread.
+  edge* = peRoll             ## How the patch is placed at the receiver layout's edges.
+  staticBox*: PatchBox       ## `peStatic`: the receivers inside (default: all).
+  placement* = ppCoordinates ## Whether to place the source by coordinates or by mapped station numbers.
+  lineMap*, pointMap*: NumberMap ## `ppNumbers`: the (fractional) receiver line and point at the source,
+                                 ## from its line and point numbers.
+  inlineHalfWidth* = 0x7FF0000000000000'f64 ## Box half-width along `boxAzimuthDeg`.
+  crosslineHalfWidth* = 0x7FF0000000000000'f64 ## Box half-width across it (90° clockwise).
+  boxAzimuthDeg* = 0x7FF7FFFFFFFFFFFF'f64 ## The box's inline direction; NaN: the receiver-line azimuth.
+  inlineDistance*, crosslineDistance*: float64 ## Box (and radius) centre relative to the source, in distance along and
+                                               ## across `boxAzimuthDeg`.
+  radius* = 0x7FF0000000000000'f64 ## Distance from the box centre.
+  maxOffset* = 0x7FF0000000000000'f64 ## Distance from the source.
+```
+
+A lines × channels patch (see `generateRelations`).
+
+### `PatchShot`
+
+```nim fragment
+PatchShot = object
+  record*: int64             ## Field record number to write to the generated relations.
+  source*: StationKey        ## Source station of this shot.
+```
+
+A field record to generate: its number and source station.
+
+### `initPatchTemplate`
+
+```nim fragment
+func initPatchTemplate(lines, channels: int; edge = peRoll): PatchTemplate
+```
+
+A centred `lines × channels` template.
+
+Raises nothing.
+
+### `initDistancePatch`
+
+```nim fragment
+func initDistancePatch(inlineHalfWidth, crosslineHalfWidth: float64;
+                       edge = peRoll; radius = Inf; maxOffset = Inf): PatchTemplate
+```
+
+A distance field alone: every receiver inside the box (and the radius and maximum offset), centred on the source.
+
+Raises nothing.
+
+### `hasTemplate`
+
+```nim fragment
+func hasTemplate(t: PatchTemplate): bool
+```
+
+The template part is set (lines or channels).
+
+Raises nothing.
+
+### `hasDistance`
+
+```nim fragment
+func hasDistance(t: PatchTemplate): bool
+```
+
+A distance limit is set.
+
+Raises nothing.
+
+### `patchShots`
+
+```nim fragment
+proc patchShots(f: SpsFile; firstRecord = 1'i64): seq[PatchShot]
+```
+
+One shot per S record with a numeric line and point, in file order, numbered from `firstRecord`. A point index beyond an `int16` is clamped, as parseSEG clamps it when it adds the file to a geometry.
+
+Raises nothing.
+
+### `patchShots`
+
+```nim fragment
+proc patchShots(g: SurveyGeometry; firstRecord = 1'i64): seq[PatchShot]
+```
+
+One shot per source station of `g`, in line, point, index order, numbered from `firstRecord`.
+
+Raises nothing.
+
+### `generateRelations`
+
+```nim fragment
+proc generateRelations(g: SurveyGeometry; layout: ReceiverLayout;
+                       shots: openArray[PatchShot]; t: PatchTemplate): seq[
+    SpsRelation]
+```
+
+X records for `shots` from template `t` over the receivers of `layout` (its stations: R stations with coordinates; stations missing from R are never listed).
+
+Template lines are the layout lines that are not `short`. The source's place: with `ppCoordinates` (the source needs coordinates in `g`, else the shot gets no records), its fractional line index among the template lines by crossline position, and on each line its fractional station slot by inline position; with `ppNumbers`, `lineMap` and `pointMap` of its numbers, among the template lines by line number. The patch is the `lines` template lines centred there (ties: the higher line) plus `lineOffset`, and on each the `channels` station slots centred on the source plus `stationOffset` (a slot is one `pointStep` of the line). A slot with no R station is a hole: the line gets fewer channels. Short lines join with their stations inside the patch: within half a line spacing of the chosen lines, and inside their inline extent. A shot whose source line or point is not a finite number gets no records, in any mode: an X record names its source. `peShift` keeps the line range and each line's slots inside the survey; `peStatic` lists stations inside `staticBox` for every shot with finite source line and point numbers. Source coordinates are optional in this mode.
+
+**Distance field.** The distance limits (`inlineHalfWidth`, `crosslineHalfWidth` along `boxAzimuthDeg`, `radius` around the box centre, `maxOffset` from the source) keep the receivers inside them: every R station (short lines too) when there is no template (`lines = channels = 0`, see `initDistancePatch`), else the template's receivers (the intersection). They need the source's coordinates (else no records). The box is centred on the source plus `inlineDistance`, `crosslineDistance`; `peShift` moves it inside the receivers' extent in the box frame (an irregular outline counts by its bounding box), and takes either a template or distance limits, not both.
+
+Channels run 1..n in ascending line and point order; each run of consecutive stations (step `pointStep`, one point index) is one X record. Point index 0 is written as 1. Write the result with parseSEG (`SpsFile.relations`, `writeSps`); `receiverRelations` gives the O records. Raises `ValueError` for roll or shift with neither a template nor a distance limit, a template without lines or channels, shift with both, a non-finite offset or map, or a negative or NaN limit, and for a `layout` whose azimuth, interval or line spacing is not finite (or not positive).
+
+Raises ValueError, KeyError.
+
+### `generateRelations`
+
+```nim fragment
+proc generateRelations(g: SurveyGeometry; shots: openArray[PatchShot];
+                       t: PatchTemplate): seq[SpsRelation]
+```
+
+`generateRelations` over the measured receiver layout of `g`.
+
+Raises ValueError, KeyError.
+
+### `RecordAgreement`
+
+```nim fragment
+RecordAgreement = object
+  record*: int64             ## Field record number being compared.
+  listed*, generated*, common*: int ## Counts of distinct listed stations, generated stations and stations in both.
+  missing*: seq[StationKey]  ## Listed, not generated (line, point order).
+  extra*: seq[StationKey]    ## Generated, not listed: e.g. receivers dropped in the field.
+```
+
+One field record in two relation sets (e.g. the supplied XPS and a generated one), by distinct receiver stations.
+
+### `jaccard`
+
+```nim fragment
+func jaccard(a: RecordAgreement): float64
+```
+
+common / (listed ∪ generated); 1 when both are empty.
+
+Raises nothing.
+
+### `listedFraction`
+
+```nim fragment
+func listedFraction(a: RecordAgreement): float64
+```
+
+The share of listed stations that were generated; 1 when none are listed.
+
+Raises nothing.
+
+### `compareRelations`
+
+```nim fragment
+proc compareRelations(listed, generated: SurveyGeometry): seq[RecordAgreement]
+```
+
+Per field record (X) of either geometry, ascending: its receiver stations in `listed` against those in `generated`. Index 0 and 1 count as the same station.
+
+Raises KeyError.
+
+### `$`
+
+```nim fragment
+func `$`(s: Spread): string
+```
+
+"min/q1/median/q3/max".
+
+Raises nothing.
+
+### `$`
+
+```nim fragment
+func `$`(p: PatchDescription): string
+```
+
+One line: the template (or nominal size), the box, and the clipped records.
+
+Raises nothing.
+
+## processSEG/synth
+
+[Module doc comments](../src/processSEG/synth.nim)
+
+### `ricker`
+
+```nim fragment
+func ricker(tauMs, freqHz: float64): float64
+```
+
+Returns the symmetric Ricker wavelet at `tauMs` milliseconds from its centre. The value is one at the centre, zero at `±1000 / (π * freqHz * sqrt(2))` ms and negative beyond. Its amplitude spectrum peaks at positive `freqHz` in Hz.
+
+Raises nothing.
+
+### `addSinusoid`
+
+```nim fragment
+proc addSinusoid[T: SampleType](x: var openArray[T]; dtMs, freqHz: float64;
+                                amp = 1.0; phaseRad = 0.0; t0Ms = 0.0)
+```
+
+Adds `amp * sin(2π * freqHz * t + phaseRad)` to each sample, with `t = (t0Ms + j * dtMs) / 1000` seconds. A finite zero or negative frequency is allowed. Raises `ValueError` for a non-finite or non-positive interval, or non-finite frequency, amplitude, phase or start time.
+
+### `addRicker`
+
+```nim fragment
+proc addRicker[T: SampleType](x: var openArray[T];
+                              dtMs, centreMs, freqHz: float64; amp = 1.0;
+                              t0Ms = 0.0; firstSample = 0)
+```
+
+Adds a Ricker wavelet centred at `centreMs` (absolute time, like `t0Ms`). Column `j` is at `t0Ms + (firstSample + j)·dtMs`. Samples further than 3 periods from the centre are left alone. Raises `ValueError` when `dtMs` or `freqHz` is not finite and positive, or `amp`, `t0Ms` or `centreMs` is not finite, or `firstSample < 0`.
+
+### `DefaultNoiseSeed`
+
+```nim fragment
+DefaultNoiseSeed: int64 = 1
+```
+
+The seed `addNoise` uses when none is given.
+
+### `addNoise`
+
+```nim fragment
+proc addNoise[T: SampleType](x: var openArray[T]; sigma: float64;
+                             seed: int64 = DefaultNoiseSeed)
+```
+
+Adds white Gaussian noise of standard deviation `sigma` (`std/random`, `initRand(seed)` then `gauss`; 0 leaves `x` unchanged). The same seed gives the same samples on one machine and one Nim version; see the module documentation for what is not guaranteed. A left-out seed is `DefaultNoiseSeed`, so it gives the same noise on every run, and two traces given no seed (or the same seed) get the same noise: give each trace its own seed. Seed 0 draws the same noise as 2147483647 (`initRand` replaces 0), so avoid 0. Raises `ValueError` when `sigma` is not finite and ≥ 0.
+
+### `addNoise`
+
+```nim fragment
+proc addNoise[T: SampleType](samples: var Tensor[T]; sigma: float64;
+                             seed: int64 = DefaultNoiseSeed)
+```
+
+Adds `addNoise` to every row. Row `r` is seeded with `seed + r` (wrapping in int64), so the rows differ and one row can be regenerated without the others; with no seed, rows `r` use `DefaultNoiseSeed + r`. Raises `ValueError` as `addNoise`, and as `rowBlock` when `samples` is not a rank-2 C-contiguous tensor.
+
+### `linearMs`
+
+```nim fragment
+func linearMs(t0Ms, velocity, offset: float64): float64
+```
+
+Returns `t0Ms + 1000 * abs(offset) / velocity` in milliseconds. Use offset in metres and velocity in metres per second. Matches `lmoTime`.
+
+Raises nothing.
+
+### `hyperbolicMs`
+
+```nim fragment
+func hyperbolicMs(t0Ms, velocity, offset: float64): float64
+```
+
+Returns `sqrt(t0Ms² + (1000 * abs(offset) / velocity)²)` in milliseconds. Use offset in metres and velocity in metres per second. Matches `nmoTime`.
+
+Raises nothing.
+
+### `addLinear`
+
+```nim fragment
+proc addLinear[T: SampleType](samples: var Tensor[T];
+                              offsets: openArray[float64];
+                              dtMs, t0Ms, velocity, freqHz: float64; amp = 1.0;
+                              shiftsMs: openArray[float64] = [];
+                              traceT0Ms: openArray[float64] = [];
+                              firstSample = 0; liveCols: openArray[int] = [])
+```
+
+Adds a Ricker wavelet at `linearMs(t0Ms, velocity, offsets[row])` plus `shiftsMs[row]` if provided. Column `j` is at `traceT0Ms[row] + (firstSample + j) * dtMs`. An empty start-time array uses zero. Writes up to `liveCols[row]` columns, or the whole row if unset. Skips rows with non-finite event or start times. Raises `ValueError` before writing for an invalid interval, frequency, velocity or amplitude, non-finite `t0Ms`, negative `firstSample`, or an input tensor without a C-contiguous rank-2 layout. Supply one offset per row. The other arrays may be empty or have one entry per row. Each `liveCols` entry must be from zero through the row width.
+
+### `addHyperbola`
+
+```nim fragment
+proc addHyperbola[T: SampleType](samples: var Tensor[T];
+                                 offsets: openArray[float64];
+                                 dtMs, t0Ms, velocity, freqHz: float64;
+                                 amp = 1.0; shiftsMs: openArray[float64] = [];
+                                 traceT0Ms: openArray[float64] = [];
+                                 firstSample = 0; liveCols: openArray[int] = [])
+```
+
+Adds a reflection at `hyperbolicMs(t0Ms, velocity, offsets[row])` on every row, plus `shiftsMs[row]` when given. The time axis and the `ValueError`s are `addLinear`'s.
+
+## processSEG/velocity/formats
+
+[Module doc comments](../src/processSEG/velocity/formats.nim)
+
+### `MinPickVelocity`
+
+```nim fragment
+MinPickVelocity = 100.0
+```
+
+The least velocity a pick file may hold, in distance units per second: the parsers refuse a smaller one as a misread file (see the module documentation).
+
+### `parseHandvel`
+
+```nim fragment
+proc parseHandvel(text: string): seq[VelocityPick]
+```
+
+Reads picks from HANDVEL blocks. Each card gives a CDP or inline and crossline, followed by pairs of time in ms and RMS velocity in distance units per second. Raises `ValueError` naming the line for malformed blocks or numbers, non-finite locations, invalid or non-increasing times, and invalid velocities, including values below `MinPickVelocity`.
+
+Raises ValueError.
+
+### `parseVelf`
+
+```nim fragment
+proc parseVelf(text: string): seq[VelocityPick]
+```
+
+Reads picks from VELF cards with whitespace-separated numbers. An odd count starts a function with its CDP, followed by time and RMS velocity pairs. An even count continues it. Raises `ValueError` naming the line for malformed cards or numbers, non-finite or non-increasing CDPs, invalid or non-increasing times, and invalid velocities, including values below `MinPickVelocity`. Times are in ms.
+
+Raises ValueError.
+
+### `parseVelocityCsv`
+
+```nim fragment
+proc parseVelocityCsv(text: string): seq[VelocityPick]
+```
+
+Reads RMS velocity knots from `cdp,tMs,vrms` or `inline,crossline,tMs,vrms` CSV with an optional header. Raises `ValueError` naming the line for wrong column counts, bad numbers, non-finite locations, invalid or non-increasing times at a location, and invalid velocities, including values below `MinPickVelocity`.
+
+Raises ValueError.
+
+### `parseVelocities`
+
+```nim fragment
+proc parseVelocities(text: string): seq[VelocityPick]
+```
+
+Picks in any of the three formats: HANDVEL when a `HANDVEL` card comes first, VELF when a `VELF` card does, CSV otherwise. Raises `ValueError` as the format's parser.
+
+Raises ValueError.
+
+### `readVelocities`
+
+```nim fragment
+proc readVelocities(path: string): seq[VelocityPick]
+```
+
+`parseVelocities` on the file at `path`. Raises `IOError` when it cannot be read, and `ValueError` as the parsers.
+
+Raises ValueError, IOError.
+
+## processSEG/velocity/model
+
+[Module doc comments](../src/processSEG/velocity/model.nim)
+
+### `VelocityKnot`
+
+```nim fragment
+VelocityKnot = object
+  tMs*: float64              ## Two-way time, ms (≥ 0).
+  vrms*: float64             ## RMS velocity, distance units per second.
+```
+
+A point of a `rmsVelocity` function.
+
+### `VelocityKind`
+
+```nim fragment
+VelocityKind = enum
+  vkConstant,               ## one velocity at every time
+  vkGradient,               ## interval velocity `v0 + k·t`
+  vkKnots                    ## RMS knots, interpolated in `V²·t`
+```
+
+The shape of a `VelocityFunction`.
+
+### `VelocityFunction`
+
+```nim fragment
+VelocityFunction = object
+  case
+  of vkConstant:
+  of vkGradient:
+  of vkKnots:
+```
+
+An RMS velocity against two-way time; build it with `constantVelocity`, `gradientVelocity`, `rmsVelocity` or `intervalVelocity`, which validate it.
+
+### `FieldKind`
+
+```nim fragment
+FieldKind = enum
+  fk2D,                     ## along one coordinate (CDP number or distance)
+  fk3D                       ## an inline × crossline grid
+```
+
+The layout of a `VelocityField`'s nodes.
+
+### `VelocityField`
+
+```nim fragment
+VelocityField = object
+```
+
+Velocity functions at nodes, resampled onto one time grid. Stores one float64 value per node per grid time. Build with `initVelocityField`.
+
+### `constantVelocity`
+
+```nim fragment
+proc constantVelocity(v: float64): VelocityFunction
+```
+
+The RMS (and interval) velocity `v` at every time. Raises `ValueError` unless `v` is finite and positive.
+
+Raises ValueError.
+
+### `gradientVelocity`
+
+```nim fragment
+proc gradientVelocity(v0, k: float64): VelocityFunction
+```
+
+An interval velocity growing linearly with two-way time, `Vint(t) = v0 + k·t/1000` (`k` in distance units per second, per second of two-way time), so `Vrms² = v0² + v0·k·s + k²s²/3` with `s = t/1000`. A negative `k` is allowed; `vintAt` and `vrmsAt` are NaN once `Vint ≤ 0` (past `t = −1000·v0/k`). Raises `ValueError` unless `v0` is finite and positive and `k` finite.
+
+Raises ValueError.
+
+### `rmsVelocity`
+
+```nim fragment
+proc rmsVelocity(knots: openArray[VelocityKnot]): VelocityFunction
+```
+
+RMS velocity knots `(tMs, vrms)`. Interpolates linearly in `V²·t` except in the first interval when its first knot is at zero, where it interpolates velocity directly. Raises `ValueError` without knots, or when a time is negative, not finite or not greater than the one before (the message names the knot), or a velocity is not finite and positive.
+
+Raises ValueError.
+
+### `kind`
+
+```nim fragment
+func kind(f: VelocityFunction): VelocityKind
+```
+
+Constant, gradient or knots.
+
+Raises nothing.
+
+### `==`
+
+```nim fragment
+func `==`(a, b: VelocityFunction): bool
+```
+
+The same kind and parameters (knots compared exactly).
+
+Raises nothing.
+
+### `knots`
+
+```nim fragment
+func knots(f: VelocityFunction): seq[VelocityKnot]
+```
+
+A copy of the knots of a `vkKnots` function (empty for the other kinds).
+
+Raises nothing.
+
+### `vrmsAt`
+
+```nim fragment
+func vrmsAt(f: VelocityFunction; tMs: float64): float64
+```
+
+The RMS velocity at two-way time `tMs` (NaN for a NaN time; times before 0 take the velocity at 0). A default function gives NaN.
+
+Raises nothing.
+
+### `vintAt`
+
+```nim fragment
+func vintAt(f: VelocityFunction; tMs: float64): float64
+```
+
+The interval velocity at two-way time `tMs`. For knots, this is constant within each layer `tᵢ ≤ t < tᵢ₊₁`, except in the first layer when its first knot is at zero. Uses the endpoint velocities outside the knots. Returns NaN for a NaN time, negative `Vint²` or a nonpositive gradient velocity.
+
+Raises nothing.
+
+### `vrmsInto`
+
+```nim fragment
+proc vrmsInto(f: VelocityFunction; startMs, dtMs: float64;
+              vrms: var openArray[float64])
+```
+
+Fills `vrms[j]` with the RMS velocity at `startMs + j·dtMs`. Raises `ValueError` unless `dtMs` is finite and positive. Allocates nothing.
+
+Raises ValueError.
+
+### `dixIntervalInto`
+
+```nim fragment
+proc dixIntervalInto(tMs, vrms: openArray[float64]; vint: var openArray[float64])
+```
+
+Dix conversion: `vint[i]` is the interval velocity of layer `i`, from `tMs[i−1]` (time zero for `i = 0`) to `tMs[i]`, `Vint² = (Vᵢ²tᵢ − Vᵢ₋₁²tᵢ₋₁)/(tᵢ − tᵢ₋₁)`, and `vint[0] = vrms[0]`. NaN where `Vint²` is negative. Raises `ValueError` for different lengths, times that are negative, not finite or not increasing, or velocities that are not finite and positive. `rmsFromIntervalInto` inverts it.
+
+Raises ValueError.
+
+### `rmsFromIntervalInto`
+
+```nim fragment
+proc rmsFromIntervalInto(tMs, vint: openArray[float64];
+                         vrms: var openArray[float64])
+```
+
+The inverse of `dixIntervalInto`: `vint[i]` is the interval velocity from `tMs[i−1]` (zero for `i = 0`) to `tMs[i]`, and `vrms[i]` the RMS velocity at `tMs[i]` (`vrms[0] = vint[0]`). Raises `ValueError` as `dixIntervalInto`.
+
+Raises ValueError.
+
+### `intervalVelocity`
+
+```nim fragment
+proc intervalVelocity(tMs, vint: openArray[float64]): VelocityFunction
+```
+
+A function from layers: `vint[i]` from `tMs[i−1]` (zero for `i = 0`) to `tMs[i]`, kept past the last time. Built as RMS knots (`rmsFromIntervalInto`), so `vintAt` gives the layers back; to keep the last layer's velocity below `tMs[^1]` it gets one more knot, far below (1000 times deeper). A first layer at `tMs[0] = 0` has no thickness: with more layers it is dropped (its knot at 0 would make the RMS velocity linear from it, see `vrmsAt`, and change the next layer). Raises `ValueError` as `dixIntervalInto`, or without layers.
+
+Raises ValueError.
+
+### `initVelocityField`
+
+```nim fragment
+proc initVelocityField(locations: openArray[float64];
+                       functions: openArray[VelocityFunction];
+                       dtMs, tMaxMs: float64): VelocityField
+```
+
+A 2D field: `functions[i]` at `locations[i]` (CDP numbers or distances along the line, strictly increasing), resampled every `dtMs` from 0 to `tMaxMs`. Raises `ValueError` for different lengths, no nodes, locations that are not finite or not increasing, a bad grid or a default function.
+
+Raises ValueError.
+
+### `initVelocityField`
+
+```nim fragment
+proc initVelocityField(inlines, crosslines: openArray[float64];
+                       functions: openArray[VelocityFunction];
+                       dtMs, tMaxMs: float64): VelocityField
+```
+
+A 3D field on the grid `inlines × crosslines` (each strictly increasing): `functions[i·crosslines.len + j]` is at `(inlines[i], crosslines[j])`. Raises `ValueError` as the 2D form, and when `functions.len != inlines.len · crosslines.len`.
+
+Raises ValueError.
+
+### `kind`
+
+```nim fragment
+func kind(field: VelocityField): FieldKind
+```
+
+2D or 3D.
+
+Raises nothing.
+
+### `len`
+
+```nim fragment
+func len(field: VelocityField): int
+```
+
+The number of nodes.
+
+Raises nothing.
+
+### `dtMs`
+
+```nim fragment
+func dtMs(field: VelocityField): float64
+```
+
+The time grid's interval, ms.
+
+Raises nothing.
+
+### `samples`
+
+```nim fragment
+func samples(field: VelocityField): int
+```
+
+The number of grid times, `0 .. (samples − 1)·dtMs`.
+
+Raises nothing.
+
+### `tMaxMs`
+
+```nim fragment
+func tMaxMs(field: VelocityField): float64
+```
+
+The last grid time, `(samples − 1)·dtMs`: the field's functions are known up to it, and its velocities stay constant after it.
+
+Raises nothing.
+
+### `locations`
+
+```nim fragment
+func locations(field: VelocityField): lent seq[float64]
+```
+
+Raises nothing.
+
+### `crosslines`
+
+```nim fragment
+func crosslines(field: VelocityField): lent seq[float64]
+```
+
+Raises nothing.
+
+### `vrmsAt`
+
+```nim fragment
+func vrmsAt(field: VelocityField; location, tMs: float64): float64
+```
+
+The RMS velocity of a 2D field at `location` and two-way time `tMs` (NaN when either is NaN, or for a 3D field).
+
+Raises nothing.
+
+### `vrmsAt`
+
+```nim fragment
+func vrmsAt(field: VelocityField; inline, crossline, tMs: float64): float64
+```
+
+The RMS velocity of a 3D field at `(inline, crossline)` and `tMs` (NaN when any is NaN, or for a 2D field).
+
+Raises nothing.
+
+### `vrmsInto`
+
+```nim fragment
+proc vrmsInto(field: VelocityField; location, startMs, dtMs: float64;
+              vrms: var openArray[float64])
+```
+
+Fills `vrms[j]` with the 2D field's RMS velocity at `location` and `startMs + j·dtMs` (all NaN for a NaN location). Raises `ValueError` for a 3D field or a `dtMs` that is not finite and positive. Allocates nothing.
+
+Raises ValueError.
+
+### `vrmsInto`
+
+```nim fragment
+proc vrmsInto(field: VelocityField; inline, crossline, startMs, dtMs: float64;
+              vrms: var openArray[float64])
+```
+
+Fills `vrms[j]` with the 3D field’s RMS velocity at `(inline, crossline)` and `startMs + j·dtMs`. A NaN coordinate gives all NaN. Raises `ValueError` for a 2D field or a `dtMs` that is not finite and positive.
+
+Raises ValueError.
+
+### `VelocityPick`
+
+```nim fragment
+VelocityPick = object
+  cdp*: float64              ## 2D node coordinate.
+  inline*, crossline*: float64 ## Both coordinates of a 3D node.
+  velocity*: VelocityFunction ## RMS velocity against two-way time at the node.
+```
+
+A velocity function at one place, as read from a velocity file (`velocity/formats`): a 2D pick has a `cdp` and NaN `inline` and `crossline`; a 3D pick the reverse.
+
+### `initVelocityField`
+
+```nim fragment
+proc initVelocityField(picks: openArray[VelocityPick]; dtMs, tMaxMs: float64): VelocityField
+```
+
+A field from picks, in any order: 2D by `cdp` when no pick has an inline and crossline, 3D when every pick has both; the 3D picks must cover a full inline × crossline grid. Raises `ValueError` for mixed or duplicate picks, a missing grid node, NaN locations, or as the other constructors.
+
+Raises ValueError.
+
+## processSEG/velocity/moveout
+
+[Module doc comments](../src/processSEG/velocity/moveout.nim)
+
+### `MoveoutKind`
+
+```nim fragment
+MoveoutKind = enum
+  mvLinear,                 ## `t0 + |x|/v`, for first breaks and refractions
+  mvHyperbolic               ## `sqrt(t0² + x²/v²)`, for reflections
+```
+
+The shape of a moveout curve.
+
+### `Moveout`
+
+```nim fragment
+Moveout = object
+```
+
+A moveout curve at a constant velocity; build it with `linearMoveout` or `hyperbolicMoveout`, which validate it.
+
+### `lmoTime`
+
+```nim fragment
+func lmoTime(offset, velocity, t0Ms: float64): float64
+```
+
+Linear moveout: `t0Ms + 1000·|offset| / velocity`, in ms.
+
+Raises nothing.
+
+### `nmoTime`
+
+```nim fragment
+func nmoTime(offset, velocity, t0Ms: float64): float64
+```
+
+Hyperbolic moveout: `sqrt(t0Ms² + (1000·offset / velocity)²)`, in ms.
+
+Raises nothing.
+
+### `linearMoveout`
+
+```nim fragment
+proc linearMoveout(velocity: float64; t0Ms = 0.0): Moveout
+```
+
+Linear moveout at `velocity` (distance units per second) from `t0Ms` at zero offset. Raises `ValueError` unless `velocity` is finite and positive and `t0Ms` finite.
+
+Raises ValueError.
+
+### `hyperbolicMoveout`
+
+```nim fragment
+proc hyperbolicMoveout(velocity: float64; t0Ms = 0.0): Moveout
+```
+
+Hyperbolic moveout at `velocity` with the zero-offset time `t0Ms` (≥ 0: a two-way time; a negative one would act as `|t0Ms|`). Raises `ValueError` as `linearMoveout`, and for `t0Ms < 0`.
+
+Raises ValueError.
+
+### `kind`
+
+```nim fragment
+func kind(m: Moveout): MoveoutKind
+```
+
+Linear or hyperbolic.
+
+Raises nothing.
+
+### `velocity`
+
+```nim fragment
+func velocity(m: Moveout): float64
+```
+
+The velocity, in distance units per second.
+
+Raises nothing.
+
+### `t0Ms`
+
+```nim fragment
+func t0Ms(m: Moveout): float64
+```
+
+The zero-offset time, in ms.
+
+Raises nothing.
+
+### `timeMs`
+
+```nim fragment
+func timeMs(m: Moveout; offset: float64): float64
+```
+
+The curve's time at `offset`, in ms (NaN for a NaN offset). A default `Moveout` (velocity 0) gives Inf or NaN.
+
+Raises nothing.
+
+### `moveoutTimesInto`
+
+```nim fragment
+proc moveoutTimesInto(rows: TraceRows; m: Moveout; times: var openArray[float64])
+```
+
+Fills `times[i]` with the curve's time at row `i`'s offset, in ms, for every row (whatever its status). A NaN offset gives NaN. Raises `ValueError` when the view has no keys or `times.len != rows.len`. Allocates nothing.
+
+Raises ValueError.
+
+### `moveoutTimesInto`
+
+```nim fragment
+proc moveoutTimesInto(meta: ChunkMeta; m: Moveout; times: var openArray[float64])
+```
+
+`moveoutTimesInto(meta.rows, m, times)`: the times in ms for the rows of a meta (which always has keys). Raises `ValueError` when `times.len != meta.len`.
+
+Raises ValueError.
+
+### `moveoutColumnsInto`
+
+```nim fragment
+proc moveoutColumnsInto(meta: ChunkMeta; m: Moveout;
+                        cols: var openArray[float64])
+```
+
+Fills `cols[i]` with the curve's time at row `i` as a fractional column of the block, `(t − t0Ms(i)) / dtMs − firstSample`, ready to draw over the samples (NaN when the offset or the row's `t0Ms` is). Raises `ValueError` when `cols.len != meta.len`.
+
+Raises ValueError.
+
+### `hyperbolicMoveout`
+
+```nim fragment
+proc hyperbolicMoveout(f: VelocityFunction; t0Ms: float64): Moveout
+```
+
+The hyperbola through `t0Ms` at zero offset with the RMS velocity of `f` at `t0Ms`. Raises `ValueError` as the constant form (a default `f` gives a NaN velocity).
+
+Raises ValueError.
+
+### `moveoutTimesInto`
+
+```nim fragment
+proc moveoutTimesInto(rows: TraceRows; field: VelocityField; t0Ms: float64;
+                      times: var openArray[float64])
+```
+
+Fills `times[i]` with the hyperbola through `t0Ms` at row `i`'s offset, with the field's RMS velocity at the row's location (`ensemble` in 2D, `inline` and `crossline` in 3D) and `t0Ms`, in ms; NaN where the location or offset is. Raises `ValueError` without keys, for a length mismatch or a `t0Ms` that is negative or not finite.
+
+Raises ValueError.
+
+### `moveoutTimesInto`
+
+```nim fragment
+proc moveoutTimesInto(meta: ChunkMeta; field: VelocityField; t0Ms: float64;
+                      times: var openArray[float64])
+```
+
+Writes the field-guided hyperbola times in ms for all metadata rows. Uses their header locations and offsets as in the `TraceRows` form.
+
+Raises ValueError.
+
+### `moveoutTimesInto`
+
+```nim fragment
+proc moveoutTimesInto(rows: TraceRows; field: VelocityField;
+                      locations: openArray[float64]; t0Ms: float64;
+                      times: var openArray[float64])
+```
+
+The 2D form with caller locations: row `i` is at `locations[i]` (a distance along the line, say). Raises `ValueError` as the other form, for a 3D field, or when `locations.len != rows.len`.
+
+Raises ValueError.
+
+### `moveoutColumnsInto`
+
+```nim fragment
+proc moveoutColumnsInto(meta: ChunkMeta; field: VelocityField; t0Ms: float64;
+                        cols: var openArray[float64])
+```
+
+The field's hyperbolas as fractional block columns, as the constant `moveoutColumnsInto`. Raises `ValueError` as `moveoutTimesInto`.
+
+Raises ValueError.
+
+### `checkSuits`
+
+```nim fragment
+proc checkSuits(field: VelocityField; binning: Binning)
+```
+
+Raises `ValueError` unless `field` can be read at the bins of `binning`: it has nodes, and it is 2D for a 2D binning (`cdpBinning`, `lineBinning`: read at the bin's CDP number) or 3D for a 3D one (`gridBinning`, `inlineCrosslineBinning`: at its inline and crossline).
+
+Raises ValueError.
+
+### `moveoutTimesInto`
+
+```nim fragment
+proc moveoutTimesInto(rows: TraceRows; field: VelocityField; binning: Binning;
+                      t0Ms: float64; times: var openArray[float64])
+```
+
+Fills `times[i]` with the hyperbola through `t0Ms` at row `i`'s offset, with the field's RMS velocity at the location of the row's bin (`binning.locationOf`: the bin's CDP number for a 2D field, its inline and crossline for a 3D one) and `t0Ms`: the velocity a stack with `binning` corrects the row with. NaN for a row in no bin or with a NaN offset. Raises `ValueError` without keys, for a length mismatch, a `t0Ms` that is negative or not finite, or a field that does not suit the binning (`checkSuits`). Allocates nothing.
+
+Raises ValueError.
+
+### `moveoutTimesInto`
+
+```nim fragment
+proc moveoutTimesInto(meta: ChunkMeta; field: VelocityField; binning: Binning;
+                      t0Ms: float64; times: var openArray[float64])
+```
+
+Writes hyperbola times in ms, using the velocity at each row’s bin. Rows without a bin give NaN. Raises `ValueError` as the `TraceRows` form.
+
+Raises ValueError.
+
+### `moveoutColumnsInto`
+
+```nim fragment
+proc moveoutColumnsInto(meta: ChunkMeta; field: VelocityField; binning: Binning;
+                        t0Ms: float64; cols: var openArray[float64])
+```
+
+The hyperbolas of the `Binning` form of `moveoutTimesInto` as fractional block columns. Subtracts each row’s start time from its predicted time, divides by `meta.dtMs`, then subtracts `meta.firstSample`. Raises `ValueError` as the time form.
+
+Raises ValueError.
+
+### `applyLmo`
+
+```nim fragment
+proc applyLmo[T: SampleType](b: RowBlock[T]; meta: ChunkMeta; velocity: float64;
+                             biasMs = 0.0; interp = siLinear)
+```
+
+Linear moveout correction, in place: every live row moves earlier by `1000·|offset|/velocity − biasMs` ms (see the module documentation). Raises `ValueError` when `b` and `meta` disagree, `velocity` is not finite and positive or `biasMs` not finite. Allocates nothing.
+
+### `removeLmo`
+
+```nim fragment
+proc removeLmo[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
+                              velocity: float64; biasMs = 0.0; interp = siLinear)
+```
+
+The inverse of `applyLmo`: every live row moves later by the same shift. Raises `ValueError` as `applyLmo`.
+
+### `applyLmo`
+
+```nim fragment
+proc applyLmo[T: SampleType](samples: var Tensor[T]; meta: ChunkMeta;
+                             velocity: float64; biasMs = 0.0; interp = siLinear)
+```
+
+`applyLmo` on a `[rows, cols]` tensor, in place. Raises `ValueError` unless it is C-contiguous with `meta.len` rows, or as the block form.
+
+### `removeLmo`
+
+```nim fragment
+proc removeLmo[T: SampleType](samples: var Tensor[T]; meta: ChunkMeta;
+                              velocity: float64; biasMs = 0.0; interp = siLinear)
+```
+
+`removeLmo` on a `[rows, cols]` tensor, in place; see `applyLmo`.
+
+## processSEG/vibroseis/correlate
+
+[Module doc comments](../src/processSEG/vibroseis/correlate.nim)
+
+### `CorrelationMode`
+
+```nim fragment
+CorrelationMode = enum
+  cmCorrelate,              ## cross-correlation, `X·conj(P)`
+  cmDeconvolve               ## sweep deconvolution, `X·conj(P) / (|P|² + ε)`
+```
+
+How records are compressed with the pilot.
+
+### `CorrelationPlan`
+
+```nim fragment
+CorrelationPlan[T] = object
+```
+
+Correlation of records of up to `recordSamples` samples with one pilot; see the module documentation.
+
+### `initCorrelationPlan`
+
+```nim fragment
+proc initCorrelationPlan[T, P: SampleType](_: typedesc[T]; pilot: Pilot[P];
+    dtMs: float64; recordSamples: int; outSamples = 0; mode = cmCorrelate;
+    epsPercent = 1.0; normalize = true): CorrelationPlan[T]
+```
+
+A plan correlating records of up to `recordSamples` samples at `dtMs` with `pilot`, into `outSamples` columns (0: the listen time, `recordSamples − pilot.len`). Raises `ValueError` for a pilot `validate` rejects, a pilot sampled at another interval (resample it with `resamplePilot`), a pilot longer than the record (with the default `outSamples`), `outSamples < 0` or above `recordSamples`, or an `epsPercent` that is not finite and positive (deconvolution), or a pilot start time (`t0Ms`) so far from the time break that no lag reaches the output.
+
+### `recordSamples`
+
+```nim fragment
+func recordSamples[T](plan: CorrelationPlan[T]): int
+```
+
+The longest record the plan takes.
+
+Raises nothing.
+
+### `outSamples`
+
+```nim fragment
+func outSamples[T](plan: CorrelationPlan[T]): int
+```
+
+The columns of the output.
+
+Raises nothing.
+
+### `pilotSamples`
+
+```nim fragment
+func pilotSamples[T](plan: CorrelationPlan[T]): int
+```
+
+The pilot's length.
+
+Raises nothing.
+
+### `dtMs`
+
+```nim fragment
+func dtMs[T](plan: CorrelationPlan[T]): float64
+```
+
+The sample interval.
+
+Raises nothing.
+
+### `mode`
+
+```nim fragment
+func mode[T](plan: CorrelationPlan[T]): CorrelationMode
+```
+
+Correlation or deconvolution.
+
+Raises nothing.
+
+### `nfft`
+
+```nim fragment
+func nfft[T](plan: CorrelationPlan[T]): int
+```
+
+The FFT length.
+
+Raises nothing.
+
+### `scale`
+
+```nim fragment
+func scale[T](plan: CorrelationPlan[T]): float64
+```
+
+Multiplier applied to the result. With normalization, the reciprocal of the pilot wavelet's peak after compression. Otherwise 1.
+
+Raises nothing.
+
+### `workspaceSize`
+
+```nim fragment
+func workspaceSize[T](plan: CorrelationPlan[T]): WorkspaceSize
+```
+
+The scratch `correlateInto` needs.
+
+Raises nothing.
+
+### `correlateInto`
+
+```nim fragment
+proc correlateInto[T: SampleType](plan: CorrelationPlan[T]; x: openArray[T];
+                                  y: var openArray[T]; ws: var Workspace)
+```
+
+Correlates one record `x` (at most `recordSamples`; zeros after it) into `y` (`outSamples` values), through the one-trace FFT. `ws` must hold `plan.workspaceSize`. An `AssertionDefect` for other lengths.
+
+Raises nothing.
+
+### `checkCorrelate`
+
+```nim fragment
+proc checkCorrelate[T: SampleType](plan: CorrelationPlan[T];
+                                   src, dst: RowBlock[T]; meta: ChunkMeta)
+```
+
+The checks of `correlateInto` on `src`, `dst` and `meta`, without correlating: raises `ValueError` for a block that does not match the meta, `src` wider than `recordSamples`, `dst` not `outSamples` wide, another `dtMs` or a windowed meta (`firstSample > 0`).
+
+### `correlateInto`
+
+```nim fragment
+proc correlateInto[T: SampleType](plan: CorrelationPlan[T];
+                                  src, dst: RowBlock[T]; meta: ChunkMeta;
+                                  ws: var Workspace)
+```
+
+Correlates each row through its live input length into the same row of `dst`, which must have `outSamples` columns. Includes auxiliary rows. Dead and failed rows produce zeros. Output column `m` refers to `t0Ms + m * dtMs` on the record axis with the pilot start offset removed. Raises `ValueError` as `checkCorrelate` before writing any samples. Requires `plan.workspaceSize` of scratch.
+
+### `correlateInto`
+
+```nim fragment
+proc correlateInto[T: SampleType](plan: CorrelationPlan[T]; src: Tensor[T];
+                                  dst: var Tensor[T]; meta: ChunkMeta;
+                                  ws: var Workspace)
+```
+
+The tensor form: `src` is `[rows, ≤ recordSamples]`, `dst` `[rows, outSamples]`, both C-contiguous. Raises `ValueError` as the block form.
+
+### `correlate`
+
+```nim fragment
+proc correlate[T: SampleType](plan: CorrelationPlan[T]; src: Tensor[T];
+                              meta: ChunkMeta): Tensor[T]
+```
+
+A new `[rows, outSamples]` tensor of the correlated records, with its own workspace: for one-off use (a loop uses `correlateInto`).
+
+## processSEG/vibroseis/crosscorrelate
+
+[Module doc comments](../src/processSEG/vibroseis/crosscorrelate.nim)
+
+### `CorrelationNorm`
+
+```nim fragment
+CorrelationNorm = enum
+  cnCoefficient = "coefficient", ## Divided by `√(Σs²·Σr²)`: 1 for the reference's shape.
+  cnReference = "reference", ## Divided by `Σr²`: the reference scaled by `a` peaks at `a`.
+  cnNone = "none"            ## Not scaled.
+```
+
+How `crossCorrelateInto` scales the correlation.
+
+### `CrossCorrelationPlan`
+
+```nim fragment
+CrossCorrelationPlan[T] = object
+```
+
+Correlation of rows of up to `samples` samples over lags `−L .. L`; see the module documentation.
+
+### `initCrossCorrelationPlan`
+
+```nim fragment
+proc initCrossCorrelationPlan(T: typedesc[SampleType]; maxLagMs, dtMs: float64;
+                              samples: int; taperFraction = 0.1; nfft = 0): CrossCorrelationPlan[
+    T]
+```
+
+Plans a linear FFT correlation for rows up to `samples` samples, at a sample interval of `dtMs` milliseconds. Lags run from minus to plus `round(maxLagMs / dtMs)` samples. The lag spectrum uses a Tukey taper over `taperFraction` of the lag window at each end. With `nfft = 0`, uses the next power of two fitting the window. Raises `ValueError` for a non-positive or non-finite interval, fewer than two samples, a lag shorter than one interval or rounding to at least `samples`, an invalid taper fraction (allowed `0 .. 0.5`), or an FFT length shorter than the window or with prime factors other than 2, 3 and 5.
+
+### `samples`
+
+```nim fragment
+func samples[T](cp: CrossCorrelationPlan[T]): int
+```
+
+The longest row the plan takes.
+
+Raises nothing.
+
+### `maxLag`
+
+```nim fragment
+func maxLag[T](cp: CrossCorrelationPlan[T]): int
+```
+
+`L`, the largest lag in samples.
+
+Raises nothing.
+
+### `lags`
+
+```nim fragment
+func lags[T](cp: CrossCorrelationPlan[T]): int
+```
+
+The number of lags, `2L + 1`.
+
+Raises nothing.
+
+### `lagMs`
+
+```nim fragment
+func lagMs[T](cp: CrossCorrelationPlan[T]; i: int): float64
+```
+
+The lag of `lags[i]`, in ms: `(i − L)·dtMs`.
+
+Raises nothing.
+
+### `dtMs`
+
+```nim fragment
+func dtMs[T](cp: CrossCorrelationPlan[T]): float64
+```
+
+The sample interval.
+
+Raises nothing.
+
+### `nfft`
+
+```nim fragment
+func nfft[T](cp: CrossCorrelationPlan[T]): int
+```
+
+The lag window's FFT length.
+
+Raises nothing.
+
+### `bins`
+
+```nim fragment
+func bins[T](cp: CrossCorrelationPlan[T]): int
+```
+
+The bins of the lag window's spectrum, `nfft div 2 + 1`.
+
+Raises nothing.
+
+### `binHz`
+
+```nim fragment
+func binHz[T](cp: CrossCorrelationPlan[T]; k: int): float64
+```
+
+The frequency of bin `k`, Hz.
+
+Raises nothing.
+
+### `workspaceSize`
+
+```nim fragment
+func workspaceSize[T](cp: CrossCorrelationPlan[T]): WorkspaceSize
+```
+
+The scratch the calls need.
+
+Raises nothing.
+
+### `crossCorrelateInto`
+
+```nim fragment
+proc crossCorrelateInto[T: SampleType](cp: CrossCorrelationPlan[T];
+                                       x, reference: openArray[T];
+                                       lags: var openArray[T];
+                                       ws: var Workspace; norm = cnCoefficient)
+```
+
+Writes the sum of `x[j + m] * reference[j]` for each lag `m`, scaled by `norm`. A delayed signal peaks at positive lag. Each input has up to `samples` values with zeros beyond it. A zero denominator gives NaN lags. With `cnNone`, a zero row gives zero. Use `cp.lags` outputs and `cp.workspaceSize` scratch. Invalid lengths or insufficient scratch raise `AssertionDefect`.
+
+Raises nothing.
+
+### `crossCorrelateInto`
+
+```nim fragment
+proc crossCorrelateInto[T: SampleType](cp: CrossCorrelationPlan[T];
+                                       x, reference: openArray[T];
+                                       lags, envelope: var openArray[T];
+                                       ws: var Workspace; norm = cnCoefficient)
+```
+
+Writes the correlation and the modulus of its analytic signal, with `cp.lags` entries in each buffer. Uses the same normalization and scratch as the overload without an envelope.
+
+Raises nothing.
+
+### `lagSpectrumInto`
+
+```nim fragment
+proc lagSpectrumInto[T: SampleType](cp: CrossCorrelationPlan[T];
+                                    lags: openArray[T];
+                                    amp, phaseDeg: var openArray[float64];
+                                    ws: var Workspace)
+```
+
+The amplitude and phase (degrees, from lag zero) of the tapered lag window `lags` (from `crossCorrelateInto`), `cp.bins` values each, at `cp.binHz(k)`. A NaN lag makes every bin NaN. Other lengths are an `AssertionDefect`.
+
+Raises nothing.
+
+### `compareInto`
+
+```nim fragment
+proc compareInto[T: SampleType](cp: CrossCorrelationPlan[T]; a, b: openArray[T];
+                                ratioDb, phaseDeg: var openArray[float64];
+                                ws: var Workspace)
+```
+
+Signal `a` against signal `b` (each at most `samples` values) per bin of the lag window's spectrum (`cp.bins` values each, at `cp.binHz(k)`): the ratio of their amplitude spectra, `10·log10(Ŝ_aa / Ŝ_bb)` dB, and the phase of `a` minus that of `b`, `arg Ŝ_ab` degrees in (−180, 180] (module documentation). NaN where either has no energy, or for a NaN in a row. Other lengths are an `AssertionDefect`.
+
+Raises nothing.
+
+## processSEG/vibroseis/matchpeak
+
+[Module doc comments](../src/processSEG/vibroseis/matchpeak.nim)
+
+### `NoClearMatch`
+
+```nim fragment
+NoClearMatch = 0.3
+```
+
+An envelope peak at or above this is a clear match.
+
+### `ClearPeakToSidelobe`
+
+```nim fragment
+ClearPeakToSidelobe = 4.5
+```
+
+So is a lower one standing at least this many times above the envelope elsewhere (a noisy sweep: the shift is good though the coefficient is small). 4 s sweeps at -20 dB per sample stand 5.0 to 5.3 times above it, a Ricker at -20 dB 2.4. The envelope of white noise exceeds `x` times its RMS with probability e^-x², so 4.5 is a false peak in 1 of 10^8 lags.
+
+### `SidelobeGapMs`
+
+```nim fragment
+SidelobeGapMs = 20.0
+```
+
+"Elsewhere" is the envelope's RMS beyond this far from the peak.
+
+### `MinSidelobeSpanMs`
+
+```nim fragment
+MinSidelobeSpanMs = 40.0
+```
+
+... when at least this much of the lags computed lie there; otherwise the coefficient alone decides.
+
+### `PreciseShiftPeakToSidelobe`
+
+```nim fragment
+PreciseShiftPeakToSidelobe = 20.0
+```
+
+Sidelobe ratio at or above which a peak that meets `NoClearMatch` can be shown to 0.1 ms.
+
+### `PreciseShiftMatch`
+
+```nim fragment
+PreciseShiftMatch = 0.7
+```
+
+Match level at or above which a clear interior peak can be shown to 0.1 ms even without a precise sidelobe ratio. See `Match.about`.
+
+### `MatchVerdict`
+
+```nim fragment
+MatchVerdict = enum
+  mvNothing,                ## Empty envelope or all samples NaN.
+  mvNoPeak,                 ## The peak is at an end of the lags: the shift is past them.
+  mvWeak,                   ## Under `NoClearMatch`, and not `ClearPeakToSidelobe` times the level elsewhere.
+  mvClear                    ## A clear peak, not at an end of the lags.
+```
+
+Whether a correlation envelope has a usable peak.
+
+### `Match`
+
+```nim fragment
+Match = object
+  verdict*: MatchVerdict ## Whether the envelope has a clear interior peak, a weak or boundary peak,
+                         ## or no usable samples.
+  match*: float64            ## The envelope's peak, at most 1; NaN for `mvNothing`.
+  shiftMs*: float64          ## The peak's place, in ms; NaN unless `mvClear`.
+  rotationDeg*: float64      ## -180 to 180. NaN until `rotationOf` sets it, or when it cannot be read.
+  at*: int                   ## The sample of the envelope's peak; -1 for none.
+  offset*: float64           ## The peak's place from `at`, in samples, within half a sample.
+  sidelobe*: float64         ## The peak over the envelope's RMS elsewhere; NaN when not known.
+  about*: bool ## Use coarser display precision for a shift that is clear by the
+               ## ratio alone, or whose peak and ratio both miss the precise thresholds.
+               ## The stored shift is unrounded.
+```
+
+The match, the time shift and the rotation read from one correlation.
+
+### `peakAt`
+
+```nim fragment
+proc peakAt(y: openArray[float64]; i: int): tuple[offset, value: float64]
+```
+
+The vertex of the parabola through `y[i-1]`, `y[i]`, `y[i+1]` (`i` a maximum inside the array): its place in samples from `i` (within half a sample) and its height. A flat or noisy top (no downward curve) is the sample itself. An `i` at either end is that sample, at offset 0. Raises `ValueError` when `i` is outside `0 ..< y.len` (an empty `y` too).
+
+Raises ValueError.
+
+### `matchOf`
+
+```nim fragment
+proc matchOf(envelope, lagsMs: openArray[float64]): Match
+```
+
+Reads a fractional-sample peak in a correlation envelope on an evenly spaced millisecond lag axis. Skips NaNs. A peak passes the clear test at `NoClearMatch` or at `ClearPeakToSidelobe` times the RMS outside the exclusion gap when enough sidelobe span is available. A weak boundary peak reports `mvWeak`. A boundary peak that passes reports `mvNoPeak`. A clear interior peak supplies an unrounded shift. `about` indicates coarser display precision. Raises `ValueError` for differing lengths.
+
+Raises ValueError.
+
+### `rotationOf`
+
+```nim fragment
+proc rotationOf(c: openArray[float32]; dtMs: float64; at: int; offset: float64): float64
+```
+
+Returns the analytic phase in degrees at the fractional peak of a float32 correlation with zero lag at its centre. Interpolates from sample `at` toward the previous sample for negative `offset` and the next one for positive `offset`. Returns NaN when the phase is unavailable, an index is out of bounds or `dtMs` is non-positive or non-finite. Allocates a Hilbert plan, workspace and analytic buffers.
+
+Raises nothing.
+
+## processSEG/vibroseis/pilot
+
+[Module doc comments](../src/processSEG/vibroseis/pilot.nim)
+
+### `Pilot`
+
+```nim fragment
+Pilot[T] = object
+  samples*: seq[T]           ## Recorded or generated pilot amplitudes in sample order.
+  dtMs*: float64             ## Sample interval in milliseconds.
+  t0Ms*: float64             ## Pilot start offset from the time break, in milliseconds.
+  sweep*: Option[SweepSpec]  ## Optional sweep description when known. The samples are the reference.
+```
+
+A pilot sweep: its samples at `dtMs`, sample 0 at `t0Ms` from the time break, and the sweep it is when known. Make one with `generatePilot`, `initPilot`, `pilotFromRow` or `pilotFromTrace`.
+
+### `InstrumentFilter`
+
+```nim fragment
+InstrumentFilter = object
+  highCutHz*: float64        ## High-cut frequency in Hz. Zero or NaN disables this cut.
+  highSlopeDbPerOctave*: float64 ## High-cut magnitude roll-off in dB per octave.
+  lowCutHz*: float64         ## Low-cut frequency in Hz. Zero or NaN disables this cut.
+  lowSlopeDbPerOctave*: float64 ## Low-cut magnitude roll-off in dB per octave.
+  phase*: IirPhase = ipMinimum ## Of `filter/iir`: causal (the default) or zero phase.
+```
+
+A recorder's filters, as Butterworth responses (SEG-Y trace bytes 141-152: alias filter and low-cut frequency and slope). A NaN or 0 frequency means no such filter. Slopes are of the magnitude, in dB/octave: a multiple of 6 (minimum phase) or 12 (zero phase). The phase is `ipMinimum` (causal, as analogue and minimum-phase digital filters are) or `ipZero` (linear phase with its delay removed).
+
+### `len`
+
+```nim fragment
+func len[T](p: Pilot[T]): int
+```
+
+The number of samples.
+
+Raises nothing.
+
+### `lengthMs`
+
+```nim fragment
+func lengthMs[T](p: Pilot[T]): float64
+```
+
+The pilot's length in time, `len·dtMs` (N × dt: the last sample is at `t0Ms + lengthMs − dtMs`).
+
+Raises nothing.
+
+### `validate`
+
+```nim fragment
+proc validate[T](p: Pilot[T])
+```
+
+Checks a pilot: at least two samples, all finite, not all zero; a finite positive `dtMs`; a finite `t0Ms`; the sweep's `dtMs` equal to the pilot's. Raises `ValueError`.
+
+### `initPilot`
+
+```nim fragment
+proc initPilot[T: SampleType](samples: sink seq[T]; dtMs: float64; t0Ms = 0.0;
+                              sweep = none(SweepSpec)): Pilot[T]
+```
+
+A pilot from samples the caller has (a vendor file, a ground-force record). Raises `ValueError` as `validate`.
+
+### `generatePilot`
+
+```nim fragment
+proc generatePilot(spec: SweepSpec; T: typedesc[SampleType] = float64): Pilot[T]
+```
+
+The pilot of the sweep `spec`, from `t0Ms = 0`, with `sweep` set. Raises `ValueError` for an invalid spec.
+
+### `pilotFromRow`
+
+```nim fragment
+proc pilotFromRow[T: SampleType](meta: ChunkMeta; data: Tensor[T]; row: int;
+                                 t0Ms = NaN; sweep = none(SweepSpec)): Pilot[T]
+```
+
+The pilot recorded in row `row` of a block (an auxiliary pilot or ground-force trace the caller read with parseSEG): its live samples (`liveSamples`), the meta's `dtMs`, and its start time (`sampleTimeMs(row, 0)`, which includes `firstSample`) unless `t0Ms` is given. The row need not be live (pilots are auxiliary traces), but must not be a failed one. Raises `ValueError` for a row outside the block, a failed row, a shape mismatch, an unknown start time without `t0Ms`, or a pilot `validate` rejects.
+
+### `pilotKeys`
+
+```nim fragment
+func pilotKeys[T](p: Pilot[T]): TraceKeys
+```
+
+Keys for writing `p` as a SEG-Y trace through parseSEG's `writeTrace(w, keys, samples, overrides)`: its interval and start time, identification code 6 (sweep), status auxiliary; every other key unknown.
+
+### `sweepOverrides`
+
+```nim fragment
+proc sweepOverrides(spec: SweepSpec; binary = false): seq[HeaderOverride]
+```
+
+The SEG-Y sweep fields of `spec`: start and end frequency (Hz), length (ms), sweep type (`segySweepType`), start and end taper lengths (ms) and taper type (`segyTaperType`). As `trace.` fields (bytes 127-140) for `writeTrace`'s `overrides`, or with `binary`, as `binary.` fields (3233-3248, without the sweep channel) for `HeaderEditor.setFileField(o.name, o.value)` after writing. The fields are whole Hz and ms: raises `ValueError` for a frequency, length or taper that is not a whole number (rounded, it would be read back as a sweep the pilot is not), or outside int16 (a sweep over 32.767 s).
+
+Raises ValueError.
+
+### `sweepFromHeaders`
+
+```nim fragment
+proc sweepFromHeaders(f1Hz, f2Hz, lengthMs, sweepType, taperStartMs, taperEndMs,
+                      taperType, dtMs: float64; samples = 0): Option[SweepSpec]
+```
+
+The sweep that SEG-Y sweep fields describe, when they describe one that a trace at `dtMs` can hold: type 1 (linear) or 3 (exponential; types 2 and 4 do not say the law), and a spec that `validate` accepts at `dtMs` with frequencies up to Nyquist (`maxNyquistFraction` is 1: a recorded sweep may sit closer to Nyquist than generation allows); with `samples` (the trace's sample count; 0: not checked) also no longer than the trace. Otherwise none: fields that do not fit the trace say nothing of it (a controller writing 80 and 1100 for an 8–110 Hz sweep at 1 ms). The taper shape is linear for type 1, cos² for 2 and 3 (other).
+
+Raises nothing.
+
+### `energyAbove`
+
+```nim fragment
+proc energyAbove[T: SampleType](p: Pilot[T]; fHz: float64): float64
+```
+
+The fraction of the pilot's energy at frequencies above `fHz`, from the power spectrum of its samples: 1 for `fHz < 0`, 0 from Nyquist up. What a pilot holds, whatever its headers say. NaN for a pilot without energy or with a sample that is not finite (`validate` rejects both).
+
+### `resamplePilot`
+
+```nim fragment
+proc resamplePilot[T: SampleType](p: Pilot[T]; dtMs: float64;
+                                  cutoffFraction = 0.9; halfWidth = 32;
+                                  bandLimit = false): Pilot[T]
+```
+
+`p` at the interval `dtMs`, by band-limited interpolation: a sinc low-pass at `cutoffFraction` of the lower of the two Nyquist frequencies, Kaiser windowed (β = 8) over `halfWidth` samples of the coarser interval on each side. The new pilot covers the same time span from the same `t0Ms`.
+
+**Band.** The window gives the low-pass a transition band of `2.736 / halfWidth` of that Nyquist on each side of the cutoff: flat (to 0.01 dB) up to the passband edge, `cutoffFraction − 2.736 / halfWidth` (0.8145 with the defaults, so a sweep generated with the default `maxNyquistFraction` of 0.8 fits), and closed (−80 dB) from `cutoffFraction + 2.736 / halfWidth` (0.9855: below Nyquist, nothing aliases). A pilot whose samples hold energy above the passband edge (`energyAbove`: more than 0.5 % of it) is refused, whatever its sweep description says: the result would not be the same sweep. With `bandLimit` it is cut there instead, which is what matches records that went through an anti-alias filter at the new interval; the result is then no longer described. Otherwise the description, when there is one, takes the new `dtMs` and the passband edge as its `maxNyquistFraction` (the band the new pilot holds), and is kept only if it is still valid (not, for instance, when its length is not a whole number of the new samples).
+
+**Ends.** Within the window's reach of the pilot's ends part of the kernel has no samples under it; the rest is rescaled to the whole kernel's sum, so a pilot that does not start at zero keeps its level there (to the extent that a one-sided kernel can interpolate).
+
+Raises `ValueError` for a bad `dtMs`, `cutoffFraction` outside (0, 1], a `halfWidth` that leaves no passband (`≤ 2.736 / cutoffFraction`), a result of over 2³¹ samples, or energy above the passband without `bandLimit`.
+
+### `applyInstrumentFilter`
+
+```nim fragment
+proc applyInstrumentFilter[T: SampleType](p: Pilot[T]; f: InstrumentFilter): Pilot[
+    T]
+```
+
+`p` passed through the recorder's filters `f`, from rest: zeros are placed before and after it, so a minimum-phase filter starts from a zero state and its response is causal, and the result keeps `p`'s samples and start time (the filtered tail past the pilot's end is cut, as the record is). The two cuts of a band-pass keep their own slopes. Raises `ValueError` for a filter without a frequency, or a spec the Butterworth design rejects (slopes, frequencies above Nyquist).
+
+## processSEG/vibroseis/recfilter
+
+[Module doc comments](../src/processSEG/vibroseis/recfilter.nim)
+
+### `RecFilterKind`
+
+```nim fragment
+RecFilterKind = enum
+  rfkNone,                  ## no filter: the pilot is unchanged
+  rfkLinearPhase,           ## a symmetric FIR designed from cutoffs and roll-offs
+  rfkMinimumPhase            ## typed coefficients, or a Butterworth/Chebyshev family
+```
+
+Selects bypass, a linear-phase FIR or a minimum-phase FIR or cascade.
+
+### `RecFilterFamily`
+
+```nim fragment
+RecFilterFamily = enum
+  rffButterworth,           ## maximally flat, −3 dB at the cutoff
+  rffChebyshev               ## `rippleDb` of ripple in the passband, edge at the cutoff
+```
+
+Selects the response of a designed minimum-phase cascade.
+
+### `RecordingFilter`
+
+```nim fragment
+RecordingFilter = object
+  kind*: RecFilterKind       ## Filter implementation. Bypass leaves the pilot as supplied.
+  taps*: int                 ## linear phase: the number of coefficients, 3 .. `maxDesignTaps`
+  highCutHz*: float64        ## 0 = no high-cut
+  highSlopeDbPerOctave*: float64 ## linear phase: the roll-off, above 0
+  lowCutHz*: float64         ## 0 = no low-cut
+  lowSlopeDbPerOctave*: float64 ## linear phase: the roll-off, above 0
+  coefficients*: seq[float64] ## Explicit FIR taps for either filter kind. Empty selects a designed filter.
+  family*: RecFilterFamily   ## Response family when designing a minimum-phase cascade without explicit taps.
+  highOrder*: int            ## minimum phase family: poles of the high-cut, 1 .. 32
+  lowOrder*: int             ## minimum phase family: poles of the low-cut, 1 .. 32
+  rippleDb*: float64         ## Chebyshev passband ripple in dB, from `minRippleDb` through `maxRippleDb`.
+  shiftSamples*: int         ## whole samples moved earlier after filtering (negative: later)
+```
+
+The recorder's filter and its bulk delay, all typed by the caller.
+
+### `minRippleDb`
+
+```nim fragment
+minRippleDb = 0.001
+```
+
+the least Chebyshev ripple (below it the poles overflow)
+
+### `maxDesignTaps`
+
+```nim fragment
+maxDesignTaps = 2047
+```
+
+the longest linear-phase filter designed from cutoffs
+
+### `maxCoefficients`
+
+```nim fragment
+maxCoefficients = 16384
+```
+
+the most typed coefficients
+
+### `maxOrder`
+
+```nim fragment
+maxOrder = 32
+```
+
+the most poles of one cut
+
+### `maxRippleDb`
+
+```nim fragment
+maxRippleDb = 12.0
+```
+
+Maximum Chebyshev passband ripple in dB.
+
+### `maxSlopeDbPerOctave`
+
+```nim fragment
+maxSlopeDbPerOctave = 1000.0
+```
+
+Maximum roll-off for a designed linear-phase cut, in dB per octave.
+
+### `linearDelaySamples`
+
+```nim fragment
+func linearDelaySamples(taps: int): float64
+```
+
+The delay of a symmetric FIR of `taps` coefficients: `(taps − 1)/2` samples at every frequency.
+
+Raises nothing.
+
+### `linearShiftSamples`
+
+```nim fragment
+func linearShiftSamples(taps: int): int
+```
+
+The whole-sample shift that backs out a symmetric FIR of `taps` coefficients: `floor((taps − 1)/2)` (31 for 64 taps, which delay by 31.5: the half sample is left). 0 below 2 taps.
+
+Raises nothing.
+
+### `coefficientsSymmetric`
+
+```nim fragment
+func coefficientsSymmetric(c: openArray[float64]): bool
+```
+
+Whether `c` reads the same backwards (to 1e-9 of its largest value): the coefficients of a linear-phase filter.
+
+Raises nothing.
+
+### `checkFilter`
+
+```nim fragment
+proc checkFilter(f: RecordingFilter; dtMs: float64; samples = 0)
+```
+
+Raises `ValueError` saying what is wrong: a cutoff not below Nyquist, a low-cut not below the high-cut, no cut at all, a slope, order, ripple or tap count out of range, non-finite coefficients (typed `coefficients` replace the design of either kind), or (with `samples` above 0) a shift of `samples` or more.
+
+Raises ValueError.
+
+### `linearPhaseTaps`
+
+```nim fragment
+proc linearPhaseTaps(f: RecordingFilter; dtMs: float64): seq[float64]
+```
+
+Designs symmetric FIR coefficients with delay `(taps - 1) / 2` samples. Requires the linear-phase kind and empty explicit coefficients. Raises `ValueError` as `checkFilter`. A low cut below about twice the sample rate divided by the tap count cannot be resolved well.
+
+Raises ValueError.
+
+### `responseAt`
+
+```nim fragment
+proc responseAt(f: RecordingFilter; dtMs, hz: float64): Complex64
+```
+
+The complex gain of the whole filter at `hz` Hz (both cuts; the shift is not included): 1 for `rfkNone`. `ValueError` as `checkFilter`.
+
+Raises ValueError.
+
+### `bulkDelaySamples`
+
+```nim fragment
+proc bulkDelaySamples(f: RecordingFilter; dtMs, fromHz, toHz: float64): float64
+```
+
+An estimate of the filter's bulk delay in samples over `fromHz .. toHz`: the least-squares delay of a line through 0 fitted to the unwrapped phase (`τ = −Σφω / Σω²`, `ω = 2π·f·dt`, 2000 points, phase unwrapped from 0 Hz in steps of at most 0.1 Hz). Linear phase: exactly `(taps − 1)/2`. A minimum-phase family: its high-cut alone (a low-cut leads in phase and has no delay to remove); typed coefficients: all of them. 0 for no filter. This is a suggestion: the recorder's own shift is what counts. `ValueError` as `checkFilter`, or for a band not within `0 < from < to < Nyquist`.
+
+Raises ValueError.
+
+### `suggestedShift`
+
+```nim fragment
+proc suggestedShift(f: RecordingFilter; dtMs, fromHz, toHz: float64): int
+```
+
+Linear phase: `linearShiftSamples` of the tap count. Else `bulkDelaySamples` rounded to a whole sample, ties away from zero.
+
+Raises ValueError.
+
+### `shiftResidualDeg`
+
+```nim fragment
+proc shiftResidualDeg(f: RecordingFilter; dtMs, fromHz, toHz: float64;
+                      shiftSamples: int): tuple[meanDeg, peakDeg: float64]
+```
+
+What the filter leaves in phase over the band after the shift: the mean and peak of `|phase|` of `H(f)·e^{jω·shift}`, in degrees, 2000 points. It is what a reference WITHOUT the filter would be off by.
+
+Raises ValueError.
+
+### `applyRecordingFilter`
+
+```nim fragment
+proc applyRecordingFilter[T: SampleType](p: Pilot[T]; f: RecordingFilter): Pilot[
+    T]
+```
+
+Filters a pilot from rest, then moves the output earlier by `shiftSamples`. A positive shift can bring the filter tail into the result. A negative shift fills the beginning with zeros. Keeps the length, interval, start time and sweep description. Bypass returns the pilot as supplied. Raises `ValueError` as `checkFilter` or for non-finite output.
+
+## processSEG/vibroseis/sweep
+
+[Module doc comments](../src/processSEG/vibroseis/sweep.nim)
+
+### `SweepLaw`
+
+```nim fragment
+SweepLaw = enum
+  slLinear,                 ## linear in time
+  slDbPerOctave,            ## amplitude spectrum boosted by `boostDb` per octave
+  slDbPerHz,                ## amplitude spectrum boosted by `boostDb` per Hz
+  slExponential,            ## exponential in time (equal time per octave)
+  slTable                    ## piecewise linear through `table`
+```
+
+How the instantaneous frequency runs from `f1Hz` to `f2Hz`.
+
+### `SweepPoint`
+
+```nim fragment
+SweepPoint = object
+  tMs*: float64              ## Time in milliseconds from the start of the sweep.
+  fHz*: float64              ## Instantaneous frequency at this table point, in Hz.
+```
+
+A point of a table sweep: the frequency `fHz` at `tMs`.
+
+### `SweepSpec`
+
+```nim fragment
+SweepSpec = object
+  law*: SweepLaw             ## Frequency law that determines the sweep's instantaneous frequency.
+  f1Hz*: float64             ## Frequency at the start (a table's first point).
+  f2Hz*: float64             ## Frequency at the end (a table's last point).
+  lengthMs*: float64         ## Sweep length `T`.
+  dtMs*: float64             ## Sample interval.
+  boostDb*: float64          ## dB per octave or per Hz (`slDbPerOctave`, `slDbPerHz`).
+  table*: seq[SweepPoint]    ## `slTable` only.
+  startPhaseDeg*: float64    ## `φ₀`, in degrees.
+  amplitude*: float64 = 1.0  ## Peak amplitude.
+  taper*: SweepTaper         ## Start and end ramps.
+  maxNyquistFraction*: float64 = 0.8 ## Highest frequency allowed, as a fraction of Nyquist (≤ 1).
+```
+
+A sweep; make one with `linearSweep`, `dbPerOctaveSweep`, `dbPerHzSweep`, `exponentialSweep` or `tableSweep`, which validate it.
+
+### `SweepHarmonic`
+
+```nim fragment
+SweepHarmonic = object
+  order*: float64 = 1.0      ## Harmonic order (1: the fundamental). Must be > 0.
+  amp*: float64 = 1.0        ## Amplitude relative to `SweepSpec.amplitude`.
+  phaseDeg*: float64         ## Added phase, degrees.
+```
+
+One term of a distorted sweep: `amp · sin(order·φ + rad(phaseDeg))`, with `φ` the fundamental's phase in radians and `rad` converting degrees to radians. Order 1, amplitude 1, phase 0 is the fundamental.
+
+### `sweepLen`
+
+```nim fragment
+func sweepLen(spec: SweepSpec): int
+```
+
+Returns sample count from `lengthMs / dtMs`, with the last sample one interval before the nominal end for valid specs. Fractional counts are rounded down, with a 1e-6 sample tolerance near whole numbers. Returns zero for an invalid interval or a count outside the supported range of one through the largest int32 value. Use `validate` to require a whole-sample duration.
+
+Raises nothing.
+
+### `validate`
+
+```nim fragment
+proc validate(spec: SweepSpec)
+```
+
+Raises `ValueError` unless the interval is finite and positive and the length is a finite whole number of samples (within 1e-6 samples) from one through the maximum int32 count. Frequencies must be positive, at most Nyquist and at most `maxNyquistFraction` times Nyquist (1e-12 relative tolerance on the fraction limit). The fraction must be in `(0, 1]`. Checks finite amplitude and start phase, ordered table points spanning the sweep with matching end frequencies, and valid non-overlapping tapers. The absolute spectral boost across the band is limited to 300 dB for the octave law and 150 dB for the Hz law.
+
+Raises ValueError.
+
+### `linearSweep`
+
+```nim fragment
+proc linearSweep(f1Hz, f2Hz, lengthMs, dtMs: float64; taper = noTaper();
+                 startPhaseDeg = 0.0; amplitude = 1.0; maxNyquistFraction = 0.8): SweepSpec
+```
+
+A linear sweep from `f1Hz` to `f2Hz` over `lengthMs`, sampled every `dtMs`. Raises `ValueError` as `validate`.
+
+Raises ValueError.
+
+### `dbPerOctaveSweep`
+
+```nim fragment
+proc dbPerOctaveSweep(f1Hz, f2Hz, lengthMs, dtMs, boostDb: float64;
+                      taper = noTaper(); startPhaseDeg = 0.0; amplitude = 1.0;
+                      maxNyquistFraction = 0.8): SweepSpec
+```
+
+A nonlinear sweep whose amplitude spectrum rises by `boostDb` per octave (negative: falls). Raises `ValueError` as `validate`.
+
+Raises ValueError.
+
+### `dbPerHzSweep`
+
+```nim fragment
+proc dbPerHzSweep(f1Hz, f2Hz, lengthMs, dtMs, boostDb: float64;
+                  taper = noTaper(); startPhaseDeg = 0.0; amplitude = 1.0;
+                  maxNyquistFraction = 0.8): SweepSpec
+```
+
+A nonlinear sweep whose amplitude spectrum rises by `boostDb` per Hz. Raises `ValueError` as `validate`.
+
+Raises ValueError.
+
+### `exponentialSweep`
+
+```nim fragment
+proc exponentialSweep(f1Hz, f2Hz, lengthMs, dtMs: float64; taper = noTaper();
+                      startPhaseDeg = 0.0; amplitude = 1.0;
+                      maxNyquistFraction = 0.8): SweepSpec
+```
+
+An exponential (logarithmic) sweep, `f = f1·(f2/f1)^(t/T)`. Raises `ValueError` as `validate`.
+
+Raises ValueError.
+
+### `tableSweep`
+
+```nim fragment
+proc tableSweep(points: openArray[SweepPoint]; dtMs: float64; taper = noTaper();
+                startPhaseDeg = 0.0; amplitude = 1.0; maxNyquistFraction = 0.8): SweepSpec
+```
+
+A sweep through `points` (from 0 ms to its length, times increasing), linear in between. Raises `ValueError` as `validate` (also for fewer than two points).
+
+Raises ValueError.
+
+### `frequencyAt`
+
+```nim fragment
+func frequencyAt(spec: SweepSpec; tMs: float64): float64
+```
+
+The instantaneous frequency at `tMs` (clamped to `0 .. lengthMs`), in Hz: `f1Hz` at 0 and `f2Hz` at `lengthMs`, exactly. The spec is assumed valid.
+
+Raises nothing.
+
+### `sweepInto`
+
+```nim fragment
+proc sweepInto[T: SampleType](spec: SweepSpec; x: var openArray[T])
+```
+
+Writes `amplitude * taper * sin(φ)`, where φ is the start phase plus the integral of angular frequency. Raises `ValueError` for an invalid spec or a destination length different from `sweepLen(spec)`.
+
+### `sweepSamples`
+
+```nim fragment
+proc sweepSamples(spec: SweepSpec; T: typedesc[SampleType] = float64): seq[
+    T:type]
+```
+
+The sweep's samples (`spec.sweepLen` of them). Raises `ValueError` for an invalid spec, before anything is allocated.
+
+### `sweepHarmonicsInto`
+
+```nim fragment
+proc sweepHarmonicsInto[T: SampleType](spec: SweepSpec; x: var openArray[T];
+                                       harmonics: openArray[SweepHarmonic] = [])
+```
+
+Writes the specified sinusoidal terms with the sweep's amplitude and tapers. With no terms, writes the fundamental. A term other than order one is omitted at samples where its instantaneous frequency reaches Nyquist. A short buffer takes the prefix. Samples after the sweep are zero. Raises `ValueError` for an invalid spec, an empty buffer, a non-positive or non-finite order, or a non-finite amplitude or phase.
+
+### `sweepHarmonics`
+
+```nim fragment
+proc sweepHarmonics(spec: SweepSpec; T: typedesc[SampleType] = float64;
+                    harmonics: openArray[SweepHarmonic] = []; samples = 0): seq[
+    T:type]
+```
+
+The sweep plus `harmonics`. `samples` 0 is `sweepLen`; a longer buffer is the sweep followed by zeros (a record with listen time). Raises `ValueError` as `sweepHarmonicsInto`, before anything is allocated.
+
+### `phaseAt`
+
+```nim fragment
+func phaseAt(spec: SweepSpec; tMs: float64): float64
+```
+
+The sweep's phase at `tMs` in radians, `φ₀ + 2π·∫₀ᵗ f`, for the laws with a closed form (linear, exponential, table; others: NaN). For tests and plots.
+
+Raises nothing.
+
+### `segySweepType`
+
+```nim fragment
+func segySweepType(spec: SweepSpec): int16
+```
+
+The SEG-Y sweep type code (trace bytes 133-134, binary 3239-3240): 1 linear, 3 exponential, 4 other (2, parabolic, is not generated).
+
+Raises nothing.
+
+## processSEG/vibroseis/sweepedge
+
+[Module doc comments](../src/processSEG/vibroseis/sweepedge.nim)
+
+### `UncertainFraction`
+
+```nim fragment
+UncertainFraction = 0.006
+```
+
+an uncertainty (three standard errors) above this fraction of the top frequency marks the reading uncertain
+
+### `TopReason`
+
+```nim fragment
+TopReason = enum
+  tpNone,                   ## No sentence: the reading is sure enough.
+  tpNoSweep,                ## the reference has no sweep to read
+  tpTaperShort,             ## the end taper of the sweep is too short or too noisy to be fitted
+  tpNoTop,                  ## the sweep's frequency law gives no top
+  tpNotSure                  ## the end of the sweep is not sure enough
+```
+
+Why a reading is uncertain, or why there is none. The sentence for a value is its comment.
+
+### `TopReading`
+
+```nim fragment
+TopReading = object
+  hz*: float64               ## Estimated highest sweep frequency in Hz. NaN when unavailable.
+  uncertaintyHz*: float64 = 0x7FF0000000000000'f64 ## Three standard errors in Hz. Inf when there is no reading.
+  uncertain*: bool           ## Whether the estimate is marked uncertain.
+  endMs*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Extrapolated time of the top-frequency end, in ms from sample zero.
+  lastMs*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## the last point of the fall that was fitted
+  rateHzS*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## the sweep's rate at its end, Hz per second
+  why*: TopReason            ## `tpNone` when the reading is sure enough
+```
+
+`hz` NaN: no reading. `endMs` is where the sweep is taken to end (its top-frequency end).
+
+### `notBefore`
+
+```nim fragment
+func notBefore(tEnd, tLast: float64; dir: int): float64
+```
+
+`tEnd` kept at or past `tLast`, the last point of the fall that was fitted, in the sweep's direction (`dir` 1: later in time, -1: earlier): the sweep does not end before its own envelope does.
+
+Raises nothing.
+
+### `Weighed`
+
+```nim fragment
+Weighed = object
+  tEnd*: float64             ## the weighted root, kept at or past the last point fitted
+  seSq*: float64             ## the weighted squared standard error of the roots that count
+  spread*: float64           ## the standard deviation of the roots between the shapes
+  best*: int                 ## the shape that fits best
+```
+
+the shapes' roots weighed by their fits
+
+### `weighShapes`
+
+```nim fragment
+func weighShapes(roots, sses, floors, rootSe: openArray[float64]; n: int;
+                 kCorr, tLast: float64; dir: int): Weighed
+```
+
+The shapes weighted by how well each fits (a Gaussian likelihood: the misfit above the best one's over twice its floor, which includes the noise's share and a share of the range; the points overlap, so only one in `kCorr` of the `n` counts). The end is never short of the last point fitted. Raises `ValueError` when the arrays differ in length.
+
+Raises ValueError.
+
+### `readTop`
+
+```nim fragment
+proc readTop(x: openArray[float32]; dtMs: float64; track: SweepTrack;
+             extent: SweepExtent): TopReading
+```
+
+Estimates the highest frequency from the end of the reference where the frequency is highest. Fits the fall of its envelope without fixing a ramp shape and extrapolates the frequency track to that end. Times in `track` and `extent` are in ms from sample zero of `x`. Allocates scratch each call. Raises `ValueError` if track times and reference frequencies have different lengths.
+
+Raises ValueError.
+
+### `lineTopHz`
+
+```nim fragment
+proc lineTopHz(track: SweepTrack; e: SweepExtent; params = TrackParams()): float64
+```
+
+The top frequency of the line through the reference's frequency track over the flat part (`f` or `ln f` against time, whichever fits better by its squared misfit in hertz), taken to the sweep's measured end with a cosine-squared taper's share added: the estimate before `readTop`, not rounded. `track` is the reference's own track and `e` its extent; `params` the track's parameters (their `minReferenceDb` and window, `windowCycles`).
+- NaN when `e` has no sweep or flat part (a NaN edge), when fewer than 20 points of the flat part have a frequency above 0, or when the estimate is not finite and positive.
+
+- The sweep's end: the stretch of the track beyond the flat part that keeps within 1 % of the line. Where the measured points stop a half window (within a quarter of it) short of `e`'s end, that end is the sweep's; where they stop for another reason, the sweep ends there, a half window on where the line was lost.
+
+- The taper's share: a cosine-squared taper goes on past the point the envelope falls to `minReferenceDb` by `s / (1 − s)` of its length to there, `s = 2/π·asin(√(10^(−|dB|/20)))`.
+
+Allocates per call. Raises `ValueError` when `track.timeMs` and `track.referenceHz` differ in length, or for `params` that `validate` refuses.
+
+Raises ValueError.
+
+### `plausible`
+
+```nim fragment
+func plausible(hz, chordHz, nyquistHz: float64): bool
+```
+
+Whether `hz` can be a sweep's top frequency: above 0, below half the sampling rate (`nyquistHz`) and not below 0.995 of the largest frequency measured (`chordHz`, such as the reference's `largestChordHz`; NaN: none is known). False for a NaN `hz`.
+
+Raises nothing.
+
+### `markedTopHz`
+
+```nim fragment
+func markedTopHz(readHz, lineHz, libraryHz, chordHz, nyquistHz: float64): float64
+```
+
+The band's edge when the reading (`readTop`) is marked uncertain: the median of those of the reading `readHz`, the line's top `lineHz` (`lineTopHz`) and the library's estimate `libraryHz` (such as `topFrequencyHz`) that are `plausible`; of two, their mean; NaN when none is. Allocates nothing.
+
+Raises nothing.
+
+### `roundedTop`
+
+```nim fragment
+func roundedTop(est: float64): float64
+```
+
+`est` (Hz) rounded to a whole hertz when it lies within 0.5 % of one (a designed 6 to 220 Hz sweep reads 220, not 220.4), else to a tenth. NaN stays NaN; a value of 0 or below goes to a tenth.
+
+Raises nothing.
+
+## processSEG/vibroseis/sweepshape
+
+[Module doc comments](../src/processSEG/vibroseis/sweepshape.nim)
+
+### `SweepTimeSteps`
+
+```nim fragment
+SweepTimeSteps = 1.0
+```
+
+a sweep's end against a trace's agrees within this many tracked steps (`TrackParams.stepMs`, 10 ms): a sweep's first and last tracked points fall on that grid, so an identical sweep can read one step apart; two sweeps' lengths agree within one step at least (`SweepLengthShare`)
+
+### `SweepLengthShare`
+
+```nim fragment
+SweepLengthShare = 0.01
+```
+
+two sweeps' lengths agree within this share of the planned one (10 s: 100 ms), or `SweepLengthFloorMs`, or one tracked step, whichever is the most: a taper of another length, or noise on the pilot, moves its ends by a few tens of ms
+
+### `SweepLengthFloorMs`
+
+```nim fragment
+SweepLengthFloorMs = 50.0
+```
+
+... and never closer than this (a 2 s sweep: 50 ms, not 20)
+
+### `SweepHzSteps`
+
+```nim fragment
+SweepHzSteps = 1.0
+```
+
+two sweeps' start (end) frequencies agree within this many times the frequency the sweep moves through in one tracked step at that end (8-80 Hz in 10 s: 0.07 Hz), or `SweepHzFloor`, or `SweepBandShare` of the band, whichever is the most
+
+### `SweepHzFloor`
+
+```nim fragment
+SweepHzFloor = 0.5
+```
+
+... and never closer than this many hertz: a frequency read off half a second of the sweep's phase and taken on through a taper to its end, whose place noise moves by a few tens of ms, is no finer
+
+### `SweepBandShare`
+
+```nim fragment
+SweepBandShare = 0.01
+```
+
+... nor than this share of the planned band (8-80 Hz: 0.72 Hz)
+
+### `SweepEndDb`
+
+```nim fragment
+SweepEndDb = -20.0
+```
+
+a sweep's ends are read where its envelope crosses this level below its peak (and half the peak), well above the noise of a recorded pilot (-40 dB, the tracker's own level, lies in it)
+
+### `ShapeReason`
+
+```nim fragment
+ShapeReason = enum
+  srNone,                   ## No sentence: the shape is read.
+  srNoSweep,                ## its envelope is nowhere within `TrackParams().minReferenceDb` dB of its peak
+  srFewPoints,              ## too few points of it could be tracked
+  srNoHalfPeak,             ## its envelope does not rise to half its peak
+  srNoPhase                  ## its frequency could not be read off its phase
+```
+
+Why a sweep's shape is not read. The sentence for a value is its comment.
+
+### `SweepShape`
+
+```nim fragment
+SweepShape = object
+  startHz*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## The frequency at the sweep's first sample.
+  endHz*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## The frequency at its last sample.
+  lengthMs*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## `lastMs - firstMs`.
+  firstMs*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## The sweep's first sample, ms from the row's first.
+  lastMs*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Its last sample.
+  startStepHz*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## The frequency moved through in one step at the start.
+  endStepHz*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## ... and at the end.
+  stepMs*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## The track's step (`TrackParams().stepMs` for one point).
+  lastCut*: bool ## The envelope is still up at the row's last sample that is not zero: the sweep stops
+                 ## there with no taper, or the row does while the sweep runs (`compareShapes` tells
+                 ## which).
+  why*: ShapeReason = srNoSweep ## `srNone` when the shape is read.
+```
+
+A reference's sweep as its own track reads it: the frequencies at the sweep's first and last samples (read off its phase near each end and taken on to them at their own rate) and its length; `why` says why there is none. Numbers not read are NaN.
+
+### `ShapeDiff`
+
+```nim fragment
+ShapeDiff = object
+  lengthOff*: bool           ## The lengths differ beyond the tolerances.
+  startOff*: bool            ## The start frequencies do.
+  endOff*: bool              ## The end frequencies do.
+  fails*: bool               ## The pilot is another sweep than the plan, where its ends are read.
+```
+
+Two read sweeps against each other (`compareShapes`); all false when either is not read.
+
+### `shapeWorkspace`
+
+```nim fragment
+func shapeWorkspace[T](hp: HilbertPlan[T]): WorkspaceSize
+```
+
+The scratch `measureShape` needs with the plan `hp`: the plan's own `workspaceSize`, then `hp.samples` values of its sample type for the transform. Reserve it with `ws.reserve(hp.shapeWorkspace)` (`ws.reserve(hp)` holds the plan's own part only). Allocates nothing.
+
+Raises nothing.
+
+### `measureShape`
+
+```nim fragment
+proc measureShape[T: SampleType](x: openArray[T]; track: SweepTrack;
+                                 dtMs: float64; hp: HilbertPlan[T];
+                                 ws: var Workspace): SweepShape
+```
+
+The sweep of the reference `x` (at `dtMs`, the first sample at 0 ms) whose own track `track` is (`trackInto` of `x` against itself): its first and last samples, the frequencies there and its length (module documentation). `why` is `srNone` when the shape is read; otherwise the numbers are NaN, or partial with `srNoPhase`. An empty `x` is `srNoSweep`, whatever the track. `hp` is the caller's plan, only read: `initHilbertPlan(T, max(x.len, 1))`, held beside `ws` for each reference length. A plan for more samples takes `x` too and reads the same sweep, but its last bits can differ (the transform is padded to another length). `ws` must hold `hp.shapeWorkspace`. Neither holds anything reference-counted: both may be moved to another thread and used there. Raises `ValueError` for a `dtMs` not finite and positive, an `x` longer than the plan's samples or a workspace too small. Allocates nothing.
+
+### `compareShapes`
+
+```nim fragment
+func compareShapes(plan, pilot: SweepShape; traceEndMs: float64): ShapeDiff
+```
+
+Compares the measured pilot and plan sweeps. The length tolerance is the largest of one tracked step, 1% of the plan duration and 50 ms. For either end frequency, it is the largest of the frequency change during one step at that end, 1% of the plan band and 0.5 Hz. The larger of the two sweeps' step measures sets each step-based tolerance. `fails` counts a length difference only if both ends were read. A start earlier than one step before sample zero or an end still loud within one step of `traceEndMs` suppresses failure for that frequency. The raw difference flags still compare the measured values. All flags are false if either sweep shape was unread.
+
+Raises nothing.
+
+## processSEG/vibroseis/sweeptrack
+
+[Module doc comments](../src/processSEG/vibroseis/sweeptrack.nim)
+
+### `ThdReference`
+
+```nim fragment
+ThdReference = enum
+  thdFundamental = "fundamental", ## `√(Σ_{k≥2} A_k²) / A_1`
+  thdTotal = "total"         ## `√(Σ_{k≥2} A_k²) / √(Σ_{k≥1} A_k²)`, under 100 %
+```
+
+What the total harmonic distortion is relative to.
+
+### `ThdHarmonics`
+
+```nim fragment
+ThdHarmonics = enum
+  thFixed = "fixed", ## Every one of 2 .. `harmonics`: NaN where one of them is past the
+                      ## harmonic limit, so THD has one meaning along the whole sweep.
+  thAllThatFit = "all that fit" ## Those of 2 .. `harmonics` measured at the point (below the harmonic
+                                ## limit): THD steps down where one leaves the band.
+```
+
+Which harmonics the total harmonic distortion sums at a point.
+
+### `TrackParams`
+
+```nim fragment
+TrackParams = object
+  harmonics*: int = 5 ## The highest harmonic order tracked, 1 (the fundamental only) .. 16;
+                      ## THD sums the orders 2 .. `harmonics` (`thdHarmonics`).
+  cycles*: int = 4 ## The window: at least this many periods of the reference (≥ 3), cos⁴
+                   ## weighted.
+  minWindowMs*: float64 = 100.0 ## ... and at least this long: where `cycles` periods are shorter, the
+                                ## window is the smallest even number of periods that reaches it (0:
+                                ## `cycles` everywhere; 0 .. 1e6). (From `cycles = 3` that can be 4,
+                                ## which lets in more of a subharmonic at f/2 than 3 or 5: 1/6.)
+  stepMs*: float64 = 10.0    ## Points every `stepMs` (rounded to whole samples, at least one).
+  minReferenceDb*: float64 = -40.0 ## The sweep is where the reference's envelope is within this of its peak (< 0).
+  maxHarmonicFraction*: float64 = 0.8 ## Harmonic k (2 and up) is measured where `k·f` stays below this fraction
+                                      ## of Nyquist (0 .. 1]. It no longer limits the fundamental (before: it
+                                      ## did): that follows `maxFundamentalFraction`.
+  maxFundamentalFraction*: float64 = 0.8 ## The fundamental (k = 1) is measured where `f` stays below this
+                                         ## fraction of Nyquist (0 .. 1]: above it its phase, amplitude, THD and
+                                         ## peak are NaN (`SweepTrack.fundamentalCut`, `lastFundamentalMs`). The
+                                         ## default is the harmonics' own; see the module documentation, "Where
+                                         ## it is measured", for what a higher one costs in accuracy.
+  harmonicBandHz*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## NaN (the default): THD sums the harmonics 2 .. `harmonics`. A
+                                                    ## frequency in Hz: THD sums the harmonics that lie within the band, `k·f
+                                                    ## ≤ harmonicBandHz` with `f` the reference's frequency at the point, as a
+                                                    ## vibrator controller's distortion does with the sweep's top frequency
+                                                    ## (`topFrequencyHz` estimates the reference's; QC takes it from the sweep's design), up to 16 whatever `harmonics`
+                                                    ## (`trackedHarmonics`); it is 0 at a point where no harmonic is in the
+                                                    ## band, and NaN where one that is has not been measured (past the
+                                                    ## harmonic limit; `thdHarmonics` = `thAllThatFit`: left out instead).
+                                                    ## Harmonics above the 16th are not tracked: a band holding more than 16
+                                                    ## at the sweep's start is summed over the first 16.
+  harmonicBandAuto*: bool ## With `harmonicBandHz` NaN: the band's edge is the reference's top
+                          ## frequency as `topFrequencyHz` estimates it (a suggestion, wrong on
+                          ## a reference with noise after the sweep, long tapers or a short steep
+                          ## exponential sweep: for QC give `harmonicBandHz`), found by `trackInto`
+                          ## itself, so one pass does it; `SweepTrack.bandHz` is the edge used. Ignored where
+                          ## `harmonicBandHz` is set.
+  thd*: ThdReference = thdFundamental ## What THD is relative to.
+  thdHarmonics*: ThdHarmonics = thFixed ## Which harmonics THD sums.
+```
+
+What `SweepTrackPlan` measures; see the module documentation.
+
+### `SweepTrackPlan`
+
+```nim fragment
+SweepTrackPlan[T] = object
+```
+
+Tracking of signals of up to `samples` samples at `dtMs`; see the module documentation.
+
+### `SweepExtent`
+
+```nim fragment
+SweepExtent = object
+  startMs*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## The sweep's first sample (its envelope within `minReferenceDb`).
+  endMs*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Its last sample.
+  flatStartMs*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Where the start taper ends: the flat part's first sample.
+  flatEndMs*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Where the end taper starts: its last sample.
+```
+
+Where a reference's sweep lies, in ms from the rows' first sample (NaN for a reference without a sweep): the sweep and its flat part, between the tapers. See the module documentation, "The flat part".
+
+### `SweepReference`
+
+```nim fragment
+SweepReference = object
+```
+
+A reference prepared by `referenceInto`: its phase and frequency per sample, its extent and each point's windows. Make it with `initSweepReference`.
+
+### `SweepTrack`
+
+```nim fragment
+SweepTrack = object
+  timeMs*: seq[float64]      ## Each point's time from the rows' first sample, ms.
+  referenceHz*: seq[float64] ## The reference's instantaneous frequency, Hz.
+  frequencyHz*: seq[float64] ## The signal's fundamental's instantaneous frequency, Hz.
+  phaseDeg*: seq[float64]    ## The fundamental's phase minus the reference's, degrees, (−180, 180].
+  amplitude*: seq[seq[float64]] ## `[order − 1][point]`: harmonic `order`'s peak amplitude.
+  thdPct*: seq[float64]      ## Total harmonic distortion, %.
+  thdCount*: seq[int]        ## The harmonics THD sums at the point (0 where THD is NaN, or none is in `harmonicBandHz`).
+  peak*: seq[float64]        ## The largest `|s|` within one period around the point.
+  extent*: SweepExtent       ## The reference's sweep and flat part (`SweepReference.extent`).
+  lastFundamentalMs*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## The time of the last point whose fundamental is measured (NaN: none).
+  bandHz*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## The band edge THD summed up to (`harmonicBandHz`, or the reference's
+                                            ## top with `harmonicBandAuto`); NaN: no band.
+  fundamentalCut*: bool ## Some point inside the sweep is not measured because the fundamental
+                        ## (`maxFundamentalFraction`, 0.8 of Nyquist by default) is above its
+                        ## limit: the measures stopping there (or starting there, on a down
+                        ## sweep) are not the signal ending. Compare a signal's last measured
+                        ## point with `lastFundamentalMs` of the reference's own track, not
+                        ## with `extent.endMs`.
+```
+
+The measures of one signal against its reference, one value per point (NaN where not measured); see the module documentation. Make it with `initSweepTrack`; `trackInto` refills it.
+
+### `validate`
+
+```nim fragment
+proc validate(p: TrackParams)
+```
+
+Raises `ValueError` outside harmonic orders `1 .. 16`, cycle counts `3 .. 1000`, or minimum windows `0 .. 1e6` ms. The step must be finite and positive, the reference threshold finite and negative, and each Nyquist fraction in `(0, 1]`. A harmonic band edge must be finite and positive or NaN to leave it unset.
+
+Raises ValueError.
+
+### `trackedHarmonics`
+
+```nim fragment
+func trackedHarmonics(p: TrackParams): int
+```
+
+The harmonics a plan tracks (`SweepTrack.harmonics`): `harmonics`, or 16 where `harmonicBandHz` is set or `harmonicBandAuto` (a band holds a different number at each frequency).
+
+Raises nothing.
+
+### `initSweepTrackPlan`
+
+```nim fragment
+proc initSweepTrackPlan(T: typedesc[SampleType]; params: TrackParams;
+                        dtMs: float64; samples: int): SweepTrackPlan[T]
+```
+
+A plan tracking signals of up to `samples` samples at `dtMs` against a reference of the same rows. Raises `ValueError` for parameters `validate` rejects, a `dtMs` that is not finite and positive, or `samples < 2`.
+
+### `params`
+
+```nim fragment
+func params[T](tp: SweepTrackPlan[T]): TrackParams
+```
+
+The parameters.
+
+Raises nothing.
+
+### `dtMs`
+
+```nim fragment
+func dtMs[T](tp: SweepTrackPlan[T]): float64
+```
+
+The sample interval.
+
+Raises nothing.
+
+### `samples`
+
+```nim fragment
+func samples[T](tp: SweepTrackPlan[T]): int
+```
+
+The longest signal the plan takes.
+
+Raises nothing.
+
+### `points`
+
+```nim fragment
+func points[T](tp: SweepTrackPlan[T]): int
+```
+
+The analysis points, `(samples − 1) div stepSamples + 1`.
+
+Raises nothing.
+
+### `stepSamples`
+
+```nim fragment
+func stepSamples[T](tp: SweepTrackPlan[T]): int
+```
+
+The samples between two points.
+
+Raises nothing.
+
+### `pointMs`
+
+```nim fragment
+func pointMs[T](tp: SweepTrackPlan[T]; point: int): float64
+```
+
+Point `point`'s time from the rows' first sample, ms.
+
+Raises nothing.
+
+### `workspaceSize`
+
+```nim fragment
+func workspaceSize[T](tp: SweepTrackPlan[T]): WorkspaceSize
+```
+
+The scratch `referenceInto` and `trackInto` need.
+
+Raises nothing.
+
+### `initSweepReference`
+
+```nim fragment
+proc initSweepReference[T](tp: SweepTrackPlan[T]): SweepReference
+```
+
+An empty reference sized for `tp` (no sweep until `referenceInto`).
+
+### `initSweepTrack`
+
+```nim fragment
+proc initSweepTrack[T](tp: SweepTrackPlan[T]): SweepTrack
+```
+
+A track sized for `tp`, all NaN, with its time axis.
+
+### `span`
+
+```nim fragment
+func span(r: SweepReference): Slice[int]
+```
+
+The samples of the sweep (where the reference's envelope is within `minReferenceDb` of its peak); empty (`0 .. -1`) when there is none.
+
+Raises nothing.
+
+### `flatSpan`
+
+```nim fragment
+func flatSpan(r: SweepReference): Slice[int]
+```
+
+The samples of the sweep's flat part, between its tapers (module documentation); empty (`0 .. -1`) without a sweep.
+
+Raises nothing.
+
+### `extent`
+
+```nim fragment
+func extent(r: SweepReference): SweepExtent
+```
+
+The sweep and its flat part in ms (`span` and `flatSpan` times the interval); every field NaN without a sweep.
+
+Raises nothing.
+
+### `largestChordHz`
+
+```nim fragment
+func largestChordHz(r: SweepReference): float64
+```
+
+The largest frequency measured over the flat part (chords of 250 ms of the unwrapped phase), Hz: a lower bound of the sweep's top, which lies in the tapers beyond it. NaN without a sweep. A caller can warn when `topFrequencyHz` and this differ by more than 2 %.
+
+Raises nothing.
+
+### `topFrequencyHz`
+
+```nim fragment
+func topFrequencyHz(r: SweepReference): float64
+```
+
+An ESTIMATE of the reference's highest frequency, Hz, to suggest as the band edge (`TrackParams.harmonicBandHz`): not a measurement to rely on. NaN without a sweep. The largest chord frequency over the flat part (`largestChordHz`), and each end of the sweep extrapolated over its taper from a line (of ln f) through the chords of its last 1 s, the extension at most 1 s. Measured by a reviewer on clean references with tapers up to 0.5 s: within about 0.4 % (linear 6-220 Hz, 12 s: +0.19 % up, +0.38 % down). It is wrong where the reference is not a clean sweep with its tapers: noise after the sweep's end (a recorded pilot with listen time and 1-5 % noise reads 5-6 % high), an end taper longer than 1 s (4-8 % low), a short steep exponential sweep (it can be several times too high), and a reference cut short (it follows the cut). For QC, give `harmonicBandHz` from the sweep's design and show this (and `harmonicBandAuto`) as a suggestion to confirm, perhaps warning when it differs from `largestChordHz` by more than 2 %.
+
+Raises nothing.
+
+### `isMeasured`
+
+```nim fragment
+func isMeasured(r: SweepReference; point: int): bool
+```
+
+Point `point`'s window lies inside the sweep.
+
+Raises nothing.
+
+### `cyclesAt`
+
+```nim fragment
+func cyclesAt(r: SweepReference; point: int): int
+```
+
+The periods of the reference in point `point`'s window (`cycles`, or more where `minWindowMs` raises it); 0 where it is not measured.
+
+Raises nothing.
+
+### `len`
+
+```nim fragment
+func len(t: SweepTrack): int
+```
+
+The number of points.
+
+Raises nothing.
+
+### `harmonics`
+
+```nim fragment
+func harmonics(t: SweepTrack): int
+```
+
+The highest harmonic order tracked.
+
+Raises nothing.
+
+### `wrapDeg`
+
+```nim fragment
+func wrapDeg(deg: float64): float64
+```
+
+An angle in degrees wrapped to (−180, 180] (NaN stays NaN).
+
+Raises nothing.
+
+### `windowCycles`
+
+```nim fragment
+func windowCycles(p: TrackParams; f: float64): int
+```
+
+The window's periods at the frequency `f` (Hz), the one rule the tracks are measured with (`cyclesAt`): `cycles`, or where those are shorter than `minWindowMs`, the smallest even number that is not (an odd count lets a subharmonic at f/2 into the fundamental). `p` as `validate` accepts it.
+- The count stays at `cycles` until `minWindowMs·f/1000` exceeds it by more than 1e-9 (relative). At each higher even count, the absolute tolerance of 1e-9 applies to half the count, so the window keeps that even count up to 2e-9 periods above it.
+
+- `f` NaN, ≤ 0 or `minWindowMs` 0: `cycles`.
+
+- 1e18 periods or more (`f` infinite among them), a count near the end of an `int`: `high(int) - 1`, a window longer than any row.
+
+Raises nothing.
+
+### `referenceInto`
+
+```nim fragment
+proc referenceInto[T: SampleType](tp: SweepTrackPlan[T]; x: openArray[T];
+                                  dst: var SweepReference; ws: var Workspace)
+```
+
+Prepares the reference `x` (at most `samples` values: zeros after it): its phase and frequency per sample, the sweep's span and each point's windows. `dst` comes from `initSweepReference(tp)` and `ws` holds `tp.workspaceSize` (an `AssertionDefect` otherwise).
+
+Raises nothing.
+
+### `trackInto`
+
+```nim fragment
+proc trackInto[T: SampleType](tp: SweepTrackPlan[T]; x: openArray[T];
+                              reference: SweepReference; track: var SweepTrack;
+                              ws: var Workspace)
+```
+
+Tracks `x` against a reference prepared with this plan and writes each point into the track from `initSweepTrack(tp)`. Samples beyond `x.len` are treated as zero. Unmeasured quantities are NaN. Requires `tp.workspaceSize` of scratch and raises `AssertionDefect` for incompatible shapes or insufficient scratch. Allocates nothing.
+
+Raises nothing.
+
+### `distortionInto`
+
+```nim fragment
+proc distortionInto(track: SweepTrack; order: int; dst: var openArray[float64])
+```
+
+Harmonic `order`'s distortion at each point, `100·A_order / A_1` %, into `dst` (`track.len` values; NaN where either is not measured or the fundamental is 0). Raises `ValueError` for an `order` outside `2 .. track.harmonics`; another `dst` length is an `AssertionDefect`.
+
+Raises ValueError.
+
+### `compareTracksInto`
+
+```nim fragment
+proc compareTracksInto(a, b: SweepTrack;
+                       phaseDeg, ratioDb: var openArray[float64])
+```
+
+Signal `a` against signal `b` at each point (two tracks of one plan, against the same or different references): `a`'s fundamental phase minus `b`'s (degrees, wrapped to (−180, 180]) and the ratio of their fundamentals, `20·log10(A_a / A_b)` dB. NaN where either is not measured. Tracks of other lengths, or outputs that are not one value per point, are an `AssertionDefect`.
+
+Raises nothing.
+
+## processSEG/vibroseis/taper
+
+[Module doc comments](../src/processSEG/vibroseis/taper.nim)
+
+### `TaperShape`
+
+```nim fragment
+TaperShape = enum
+  tpLinear,                 ## `x`
+  tpCosine,                 ## `sin(πx/2)`
+  tpCos2,                   ## `sin²(πx/2)`, Hann
+  tpHamming,                ## Hamming, `w(0) = 0.08`
+  tpBlackman,               ## Blackman
+  tpBlackmanHarris,         ## 4-term Blackman–Harris
+  tpKaiser,                 ## Kaiser, `param` = β
+  tpGaussian,               ## Gaussian, `param` = σ in ramp lengths
+  tpPower                    ## `xᵖ`, `param` = p
+```
+
+Selects the rising ramp of a window for either sweep end.
+
+### `SweepTaper`
+
+```nim fragment
+SweepTaper = object
+  startMs*: float64          ## Starting ramp length in milliseconds. Zero or NaN disables the ramp.
+  endMs*: float64            ## Ending ramp length in milliseconds. Zero or NaN disables the ramp.
+  shape*: TaperShape         ## Ramp shape shared by both ends.
+  param*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## β (Kaiser), σ (Gaussian) or p (power); NaN: the shape's default.
+```
+
+The ramps at the two ends of a sweep: lengths in ms (0 or NaN: none) and one shape for both. Make with `initSweepTaper`, or as an object: a `param` left out is the shape's default.
+
+### `validate`
+
+```nim fragment
+proc validate(t: SweepTaper)
+```
+
+Raises `ValueError` for a length other than finite nonnegative ms or NaN. NaN parameters use the shape's default. Kaiser β must be in `0 .. 50`. Gaussian σ and the power exponent must be finite and positive.
+
+Raises ValueError.
+
+### `initSweepTaper`
+
+```nim fragment
+proc initSweepTaper(startMs, endMs: float64; shape = tpCos2; param = NaN): SweepTaper
+```
+
+Ramps of `startMs` and `endMs` (0 or NaN: none) of shape `shape`. A NaN `param` takes the shape's default: β = 6 (Kaiser), σ = 0.4 (Gaussian), p = 2 (power). Raises `ValueError` as `validate`.
+
+Raises ValueError.
+
+### `noTaper`
+
+```nim fragment
+func noTaper(): SweepTaper
+```
+
+No ramps.
+
+Raises nothing.
+
+### `segyTaperType`
+
+```nim fragment
+func segyTaperType(shape: TaperShape): int16
+```
+
+The SEG-Y taper type code: 1 linear, 2 cos², 3 other.
+
+Raises nothing.
+
+### `segyTaperType`
+
+```nim fragment
+func segyTaperType(t: SweepTaper): int16
+```
+
+The SEG-Y taper type code of `t`'s shape.
+
+Raises nothing.
+
+### `taperWeight`
+
+```nim fragment
+func taperWeight(shape: TaperShape; x: float64; param = NaN): float64
+```
+
+The ramp `w(x)` of `shape` at `x`, clamped to `[0, 1]` (1 beyond the ramp, `w(0)` before it); see the module documentation. A NaN `param` takes the shape's default.
+
+Raises nothing.
+
+### `checkFits`
+
+```nim fragment
+proc checkFits(t: SweepTaper; sweepMs: float64)
+```
+
+Raises `ValueError` when the ramps overlap in a sweep of `sweepMs`: `startMs + endMs > sweepMs` (beyond a relative 1e-9, so ramps that meet are allowed), or when `t` fails `validate`.
+
+Raises ValueError.
+
+### `applyTaper`
+
+```nim fragment
+proc applyTaper[T: SampleType](x: var openArray[T]; dtMs: float64; t: SweepTaper)
+```
+
+Applies the ramps of `t` in place to the sweep `x`, whose sample `j` is at `j·dtMs` (the sweep lasts `x.len·dtMs`, a length of N × dt). Raises `ValueError` for a `dtMs` that is not finite and positive, or as `checkFits`.
+
+## processSEG/vibroseis/vibqc
+
+[Module doc comments](../src/processSEG/vibroseis/vibqc.nim)
+
+### `VibSignal`
+
+```nim fragment
+VibSignal = enum
+  vsReference = "Ref",      ## The pilot (as recorded, or a generated sweep).
+  vsGroundForce = "GF",     ## The ground force (recorded).
+  vsMass = "M",             ## The reaction-mass acceleration.
+  vsBaseplate = "B",        ## The baseplate acceleration.
+  vsWeightedSum = "GF (M, B)" ## `Mr·a_M + Mb·a_B`, generated.
+```
+
+A vibrator unit's signals: the four roles a row can have, and the ground force generated from M and B.
+
+### `VibRole`
+
+```nim fragment
+VibRole = range[vsReference .. vsBaseplate]
+```
+
+The roles a row can have.
+
+### `Polarity`
+
+```nim fragment
+Polarity = enum
+  poAsRecorded = "as recorded", ## As it is.
+  poReversed = "reversed",  ## Times −1.
+  poAutomatic = "automatic" ## Reversed when its mean phase to the reference, over the judged part of
+                            ## the sweep, is beyond ±90° (GF; M and B as a pair, from the ground
+                            ## force generated from them; not the reference).
+```
+
+How a role's row is taken (module documentation, "Polarity").
+
+### `VibUnit`
+
+```nim fragment
+VibUnit = object
+  rows*: array[VibRole, int] = [-1, -1, -1, -1] ## Each role's row in the block; −1: none.
+  units*: array[VibRole, AmplitudeUnit] ## The unit each row is in as passed (`auRecorded` by default).
+  sensitivity*: array[VibRole, Sensitivity] ## Optional: takes a row in volts on to its quantity (M, B: acceleration;
+                                            ## GF: force); not set (`Sensitivity()`) by default.
+  polarity*: array[VibRole, Polarity] ## How each row is taken (`poAsRecorded` by default), before every measure.
+  reactionMass*: Mass        ## `Mr`, for the generated ground force.
+  baseplateMass*: Mass       ## `Mb`, for the generated ground force.
+```
+
+One vibrator unit's input rows, physical units, sensitivities, polarities and masses. Supply a reference row and use −1 for an absent optional role.
+
+### `LimitKind`
+
+```nim fragment
+LimitKind = enum
+  lkPhase = "phase",        ## `|phase| > phaseDeg` at a point.
+  lkThd = "THD",            ## `THD > thdPct` at a point.
+  lkHarmonic = "harmonic", ## A harmonic's `100·A_k/A_1 > harmonicPct` at a point (with a THD band,
+                            ## only the harmonics inside it there).
+  lkForceLow = "force low", ## The fundamental below `forceLow` at a point.
+  lkForceHigh = "force high", ## The fundamental above `forceHigh` at a point.
+  lkPeakForce = "peak force", ## The peak above `peakForce` at a point.
+  lkMeanPhase = "mean phase", ## The mean `|phase|` above `meanPhaseDeg`.
+  lkMeanThd = "mean THD",   ## The mean THD above `meanThdPct`.
+  lkMeanForce = "mean force" ## The mean fundamental below `meanForceLow`.
+```
+
+A limit a signal exceeds.
+
+### `VibLimits`
+
+```nim fragment
+VibLimits = object
+  phaseDeg*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Largest `|phase|` at a point, degrees.
+  thdPct*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Largest THD at a point, %.
+  harmonicPct*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Largest level of any one harmonic at a point, % of the fundamental.
+  forceLow*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Smallest fundamental at a point, in the signal's unit.
+  forceHigh*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Largest fundamental at a point.
+  peakForce*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Largest peak at a point (the hold-down weight).
+  meanPhaseDeg*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Largest mean `|phase|`.
+  meanThdPct*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Largest mean THD.
+  meanForceLow*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Smallest mean fundamental.
+  skipStartMs*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## The part of the sweep's start left out of the judgement, ms from its
+                                                 ## first sample (NaN: its start taper, `SweepExtent.flatStartMs`; 0:
+                                                 ## none).
+  skipEndMs*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## The part of its end left out, ms back from its last sample (NaN: its
+                                               ## end taper).
+  fromMs*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Points before this are not judged either (NaN: no bound).
+  toMs*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## Points after this are not judged either (NaN: no bound).
+```
+
+Optional limits (module documentation); NaN: none.
+
+### `TrackSummary`
+
+```nim fragment
+TrackSummary = object
+  points*: int               ## Points with a fundamental.
+  phasePoints*, thdPoints*: int ## Of those, the points with a phase (a fundamental above 0) and with
+                                ## a THD (every harmonic it sums measured, by default: not where one
+                                ## is past the harmonic limit). A limit is judged over these alone: one
+                                ## whose count is 0 was not judged, which `failed` cannot tell from a
+                                ## pass.
+  meanPhaseDeg*: float64 ## The phase's mean, circular and weighted by the fundamental (what
+                         ## `poAutomatic` decides from); NaN without points.
+  meanAbsPhaseDeg*, maxAbsPhaseDeg*: float64 ## Of `|phase|`; NaN without points.
+  meanThdPct*, maxThdPct*: float64 ## Of THD where measured.
+  meanForce*, minForce*, maxForce*: float64 ## Of the fundamental's amplitude.
+  maxPeak*: float64          ## The largest peak.
+  exceeded*: array[LimitKind, int] ## Points beyond each per-point limit (0 for the mean kinds).
+  failed*: set[LimitKind]    ## The limits exceeded at a point or by a mean.
+  reversed*: bool ## The signal was reversed before it was measured (its polarity, given
+                  ## or automatic: `analyzeVibrators` sets it; `summarize` leaves it false).
+```
+
+One signal over its measured points in the judged part of the sweep.
+
+### `UnitSignature`
+
+```nim fragment
+UnitSignature[T] = object
+  signals*: set[VibSignal]   ## The signals the unit has (its roles with a row, and the generated force).
+  reference*: SweepReference ## The unit's prepared reference.
+  tracks*: array[VibSignal, SweepTrack] ## Each signal's measures (all NaN for one it has not).
+  units*: array[VibSignal, AmplitudeUnit] ## Each signal's unit.
+  summaries*: array[VibSignal, TrackSummary] ## Each signal's summary.
+  flags*: array[VibSignal, seq[set[LimitKind]]] ## Per point, the limits exceeded (force signals).
+  judged*: seq[bool]         ## Per point: inside the judged part of the sweep (`judgedInto`).
+  reversed*: set[VibSignal] ## The signals reversed before they were measured (given or automatic;
+                            ## `vsWeightedSum` when both M and B were).
+  weightedSum*: seq[T] ## The generated ground force's samples (empty without one), from M and
+                       ## B in their polarity, negated when they were reversed automatically:
+                       ## in its polarity already.
+```
+
+Results for one vibrator unit. Includes the input and formed signals, the reference and tracks, per-point limit flags and judged masks, summaries and applied polarity reversals. Limit values apply to the recorded and generated ground forces.
+
+### `defaultOrder`
+
+```nim fragment
+defaultOrder = [vsReference, vsGroundForce, vsMass, vsBaseplate]
+```
+
+The usual channel order of a unit on a wireline record.
+
+### `initVibUnit`
+
+```nim fragment
+proc initVibUnit(reference: int; groundForce = -1; mass = -1; baseplate = -1;
+                 reactionMass = Mass(); baseplateMass = Mass()): VibUnit
+```
+
+A unit with these rows (−1: none) and masses; units and sensitivities left as their defaults (rows as recorded, no sensitivity).
+
+Raises nothing.
+
+### `vibUnitsInOrder`
+
+```nim fragment
+proc vibUnitsInOrder(count: int; firstRow = 0;
+                     order: openArray[VibSignal] = defaultOrder;
+                     reactionMass = Mass(); baseplateMass = Mass()): seq[VibUnit]
+```
+
+`count` units whose channels follow each other in `order` from `firstRow` (by default Ref, GF, M, B: unit `u`'s reference is row `firstRow + 4u`). Roles not in `order` have no row. Raises `ValueError` for a negative `count` or `firstRow`, an `order` without the reference, with a role twice or with `vsWeightedSum` (which is no row).
+
+Raises ValueError.
+
+### `groundForceInto`
+
+```nim fragment
+proc groundForceInto[T: SampleType](mass, baseplate: openArray[T];
+                                    reactionMass, baseplateMass: Mass;
+                                    dst: var openArray[T])
+```
+
+The ground force `Mr·a_M + Mb·a_B` from the reaction-mass and baseplate accelerations into `dst` (all three of one length: an `AssertionDefect` otherwise), the masses in kilograms: accelerations in m/s² give N. A mass that is not set makes it NaN.
+
+Raises nothing.
+
+### `validate`
+
+```nim fragment
+proc validate(l: VibLimits)
+```
+
+Checks the judged part's lengths: `skipStartMs` and `skipEndMs` NaN, or finite and ≥ 0. Raises `ValueError` (`analyzeVibrators` calls it; the per-track calls take a negative length as 0). The limit values are the caller's: any value, NaN for none.
+
+Raises ValueError.
+
+### `judgedPart`
+
+```nim fragment
+func judgedPart(e: SweepExtent; limits = VibLimits()): Slice[float64]
+```
+
+The part of the sweep `e` that limits and summaries judge, as the first and last point time in ms: the sweep without `skipStartMs` at its start and `skipEndMs` at its end (NaN: its tapers, `e.flatStartMs .. e.flatEndMs`; a negative length counts as 0), within `fromMs .. toMs`. `NaN .. NaN` (no point) without a sweep.
+
+Raises nothing.
+
+### `judgedInto`
+
+```nim fragment
+proc judgedInto(track: SweepTrack; limits: VibLimits; dst: var openArray[bool])
+```
+
+Per point, whether its time lies in the judged part of the track's sweep (`judgedPart(track.extent, limits)`), measured or not: a viewer leaves the other points out of a plot or draws them dimmed. `dst` has one entry per point (an `AssertionDefect` otherwise).
+
+Raises nothing.
+
+### `limitFlagsInto`
+
+```nim fragment
+proc limitFlagsInto(track: SweepTrack; limits: VibLimits;
+                    flags: var openArray[set[LimitKind]])
+```
+
+Each point's per-point limits exceeded (module documentation): empty where the point is not measured, outside the judged part, or within every limit. `flags` has one entry per point (an `AssertionDefect` otherwise).
+
+Raises nothing.
+
+### `summarize`
+
+```nim fragment
+func summarize(track: SweepTrack; limits = VibLimits()): TrackSummary
+```
+
+The statistics of `track` over its measured points in the judged part of the sweep (`judgedPart`), the points beyond each per-point limit and the limits failed (module documentation).
+
+Raises nothing.
+
+### `WindowSummary`
+
+```nim fragment
+WindowSummary = object
+  windows*: int              ## The windows kept.
+  meanAbsPhaseDeg*: float64  ## Mean of the windows' mean `|phase|`.
+  maxAbsPhaseDeg*, maxAbsPhaseAtMs*: float64 ## The largest window mean `|phase|`, and its window's start.
+  meanForce*: float64        ## Mean of the windows' mean fundamental.
+  minForce*, minForceAtMs*: float64 ## The smallest window mean fundamental, and its window's start.
+  maxForce*, maxForceAtMs*: float64 ## The largest window mean fundamental, and its window's start.
+  meanThdPct*: float64       ## Mean of the windows' mean THD.
+  maxThdPct*, maxThdAtMs*: float64 ## The largest window mean THD, and its window's start.
+  maxPeak*, maxPeakAtMs*: float64 ## The largest window peak, and its window's start.
+```
+
+A sweep's window statistics (`WindowStats`): the mean of the windows' means ("average") and the largest window ("peak"), as a vibrator controller's log gives them, each with the start of the window it is from. NaN where no window has the measure.
+
+### `WindowStats`
+
+```nim fragment
+WindowStats = object
+  windowMs*: float64         ## The window's length, ms.
+  startMs*: seq[float64]     ## Each kept window's start, ms from the rows' first sample.
+  points*: seq[int]          ## Each window's measured, judged points (those with a fundamental).
+  meanAbsPhaseDeg*: seq[float64] ## Mean `|phase|` of the window's points with a phase (NaN: none).
+  meanForce*: seq[float64]   ## Mean fundamental.
+  peak*: seq[float64]        ## The largest `SweepTrack.peak` of the window: its largest `|signal|`.
+  meanThdPct*: seq[float64]  ## Mean THD of the window's points with a THD (NaN: none).
+  summary*: WindowSummary    ## The sweep's average and peak of the windows.
+```
+
+A track's statistics per window of the sweep (`windowStats`): the windows kept, one value each in the sequences, and the sweep's summary of them.
+
+### `windowStats`
+
+```nim fragment
+proc windowStats(track: SweepTrack; limits = VibLimits(); windowMs = 500.0;
+                 minFill = 0.5; originMs = NaN): WindowStats
+```
+
+The statistics of `track` per window of `windowMs` (a vibrator controller's 500 ms), and the sweep's "average" and "peak" of them (`WindowSummary`). The windows are aligned to the sweep's start (`track.extent.startMs`, or `originMs` when given: the true sweep start or time break, ms from the rows' first sample): window `i` is `start + i·windowMs ..< start + (i + 1)·windowMs`. Only the measured points inside the judged part (`judgedPart(track.extent, limits)`: the tapers or `skipStartMs` and `skipEndMs`, within `fromMs .. toMs`) count, so a range leaves out the tapers or a zero-padded tail of a trace shorter than its reference.
+
+**Partial windows.** A window the judged part or the measured points cut short is averaged over the points it has, and kept when those points span at least `minFill` of `windowMs` (their count times the points' interval); a thinner one is left out and counted nowhere. `minFill = 0` keeps every window with a point, `1` only the complete ones. The average of the windows is of the kept windows, each as one. The statistics retain the judged interval for phase comparisons in `forceAgreement`.
+
+Empty (no window) for a track without a sweep or without points in the judged part. Raises `ValueError` for a `windowMs` that is not finite and above 0, or a `minFill` outside 0 .. 1.
+
+Raises ValueError.
+
+### `shortEndMs`
+
+```nim fragment
+func shortEndMs(track: SweepTrack; params: TrackParams; shortest, samples: int;
+                dtMs: float64): float64
+```
+
+The time (ms) of the last point of the reference's `track` whose estimated window ends at or before the shortest signal row's last sample. The window length is estimated as `windowCycles(params, f)` periods at the local reference frequency `f`. When the frequency changes, the actual window can extend into zero padding. Pass the sample count of the shortest of the unit's GF, M and B rows as `shortest`, the reference's or longest row's count as `samples`, the track's `params` and the sample interval `dtMs`.
+
+NaN when `shortest` is not below `samples`, is 0 or below, or no point with a frequency above 0 fits. Pass a finite cutoff as `VibLimits.toMs`. If a shorter row yields NaN, skip QC for it or judge an empty interval (`fromMs > toMs`). A NaN `toMs` removes the upper bound. Points past the shorter of `track.timeMs` and `track.referenceHz` are ignored.
+
+Raises nothing.
+
+### `recordedPct`
+
+```nim fragment
+func recordedPct(extent: SweepExtent; traceEndMs, cutMs, marginMs: float64): float64
+```
+
+The share (%) of the reference's sweep (`extent`, its `startMs .. endMs`) that is judged when the traces end before it does: from the sweep's start to the judged part's end, of the sweep's length, at least 0. The judged part ends at `cutMs` (the last point whose window lies in the traces, `shortEndMs`; NaN: at the traces' end), never past `traceEndMs`, the last sample (ms) of the shortest signal row.
+
+NaN, nothing cut, when the traces reach the sweep's end (`traceEndMs + marginMs` at or past `extent.endMs`; `marginMs` is the caller's allowance, ms), when the extent has no sweep (a NaN start or end, or an end not after the start), or when `traceEndMs` is below 0 or NaN (no samples). A reference longer only by time after its sweep (its listen time) loses nothing.
+
+Raises nothing.
+
+### `ForceAgreement`
+
+```nim fragment
+ForceAgreement = object
+  rangeDb*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## The range (largest less smallest) of the level ratio recorded / formed,
+                                             ## dB, over the windows where both mean fundamentals are above 0: a
+                                             ## constant gain is no mismatch.
+  maxPhaseDeg*: float64 = 0x7FF7FFFFFFFFFFFF'f64 ## The largest `|phase difference|` of a window, degrees: the circular
+                                                 ## mean of the recorded's phase less the formed's over the window's
+                                                 ## points where both have a phase and both are judged.
+```
+
+How the recorded ground force agrees with the one formed from M and B (`forceAgreement`), over windows with the same start. NaN where no window has the measure.
+
+### `forceAgreement`
+
+```nim fragment
+func forceAgreement(recorded, formed: WindowStats;
+                    recordedTrack, formedTrack: SweepTrack): ForceAgreement
+```
+
+The recorded ground force against the one formed from M and B with the typed masses: `recorded` and `formed` are their `windowStats`, `recordedTrack` and `formedTrack` their tracks on the same time grid. Only windows kept by both at the same start time are compared. Phases count within the recorded window only at points in both judged intervals, including their endpoints. A recorder that wrote the sum with its own masses shows here when they differ from the typed ones (`mismatch`). Allocates nothing.
+
+Raises nothing.
+
+### `mismatch`
+
+```nim fragment
+func mismatch(a: ForceAgreement; maxRangeDb = 3.0; maxPhaseDeg = 10.0): bool
+```
+
+Whether the recorded and formed ground forces disagree: the level ratio varies by more than `maxRangeDb` along the sweep, or a window's phase differs by more than `maxPhaseDeg`. A NaN measure is no mismatch.
+
+Raises nothing.
+
+### `reversePolarity`
+
+```nim fragment
+proc reversePolarity(track: var SweepTrack)
+```
+
+The measures of the signal reversed: every phase turned by 180° (wrapped to (−180, 180]); the amplitudes, THD, peak and frequencies of a signal times −1 are its own. No second pass over the samples.
+
+Raises nothing.
+
+### `automaticPolarity`
+
+```nim fragment
+proc automaticPolarity(track: var SweepTrack; limits = VibLimits()): bool
+```
+
+`poAutomatic` for one track: reverses it (`reversePolarity`) when its mean phase over the judged part of the sweep (`judgedPart(track.extent, limits)`; `TrackSummary.meanPhaseDeg`) is beyond ±90°, and says whether it did; a track without judged points is left as it is.
+
+Raises nothing.
+
+### `vibratorWorkspace`
+
+```nim fragment
+func vibratorWorkspace[T](tp: SweepTrackPlan[T]): WorkspaceSize
+```
+
+The scratch `analyzeVibrators` needs: the plan's and one row.
+
+Raises nothing.
+
+### `analyzeVibrators`
+
+```nim fragment
+proc analyzeVibrators[T: SampleType](tp: SweepTrackPlan[T]; b: RowBlock[T];
+                                     meta: ChunkMeta; units: openArray[VibUnit];
+                                     limits: VibLimits;
+                                     results: var seq[UnitSignature[T]];
+                                     ws: var Workspace)
+```
+
+Every measure of every unit of the record `b` (module documentation) into `results`, one per unit (resized; sized for the plan on the first call, refilled without allocation after). `ws` holds `vibratorWorkspace(tp)`. Raises `ValueError`, before any result changes, for a block that does not match the meta, another interval, a window (`firstSample > 0`), rows wider than the plan, limits `validate` refuses, a unit without a reference row, a row outside the block, a sensitivity on the reference, on a row not in volts or of another quantity, one mass without the other, an automatic polarity on the reference, on M or B without the generated ground force or on one of them only, or M and B in different units with both masses.
+
+### `analyzeVibrators`
+
+```nim fragment
+proc analyzeVibrators[T: SampleType](tp: SweepTrackPlan[T]; samples: Tensor[T];
+                                     meta: ChunkMeta; units: openArray[VibUnit];
+                                     limits: VibLimits;
+                                     results: var seq[UnitSignature[T]];
+                                     ws: var Workspace)
+```
+
+`analyzeVibrators` on a `[rows, cols]` tensor (C-contiguous; raises `ValueError` otherwise).
+
+## processSEG/vibroseis/vstack
+
+[Module doc comments](../src/processSEG/vibroseis/vstack.nim)
+
+### `RecordStackMode`
+
+```nim fragment
+RecordStackMode = enum
+  rsVertical,               ## the plain sum, every trace weight 1
+  rsDiversity                ## weighted by the inverse of the trace's window power
+```
+
+How the traces of a group are combined.
+
+### `DiversityWeight`
+
+```nim fragment
+DiversityWeight = enum
+  dwInversePower,           ## `1/p`
+  dwInversePowerSq           ## `1/p²`
+```
+
+The weight of a diversity stack, from the window power `p`.
+
+### `RecordStackParams`
+
+```nim fragment
+RecordStackParams = object
+  mode*: RecordStackMode = rsVertical ## Selects an unweighted sum or a diversity stack.
+  windowMs*: float64 = 128.0 ## The power window, centred on each sample.
+  weight*: DiversityWeight = dwInversePower ## Selects inverse power or inverse squared power for diversity stacking.
+  powerFloor*: float64 = 0.01 ## Relative to the trace's median window power; 0: none.
+  clipLevel*: float64 = 0.0  ## Relative to √(median window power); 0 or Inf: none.
+```
+
+What a `RecordStack` does; see the module documentation. The window, weight, floor and clip apply to `rsDiversity` only.
+
+### `RecordStack`
+
+```nim fragment
+RecordStack[T] = object
+```
+
+The sums and per-sample counts of `rows` output traces of `samples` samples; see the module documentation. Build it with `initRecordStack`.
+
+### `recordStackMemory`
+
+```nim fragment
+func recordStackMemory(rows, samples: int; mode = rsVertical): int
+```
+
+The bytes a stack of `rows × samples` holds: 12 per sample (20 for `rsDiversity`), whatever the sample type (the sums are float64).
+
+Raises nothing.
+
+### `initRecordStack`
+
+```nim fragment
+proc initRecordStack[T: SampleType](rows, samples: int; dtMs: float64;
+                                    params = RecordStackParams()): RecordStack[T]
+```
+
+An empty stack of `rows` traces of `samples` samples at `dtMs` ms. Allocates `recordStackMemory(rows, samples, params.mode)` bytes, zeroed. Raises `ValueError` unless `rows` and `samples` are ≥ 0 (and their product does not overflow) and `dtMs` is finite and positive, and, for `rsDiversity`, unless `windowMs` is finite and at least about 3 samples (`h ≥ 1`), `powerFloor` finite and ≥ 0 and `clipLevel` ≥ 0.
+
+### `rows`
+
+```nim fragment
+func rows[T](acc: RecordStack[T]): int
+```
+
+The number of output rows.
+
+Raises nothing.
+
+### `samples`
+
+```nim fragment
+func samples[T](acc: RecordStack[T]): int
+```
+
+The samples of each output row.
+
+Raises nothing.
+
+### `dtMs`
+
+```nim fragment
+func dtMs[T](acc: RecordStack[T]): float64
+```
+
+The sample interval, in ms.
+
+Raises nothing.
+
+### `params`
+
+```nim fragment
+func params[T](acc: RecordStack[T]): RecordStackParams
+```
+
+What the stack does.
+
+Raises nothing.
+
+### `windowSamples`
+
+```nim fragment
+func windowSamples[T](acc: RecordStack[T]): int
+```
+
+The diversity window, `2h + 1` samples (0 for a vertical stack).
+
+Raises nothing.
+
+### `workspaceSize`
+
+```nim fragment
+func workspaceSize[T](acc: RecordStack[T]): WorkspaceSize
+```
+
+The scratch of `add`: `3·samples + 1` float64 for a diversity stack, none for a vertical one.
+
+Raises nothing.
+
+### `countAt`
+
+```nim fragment
+func countAt[T](acc: RecordStack[T]; row, sample: int): int
+```
+
+The traces that reached sample `sample` of output row `row`. An `IndexDefect` outside the stack, with bound checks on.
+
+Raises nothing.
+
+### `add`
+
+```nim fragment
+proc add[T](acc: var RecordStack[T]; outRow: int; x: openArray[T];
+            ws: var Workspace): bool
+```
+
+Adds the trace `x` to output row `outRow`, sample `j` onto sample `j`. Returns false, adding nothing, for `outRow < 0` or a NaN or infinite sample in `x`. A diversity stack takes its scratch from `ws`, which must hold `acc.workspaceSize` (an `AssertionDefect` otherwise, in every build); a vertical one does not use it. An `AssertionDefect` for a row past the stack or `x` longer than `samples`. Allocates nothing.
+
+Raises nothing.
+
+### `addRecord`
+
+```nim fragment
+proc addRecord[T](acc: var RecordStack[T]; b: RowBlock[T]; meta: ChunkMeta;
+                  ws: var Workspace; rowMap: openArray[int] = []): int
+```
+
+Adds the live rows of the record `b` (`meta.isLive`), each over its `liveSamples`, row `r` to output row `rowMap[r]` (`< 0`: skipped; an empty map: row `r`). Returns the rows added (not counting skipped, non-live and non-finite rows). Raises `ValueError`, adding nothing, when `meta` does not match `b`, `b` is wider than `samples`, the record's interval is not the stack's, the meta is of a window (`firstSample > 0`: column 0 would be stacked onto sample 0), or the map does not have one entry per row within the stack's rows.
+
+### `addRecord`
+
+```nim fragment
+proc addRecord[T](acc: var RecordStack[T]; b: RowBlock[T]; ws: var Workspace;
+                  rowMap: openArray[int] = []): int
+```
+
+Adds every row of the record `b`, in full, as the `ChunkMeta` form does (no row is dead without a meta, and the caller answers for the interval and for column 0 being sample 0). Raises `ValueError` as that form for the width and the map.
+
+### `addRecord`
+
+```nim fragment
+proc addRecord[T](acc: var RecordStack[T]; samples: Tensor[T]; meta: ChunkMeta;
+                  ws: var Workspace; rowMap: openArray[int] = []): int
+```
+
+The block form on the `[rows, cols]` tensor `samples`. Also raises `ValueError` unless it is rank 2 and C-contiguous.
+
+### `addRecord`
+
+```nim fragment
+proc addRecord[T](acc: var RecordStack[T]; samples: Tensor[T];
+                  ws: var Workspace; rowMap: openArray[int] = []): int
+```
+
+The block form without a meta, on the `[rows, cols]` tensor `samples`.
+
+### `merge`
+
+```nim fragment
+proc merge[T](acc: var RecordStack[T]; other: RecordStack[T])
+```
+
+Adds the sums and counts of `other` (another thread's share of the same stack) into `acc`. Raises `ValueError` unless they have the same shape, interval (within a relative 1e-9) and parameters.
+
+### `clear`
+
+```nim fragment
+proc clear[T](acc: var RecordStack[T])
+```
+
+Zeroes every sum and count (the storage is kept).
+
+Raises nothing.
+
+### `stackInto`
+
+```nim fragment
+proc stackInto[T](acc: RecordStack[T]; dst: var Tensor[T]; norm = fnFold)
+```
+
+The stack, `[rows, samples]`, into `dst` (allocated by the caller): the mean (`fnFold`), sum (`fnNone`) or sum / √count (`fnSqrtFold`) of a vertical stack; for a diversity stack the weighted mean `Σ w·x / Σ w`, times 1, count or √count. A sample of count 0 is 0. Raises `ValueError` when `dst` has another shape or is not C-contiguous. Allocates nothing.
+
+### `foldInto`
+
+```nim fragment
+proc foldInto[T](acc: RecordStack[T]; dst: var Tensor[int32])
+```
+
+The per-sample count, `[rows, samples]`, into `dst`. Raises `ValueError` as `stackInto`.
+
+## std/options
+
+### `Option`
+
+```nim fragment
+Option[T] = object
+  when T is SomePointer:
+  else:
+```
+
+An optional type that may or may not contain a value of type `T`. When `T` is a a pointer type (`ptr`, `pointer`, `ref`, `proc` or `iterator {.closure.}`), `none(T)` is represented as `nil`.
+
+### `UnpackDefect`
+
+```nim fragment
+UnpackDefect = object of Defect
+```
+
+### `UnpackError`
+
+```nim fragment
+UnpackError {.deprecated: "See corresponding Defect".} = UnpackDefect
+```
+
+### `option`
+
+```nim fragment
+proc option[T](val: sink T): Option[T]
+```
+
+Can be used to convert a pointer type (`ptr`, `pointer`, `ref` or `proc`) to an option type. It converts `nil` to `none(T)`. When `T` is no pointer type, this is equivalent to `some(val)`.
+
+**See also:**
+
+- some proc
+
+- none proc
+
+### `some`
+
+```nim fragment
+proc some[T](val: sink T): Option[T]
+```
+
+Returns an `Option` that has the value `val`.
+
+**See also:**
+
+- option proc
+
+- none proc
+
+- isSome proc
+
+### `none`
+
+```nim fragment
+proc none(T: typedesc): Option[T]
+```
+
+Returns an `Option` for this type that has no value.
+
+**See also:**
+
+- option proc
+
+- some proc
+
+- isNone proc
+
+### `none`
+
+```nim fragment
+proc none[T](): Option[T]
+```
+
+Alias for none(T).
+
+### `isSome`
+
+```nim fragment
+proc isSome[T](self: Option[T]): bool
+```
+
+Checks if an `Option` contains a value.
+
+**See also:**
+
+- isNone proc
+
+- some proc
+
+### `isNone`
+
+```nim fragment
+proc isNone[T](self: Option[T]): bool
+```
+
+Checks if an `Option` is empty.
+
+**See also:**
+
+- isSome proc
+
+- none proc
+
+### `get`
+
+```nim fragment
+proc get[T](self: Option[T]): lent T
+```
+
+Returns the content of an `Option`. If it has no value, an `UnpackDefect` exception is raised.
+
+**See also:**
+
+- get proc with a default return value
+
+### `get`
+
+```nim fragment
+proc get[T](self: Option[T]; otherwise: T): T
+```
+
+Returns the content of the `Option` or `otherwise` if the `Option` has no value.
+
+### `get`
+
+```nim fragment
+proc get[T](self: var Option[T]): var T
+```
+
+Returns the content of the `var Option` mutably. If it has no value, an `UnpackDefect` exception is raised.
+
+### `map`
+
+```nim fragment
+proc map[T](self: Option[T]; callback: proc (input: T))
+```
+
+Applies a `callback` function to the value of the `Option`, if it has one.
+
+**See also:**
+
+- map proc for a version with a callback which returns a value
+
+### `map`
+
+```nim fragment
+proc map[T, R](self: Option[T]; callback: proc (input: T): R): Option[R]
+```
+
+Applies a `callback` function to the value of the `Option` and returns an `Option` containing the new value.
+
+If the `Option` has no value, `none(R)` will be returned.
+
+**See also:**
+
+- map proc
+
+- flatMap proc for a version with a callback that returns an `Option`
+
+### `flatten`
+
+```nim fragment
+proc flatten[T](self: Option[Option[T]]): Option[T]
+```
+
+Remove one level of structure in a nested `Option`.
+
+**See also:**
+
+- flatMap proc
+
+### `flatMap`
+
+```nim fragment
+proc flatMap[T, R](self: Option[T]; callback: proc (input: T): Option[R]): Option[
+    R]
+```
+
+Applies a `callback` function to the value of the `Option` and returns the new value.
+
+If the `Option` has no value, `none(R)` will be returned.
+
+This is similar to `map`, with the difference that the `callback` returns an `Option`, not a raw value. This allows multiple procs with a signature of `A -> Option[B]` to be chained together.
+
+See also:
+
+- flatten proc
+
+- filter proc
+
+### `filter`
+
+```nim fragment
+proc filter[T](self: Option[T]; callback: proc (input: T): bool): Option[T]
+```
+
+Applies a `callback` to the value of the `Option`.
+
+If the `callback` returns `true`, the option is returned as `some`. If it returns `false`, it is returned as `none`.
+
+**See also:**
+
+- flatMap proc
+
+### `==`
+
+```nim fragment
+proc `==`[T](a, b: Option[T]): bool
+```
+
+Returns `true` if both `Option`s are `none`, or if they are both `some` and have equal values.
+
+### `$`
+
+```nim fragment
+proc `$`[T](self: Option[T]): string
+```
+
+Get the string representation of the `Option`.
+
+### `unsafeGet`
+
+```nim fragment
+proc unsafeGet[T](self: Option[T]): lent T
+```
+
+Returns the value of a `some`. The behavior is undefined for `none`.
+
+**Note:** Use this only when you are **absolutely sure** the value is present (e.g. after checking with isSome). Generally, using the get proc is preferred.

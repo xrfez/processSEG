@@ -1,0 +1,68 @@
+# Limits, errors and common mistakes
+
+## What the library does not do
+
+- Use parseSEG to open, decode and write seismic files. The batch helpers take opened files
+  and use parseSEG to read traces and write the stack. `readVelocities` reads a velocity
+  pick file.
+- Use an explicit resampling step for recordings with different sample intervals. A
+  brute stack needs one live-trace interval. A plan works at the interval it was built for.
+- Convert coordinate units before applying geometry or velocity operations. A local
+  transverse Mercator grid from `measuregrid` includes projection distortion, which grows
+  away from the central meridian. Near the equator, accuracy degrades beyond about 75°.
+- Supply the sensor response and recording gain for calibration. One sensitivity applies
+  in the sensor's flat band. See [calibration](guide/calibration.md).
+- Treat QC results as estimates with evidence. A receiver fit assumes fixed shots and picks
+  from one arrival branch. Mixed branches, timing errors or shifted shot coordinates can
+  produce a misleading displacement. See [first breaks and geometry QC](guide/qc.md).
+- Keep synthetic traces in memory with `synth`; use parseSEG to save them.
+
+## What an error or status means
+
+| Error or status | What happened | What to do |
+|---|---|---|
+| `ValueError` from a constructor | A plan or options object has an invalid value. Filter corners may be out of order or outside Nyquist, or a length or interval may be invalid. | Read the named option in the [API reference](api.md) and correct it before compiling the plan. |
+| `ValueError` applying a block operation | The tensor rank, layout, row count, sample count or interval does not meet the operation's contract. Some block forms also reject a short workspace or a mismatched side column. | Use a rank-2 C-contiguous tensor and metadata from the same read. Size buffers from the plan's queries and reserve its scratch before applying. |
+| `AssertionDefect` or `IndexDefect` | A caller supplied invalid options, buffers or indices to an operation whose checks are assertions or bounds checks. | Fix the call. Check output lengths and index ranges in the declaration. |
+| `ValueError` from a velocity parser | A pick or record is malformed. The message includes the line number. | Correct the line in the VELF, HANDVEL or CSV text and retry. |
+| `ValueError` from brute stack | The inputs have no common interval or stored trace keys, an option is invalid, the velocity does not cover the stack, or the inputs or accumulator disagree. | Open the files with keys, select traces on one interval, and match the velocity, grid and accumulator to the output axis. |
+| `IOError` | A velocity file could not be read or seismic output could not be created or written. | Check the path, permissions and free space before retrying. |
+| `SegFormatError` from `writeStack` | The selected SEG-Y format cannot represent a sample or output value. | Choose appropriate SEG-Y options or bring the values into the format's range. |
+| Fatal `dcIo` from `writeStack` | The finished temporary file could not be moved into place, or it disappeared before the rename. | Check `log.isFatal`, read the diagnostic and verify the destination. Correct access or path problems and write again. |
+| `SegCancelledError` from brute stack | The progress callback requested a stop. | Discard a partially filled accumulator, or retry from a copy taken before the call. |
+| `Stopped` from a spectrum operation with a stop callback | The operation stopped between units of work and its output buffer is unspecified. | Discard the output and reuse the plan and workspace on the next call. |
+| NaN, an empty result or a refusal verdict | The operation has no defensible result for the supplied data. Examples include unknown keys, unusable picks, missing scale factors and skipped spectrum rows. | Check eligibility and any counts, reasons or diagnostics returned by the operation. Preserve missing values as gaps in displays. |
+| Problems returned by `useLeapTableNif` | The supplied leap-second document failed validation. The active table stays in use. | Correct the reported entries and pass the document text again. |
+
+At a 4 ms interval, Nyquist is 125 Hz. This example checks the rejected filter and
+then builds one whose corners fit the sample interval.
+
+```nim
+import std/assertions
+import processSEG
+
+let tooHigh = bandPass(Corners(f1: 4, f2: 8, f3: 100, f4: 140))
+doAssertRaises ValueError:
+  discard initFilterPlan(float32, tooHigh, dtMs = 4, samples = 501)
+
+let spec = bandPass(Corners(f1: 4, f2: 8, f3: 60, f4: 80))
+let plan = initFilterPlan(float32, spec, dtMs = 4, samples = 501)
+doAssert plan.samples == 501
+```
+
+## Common mistakes
+
+| Mistake | Use this form |
+|---|---|
+| Treating the tensor width as every trace's length | Use `meta.liveSamples(r, cols)` for the row and `meta.isLive(r)` for eligibility. |
+| Using `j * dtMs` as the absolute time of a window column | Use `meta.sampleTimeMs(r, j)`. It includes both the trace time origin and the window origin. |
+| Passing seconds to a time parameter | Pass milliseconds. For example, use `windowMs = 500` for half a second. |
+| Giving an unreserved workspace to a plan | Call `ws.reserve(plan)` where that overload applies, or reserve the size queried for the operation. |
+| Keeping a `RowBlock` over a temporary tensor | Bind the tensor to a variable and keep its storage alive while the view is in use. |
+| Filtering only the displayed columns | Ask the plan for its margin, decode that wider window, then display the requested columns. See [zoom windows](guide/pipelines.md#zoom-windows). |
+| Applying gain twice when calibrating a count | Enter only recording gain that the descale does not already include. Inspect the [file's factors](guide/calibration.md#the-files-own-factors) before applying a table. |
+| Using an IIR plan with notches or explicit DC suppression | Use a compatible FFT filter plan, or build the IIR response from supported Butterworth edges. |
+| Reusing a stack accumulator after cancellation as if it were empty | Discard it or restore a copy saved before the call. `finishBruteStack` resets a completed accumulator for reuse. |
+| Installing a leap-second table for every record | Install the table once when needed. It is shared with parseSEG, and replaced copies stay reachable. |
+
+See [calling conventions](guide/conventions.md) for the data layout, units and workspace rules.

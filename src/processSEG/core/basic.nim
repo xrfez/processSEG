@@ -128,7 +128,7 @@ proc cosTaperInto*[T: SampleType](ramp: var openArray[T]) {.raises: [].} =
     ramp[i] = T(sin(PI / 2 * float64(i + 1) / float64(n + 1)) ^ 2)
 
 proc taperPads*[T: SampleType](x: var openArray[T], ramp: openArray[T]) =
-  ## Tapers the pads of a padded trace, never its data (decision D4): with
+  ## Tapers the pads of a padded trace: with
   ## `p = ramp.len`, multiplies `x[i]` by `ramp[i]` and `x[^(i + 1)]` by
   ## `ramp[i]` for `i < p`, so both ends fall towards 0 and the middle
   ## `x[p ..< len − p]` (the data) is untouched. `ramp` comes from

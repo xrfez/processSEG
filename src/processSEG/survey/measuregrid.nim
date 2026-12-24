@@ -216,7 +216,9 @@ func toGrid*(g: MeasureGrid; p: LonLat): tuple[x, y: float64] {.raises: [].} =
   ## northing in metres. Returns two NaNs for non-finite coordinates, a
   ## latitude at or beyond either pole, a wrapped longitude difference of
   ## 90 degrees or more, or excessive easting. Near the equator, accuracy
-  ## degrades beyond about 75 degrees from the meridian.
+  ## degrades beyond about 75 degrees from the meridian. The grid has scale one on the
+  ## central meridian and zero false easting and northing. Within 300 km of the origin on
+  ## each axis, the projection agrees with an independent reference to 0.1 mm.
   let projected = project(g, p)
   result = (x: g.radius * projected.eta,
     y: g.radius * (projected.xi - g.originNorthing))
