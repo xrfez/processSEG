@@ -240,16 +240,21 @@ few times, for its sorts, whatever the number of traces.
 
 ## A trimmed model of the picks
 
-`qc/breakfit` chooses which first-break picks a model is fitted to.
-`medianLineStart` ranks the confident picks by their distance from the straight
-line of least median of squares, so up to half of them can be noise without
-setting the line. `trimmedModel` starts from the closer half and, for up to
-five rounds, keeps the picks within `max(12 ms, 3 σ)` of the caller's fit.
-Fewer than ten picks left, and the model is not trusted. A start that has
-dropped a first segment is tried again from those picks. `keepSecond` says
-whether a second segment is worth keeping: at least fifteen picks beyond the
-crossover, and a robust scatter below 0.9 of the single line's, by at least
-0.5 ms. The fit itself stays the caller's (`lineFit`, or `fitShot`).
+Use `fitBreakLine(meta, picks, mask)` to fit one record's first breaks in ms
+against absolute header offsets. The mask selects the traces whose picks can
+influence the fit. The result gives the trimmed picks and the fitted line.
+Use `tr.trusted` to check for a usable trimmed model. A single segment has
+`v2 = NaN` and `crossover = Inf`.
+
+`trimmedModel` starts from the closer half of the confident picks to a robust
+straight line and keeps picks within `max(12 ms, 3 σ)` of the fit, for up to
+five rounds. A start that drops the first segment can be retried. The fitted
+bend needs at least fifteen retained picks past the crossover. To keep the
+bend, either the robust residual sigma drops below 0.9 of the straight line's
+by at least 0.5 ms, or at least fifteen more confident picks fall within the
+bend's trim cutoff and the bend's sigma is at most `BendSigmaShare` (1.1)
+times the straight line's. The support count includes confident picks the
+trim dropped. Use `trimmedModel` directly to supply a different fit.
 
 ## Signal-to-noise ratios
 
