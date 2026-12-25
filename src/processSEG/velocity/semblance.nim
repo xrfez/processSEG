@@ -9,11 +9,11 @@
 ## ws.reserve(semblanceWorkspace(float32, meta.len, meta.dtMs, axis, windowMs = 24))
 ## var panel = newSeq[float32](velocities.len * axis.count) # [velocities, times]
 ## let used = semblanceInto(samples, meta, velocities, axis, windowMs = 24,
-##   initNmoParams(maxStretch = 0.1), panel, ws) # "for the velocity", below
-## let best = semblancePeaks(panel, velocities, axis, minValue = 0.3,
+##   initNmoParams(maxStretch = 0.1), panel, ws)
+## let best = semblancePeaks(panel, velocities, axis, minValue = 0.45,
 ##   minDistanceMs = 40, maxPeaks = 20)
 ## for p in best.peaks: echo p.timeMs, " ms ", p.velocity, " m/s ", p.value
-## for p in best.edges: echo "try beyond ", p.velocity, " m/s, at ", p.timeMs, " ms"
+## for m in best.unbracketed: echo m.timeMs, " ms: slower ", m.slower, ", faster ", m.faster
 ## ```
 ##
 ## **Semblance.** The gather is NMO corrected with one RMS velocity, constant
@@ -46,19 +46,9 @@
 ## two intervals. It reaches past the ends of the output axis where there is
 ## data, so a value does not depend on where the axis starts or ends.
 ##
-## **How near the largest value is.** NMO stretches a wavelet more on the far
-## traces, and between two trial velocities the largest value can sit on a
-## side lobe: at 30 Hz with 5 % noise about 15 ms and 1 to 2 % from the event.
-## Two settings did better, on 12 reflections between trials 50 m/s apart (48
-## traces to 2400 m):
-##
-## - for the time: a window of 10 ms or less, `maxStretch` 0.05: within 4 ms
-##   and 0.8 %;
-## - for the velocity: a window of 20 to 24 ms, `maxStretch` 0.1: within 0.6 %
-##   and 10 ms.
-##
-## A strict mute also leaves early times to few traces, which are then NaN: at
-## 0.05 a trace of offset `x` has a sample only from `t₀ = 3.1 x / V` on.
+## **The window and the mute** set how near the largest value is to its event,
+## how high noise alone reaches, and from which time on a value is judged.
+## docs/guide/velocity-and-stack.md has the settings that were measured.
 ##
 ## **NaN** means the semblance cannot be judged: a time of the window, from
 ## time 0 on, has fewer than `minTraces` traces, or the window has no energy
@@ -86,17 +76,33 @@ type
     count*: int
 
   SemblancePeak* = object
-    ## A local maximum of a semblance panel: zero-offset time in ms, RMS
-    ## velocity, and the semblance there.
+    ## A local maximum of a semblance panel, which need not be a reflection:
+    ## zero-offset time in ms, RMS velocity, and the semblance there.
     timeMs*, velocity*, value*: float64
+
+  SemblanceSide* = enum
+    ## What the panel holds beside a maximum, at the next trial velocity and
+    ## the same time.
+    ssJudged ## A value, not larger.
+    ssRangeEnd ## Nothing: the maximum is on the first or last trial velocity.
+    ssNotJudged ## NaN: too few traces there, or no energy.
+
+  UnbracketedMaximum* = object
+    ## A local maximum without a judged value on both sides in velocity: the
+    ## time in ms, the trial velocity and the value of its cell.
+    timeMs*, velocity*, value*: float64
+    slower*, faster*: SemblanceSide ## At least one is not `ssJudged`.
 
   SemblancePeaks* = object
     ## What `semblancePeaks` finds, each list from the largest value down.
-    peaks*: seq[SemblancePeak] ## Maxima inside the trial velocities.
-    edges*: seq[SemblancePeak]
-      ## Maxima on the first or last trial velocity, where the best velocity
-      ## may lie outside: try velocities beyond that end. Empty: the range was
-      ## wide enough.
+    peaks*: seq[SemblancePeak]
+      ## Maxima with a judged value, not larger, at the next slower and the
+      ## next faster trial velocity.
+    unbracketed*: seq[UnbracketedMaximum]
+      ## The others: their best velocity may be another. With `ssRangeEnd` try
+      ## velocities beyond that end; with `ssNotJudged` loosen the mute, lower
+      ## `minTraces`, or take no pick. Empty says only that no maximum kept
+      ## was unbracketed.
 
   FineAxis = object
     # The columns NMO fills: the output axis at the gather's interval, with
@@ -375,28 +381,37 @@ func vertex(x, y: array[3, float64]): float64 {.raises: [].} =
 
 type Maximum = object
   value: float32
-  i, k: int  # velocity and time of its cell
-  edge: bool # on the first or last trial velocity
+  i, k: int                     # velocity and time of its cell
+  slower, faster: SemblanceSide # beside that cell
+
+func bracketed(m: Maximum): bool {.inline, raises: [].} =
+  m.slower == ssJudged and m.faster == ssJudged
 
 proc maxima(panel: openArray[float32], rows, cols: int, minValue: float64): seq[Maximum] =
   # One for each plateau (equal cells that touch, mostly a single one) of at
   # least `minValue` that touches no larger value. Its cell is the first in
-  # scan order, or the first on an end velocity when it has one there.
+  # scan order that is not bracketed, or the first when all are.
+  template side(row, col: int): SemblanceSide =
+    (if row < 0 or row >= rows: ssRangeEnd
+    elif panel[row * cols + col].isNaN: ssNotJudged
+    else: ssJudged)
+  template maximumAt(row, col: int): Maximum =
+    Maximum(value: panel[row * cols + col], i: row, k: col, slower: side(row - 1, col),
+      faster: side(row + 1, col))
   var seen = newSeq[bool](panel.len)
   var todo: seq[int]
   for start in 0 ..< panel.len:
     let v = panel[start]
     if not seen[start] and v >= minValue: # not NaN
-      var found = Maximum(value: v, i: start div cols, k: start mod cols)
+      var found = maximumAt(start div cols, start mod cols)
       var greatest = true
       seen[start] = true
       todo.add start
       while todo.len > 0:
         let cell = todo.pop
         let (i, k) = (cell div cols, cell mod cols)
-        if i == 0 or i == rows - 1:
-          if not found.edge or (i, k) < (found.i, found.k): (found.i, found.k) = (i, k)
-          found.edge = true
+        let here = maximumAt(i, k)
+        if not here.bracketed and (found.bracketed or (i, k) < (found.i, found.k)): found = here
         for ni in max(i - 1, 0) .. min(i + 1, rows - 1):
           for nk in max(k - 1, 0) .. min(k + 1, cols - 1):
             let next = ni * cols + nk
@@ -417,13 +432,19 @@ proc semblancePeaks*(panel: openArray[float32], velocities: openArray[float64],
   ## Maxima are taken from the largest value down, equal values by velocity
   ## index, then time, at most `maxPeaks` of them in both lists together; one
   ## less than `minDistanceMs` from a larger one taken is dropped, whatever
-  ## its velocity (0 drops none). Those on the first or last trial velocity go
-  ## to `edges`, with the time, velocity and value of the cell. The others go
-  ## to `peaks`, where velocity and time lie on parabolas through the
-  ## neighbours, in `1/V²` and in time, always between the two neighbours;
-  ## `value` is the cell's own. A NaN neighbour is no neighbour: that velocity
-  ## or time is then the cell's. One on the first or last time of the axis is
-  ## listed with that time, though its event may lie outside the axis.
+  ## its velocity (0 drops none).
+  ##
+  ## A maximum goes to `peaks` when the panel holds a value at the next slower
+  ## and the next faster trial velocity at its time. Its velocity and time lie
+  ## on parabolas through the neighbours, in `1/V²` and in time, always between
+  ## the two neighbours; `value` is the cell's own. In time a neighbour may be
+  ## missing, NaN or past the end of the axis: the time is then the cell's, and
+  ## at an end of the axis the event may lie outside it.
+  ##
+  ## Every other maximum goes to `unbracketed`, with the time, velocity and
+  ## value of its cell and what lies on each side of it. Equal cells that touch
+  ## are bracketed only when each of them is; otherwise the first that is not,
+  ## by velocity index, then time, gives the entry.
   ##
   ## Raises `ValueError` when a velocity is not finite and positive or they do
   ## not rise, the axis is empty or not finite, `panel` does not hold
@@ -444,9 +465,6 @@ proc semblancePeaks*(panel: openArray[float32], velocities: openArray[float64],
     badSemblance("maxPeaks must be at least 1, got " & $maxPeaks)
   let (rows, cols) = (velocities.len, axis.count)
   template at(i, k: int): float32 = panel[i * cols + k]
-  # The vertex along one direction, when it has a number on both sides.
-  template refined(x, y: array[3, float64]): float64 =
-    (if y[0].isNaN or y[2].isNaN: x[1] else: vertex(x, y))
   var found = maxima(panel, rows, cols, minValue)
   found.sort(proc (a, b: Maximum): int = cmp((b.value, a.i, a.k), (a.value, b.i, b.k)))
   # The times taken, in buckets at least `minDistanceMs` wide, so that only
@@ -455,27 +473,30 @@ proc semblancePeaks*(panel: openArray[float32], velocities: openArray[float64],
   var taken: Table[int, seq[float64]]
   let width = max(minDistanceMs, if cols > 1: axis.intervalMs * 1e-6 else: 0.0)
   for m in found:
-    if result.peaks.len + result.edges.len == maxPeaks: break
+    if result.peaks.len + result.unbracketed.len == maxPeaks: break
     let (i, k) = (m.i, m.k)
     var timeMs = axis.startMs
     if k > 0: timeMs += float64(k) * axis.intervalMs # one time has no interval
     var velocity = velocities[i]
-    if not m.edge:
-      if k > 0 and k < cols - 1:
-        timeMs = refined([timeMs - axis.intervalMs, timeMs, timeMs + axis.intervalMs],
+    if m.bracketed:
+      if k > 0 and k < cols - 1 and not at(i, k - 1).isNaN and not at(i, k + 1).isNaN:
+        timeMs = vertex([timeMs - axis.intervalMs, timeMs, timeMs + axis.intervalMs],
           [float64(at(i, k - 1)), float64(m.value), float64(at(i, k + 1))])
-      velocity = 1 / sqrt(refined(
+      velocity = 1 / sqrt(vertex(
         [slothOf(velocities[i - 1]), slothOf(velocities[i]), slothOf(velocities[i + 1])],
         [float64(at(i - 1, k)), float64(m.value), float64(at(i + 1, k))]))
     var apart = true
     if minDistanceMs > 0:
       let bucket = int(floor((timeMs - axis.startMs) / width))
       for b in bucket - 1 .. bucket + 1:
-        if b in taken:
-          for other in taken[b]:
+        taken.withValue(b, times):
+          for other in times[]:
             if abs(other - timeMs) < minDistanceMs: apart = false
       if apart: taken.mgetOrPut(bucket, @[]).add timeMs
     if apart:
-      let peak = SemblancePeak(timeMs: timeMs, velocity: velocity, value: float64(m.value))
-      if m.edge: result.edges.add peak
-      else: result.peaks.add peak
+      let value = float64(m.value)
+      if m.bracketed:
+        result.peaks.add SemblancePeak(timeMs: timeMs, velocity: velocity, value: value)
+      else:
+        result.unbracketed.add UnbracketedMaximum(timeMs: timeMs, velocity: velocity,
+          value: value, slower: m.slower, faster: m.faster)

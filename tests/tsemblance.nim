@@ -5,23 +5,31 @@
 ## start times, dead and failed rows, zeros at both ends, a stretch mute),
 ## rows left out, the ends of the output axis, windows of one sample and
 ## longer than the axis, the stop, refusals and no allocation. Then its peaks:
-## their order, distance and number, the parabolas, NaN neighbours, the edges.
+## their order, distance and number, the parabolas, what lies on each side of
+## those that are not bracketed (by hand, on random panels against the
+## definition, and on gathers whose events lie beside the mute or outside the
+## trial velocities), few traces and noise alone.
 ## Seen fail, each with one thing taken out of the module: every refusal (its
 ## own line in `refusals`); a row left out for its status, offset, start time,
-## samples or zeros (`the_definition`, `rows_left_out`); the count of two
-## traces per time (a lone trace read 1 at 1500 m/s in `one_hyperbola`); the
+## samples or zeros (`the_definition`, `rows_left_out`); the count of
+## `minTraces` traces per time (`the_definition`, `no_peak_from_one_trace`); the
 ## column more that NMO gets (`one_sample_window_on_one_time_is_muted`); the
 ## mute without its ramp, the start of the live span, the cubic taps and the
 ## records before time 0 (`the_definition`); the rounding slack and the start
 ## at time 0 (`times_on_a_decimal_grid`); the last block of the window sums
 ## (`axis_ends_do_not_matter`); the stop (`stops_when_asked`). Of the peaks:
-## the least value, the greater neighbour, the most peaks and the least
-## distance (`from_the_largest_down`, `parabolas`, `two_events_that_cross`),
-## the equal neighbour and the first and last velocity (`the_edges`), the time
-## at either end (`the_edges`) and the NaN neighbour
-## (`nan_ends_a_neighbourhood`).
+## the least value (`from_the_largest_down`), the greater neighbour
+## (`parabolas`), the distance and its neighbour buckets
+## (`two_events_that_cross`, `from_the_largest_down`), one number for both lists
+## and the end of the trial velocities (`ends_of_the_range`; the latter in
+## `refusals` too), a NaN at the next velocity (`nan_ends_a_neighbourhood`, and
+## alone `random_panels` and `events_and_the_border`), the cell's own place for
+## what is not bracketed and the NaN on either side in time
+## (`nan_ends_a_neighbourhood`), the equal neighbour, the plateau's cell that is
+## not bracketed and the first of several (`plateaus`), the first and the last
+## time (`first_last_and_lone_time`).
 
-import std/[assertions, math, strutils]
+import std/[algorithm, assertions, math, random, sequtils, strutils]
 import processSEG
 import processSEG/velocity/semblance
 import utils/[allocs, synth]
@@ -109,10 +117,10 @@ proc oneEvent[T](): SynthGather[T] =
   result = cmpGather[T](0, spread(48, 50, 2400), 1000, dt)
   result.addHyperbola(1000, 2000, freqHz = 30)
 
-proc noise[T](g: var SynthGather[T], level: float64) =
+proc noise[T](g: var SynthGather[T], level: float64, draw = 0) =
   for r in 0 ..< g.len:
     var x = newSeq[T](g.cols)
-    x.addNoise(level, seed = r + 1)
+    x.addNoise(level, seed = 100 * draw + r + 1)
     for j in 0 ..< g.cols: g.data[r, j] += x[j]
 
 proc peaks() =
@@ -162,7 +170,7 @@ proc peaks() =
   block from_the_largest_down:
     let p = sheet([(1, 1, 0.5), (3, 4, 0.9), (2, 7, 0.7)])
     let all = semblancePeaks(p, vs, at, 0.3, 0, 10)
-    doAssert all.edges.len == 0 and all.peaks.len == 3
+    doAssert all.unbracketed.len == 0 and all.peaks.len == 3
     # (Equal neighbours pull the top off its cell a little: the trials are not
     # evenly spaced in 1/V².)
     for i, (t, v, value) in [(140.0, 2300.0, 0.9), (170.0, 2200.0, 0.7), (110.0, 2100.0, 0.5)]:
@@ -208,64 +216,262 @@ proc peaks() =
         $q
       doAssert (q[0].velocity > 2200) == (high > low) and (q[0].timeMs > 140) == (high > low), $q
 
+  func beside(i, k: int, value: float64, slower, faster: SemblanceSide): UnbracketedMaximum =
+    UnbracketedMaximum(timeMs: 100 + 10 * float64(k), velocity: vs[i],
+      value: float64(float32(value)), slower: slower, faster: faster)
+
   block nan_ends_a_neighbourhood:
-    # The larger value behind the NaN is another peak's, and the direction
-    # with a NaN on one side is not refined.
-    let p = sheet([(2, 4, 0.8), (1, 4, NaN), (3, 4, 0.7), (2, 3, 0.7), (2, 5, 0.3)])
-    let q = semblancePeaks(p, vs, at, 0.3, 0, 10).peaks
-    doAssert q.len == 1 and abs(q[0].velocity - 2200) < 1e-9 and q[0].timeMs in 135.0 .. 139.9, $q
-    let r = sheet([(2, 4, 0.8), (3, 4, 0.7), (2, 3, 0.7), (2, 5, NaN)])
-    let u = semblancePeaks(r, vs, at, 0.3, 0, 10).peaks
-    doAssert u.len == 1 and u[0].timeMs == 140 and u[0].velocity > 2201, $u
+    # Nothing judged at the next slower or faster velocity: no peak, and the
+    # entry is the cell's, though its neighbours in time are unequal.
+    for (nan, slower, faster) in [(@[1], ssNotJudged, ssJudged), (@[3], ssJudged, ssNotJudged),
+        (@[1, 3], ssNotJudged, ssNotJudged)]:
+      var cells = @[(2, 4, 0.8), (1, 4, 0.7), (3, 4, 0.7), (2, 3, 0.7), (2, 5, 0.3)]
+      for i in nan: cells.add (i, 4, NaN)
+      let found = semblancePeaks(sheet(cells), vs, at, 0.3, 0, 10)
+      doAssert found.peaks.len == 0 and found.unbracketed == @[beside(2, 4, 0.8, slower, faster)],
+        $found
+    # NaN at another time of the next velocity takes nothing away.
+    let near = semblancePeaks(sheet([(2, 4, 0.8), (1, 3, NaN), (1, 5, NaN), (3, 3, NaN)]), vs, at,
+      0.3, 0, 10)
+    doAssert near.peaks.len == 1 and near.unbracketed.len == 0, $near
+    # In time a missing neighbour is allowed: the time is the cell's.
+    for k in [3, 5]:
+      let u = semblancePeaks(sheet([(2, 4, 0.8), (3, 4, 0.7), (2, 8 - k, 0.7), (2, k, NaN)]), vs,
+        at, 0.3, 0, 10).peaks
+      doAssert u.len == 1 and u[0].timeMs == 140 and u[0].velocity > 2201, $u
     var none = newSeq[float32](45)
     for v in none.mitems: v = NaN
     doAssert semblancePeaks(none, vs, at, -1, 0, 10) == SemblancePeaks()
 
-  block the_edges:
-    # The first and last velocity: listed apart, with the cell's time and value.
+  block ends_of_the_range:
+    # The first and last velocity, with a value and with nothing beyond.
     let p = sheet([(0, 1, 0.9), (4, 6, 0.8), (4, 4, 0.2), (2, 3, 0.6)])
     let found = semblancePeaks(p, vs, at, 0.3, 0, 10)
-    doAssert found.edges == @[
-      SemblancePeak(timeMs: 110, velocity: 2000, value: float64(p[9 * 0 + 1])),
-      SemblancePeak(timeMs: 160, velocity: 2400, value: float64(p[9 * 4 + 6]))], $found
+    doAssert found.unbracketed == @[beside(0, 1, 0.9, ssRangeEnd, ssJudged),
+      beside(4, 6, 0.8, ssJudged, ssRangeEnd)], $found
     doAssert found.peaks.len == 1 and abs(found.peaks[0].timeMs - 130) < 1e-9, $found
-    # One choice for both, from the largest down: the edge at 110 ms drops the
-    # peak 20 ms from it, not the edge 50 ms from it; the number counts both.
+    let cut = semblancePeaks(sheet([(0, 1, 0.9), (1, 1, NaN), (4, 6, 0.8), (3, 6, NaN)]), vs, at,
+      0.3, 0, 10)
+    doAssert cut.peaks.len == 0 and cut.unbracketed == @[
+      beside(0, 1, 0.9, ssRangeEnd, ssNotJudged),
+      beside(4, 6, 0.8, ssNotJudged, ssRangeEnd)], $cut
+    let once = SemblanceAxis(startMs: 100, intervalMs: 10, count: 1)
+    doAssert semblancePeaks([0.9'f32], vs[0 .. 0], once, 0.3, 0, 10) == SemblancePeaks(
+      unbracketed: @[beside(0, 0, 0.9, ssRangeEnd, ssRangeEnd)])
+    # One choice for both, from the largest down: the 0.9 at 110 ms drops the
+    # peak 20 ms from it, not the 0.8 50 ms from it; the number counts both.
     let near = semblancePeaks(p, vs, at, 0.3, 30, 10)
-    doAssert near.peaks.len == 0 and near.edges == found.edges, $near
+    doAssert near.peaks.len == 0 and near.unbracketed == found.unbracketed, $near
     let two = semblancePeaks(p, vs, at, 0.3, 0, 2)
-    doAssert two.edges == found.edges and two.peaks.len == 0, $two
-    # A larger peak drops an edge, too.
-    let under = semblancePeaks(sheet([(2, 3, 0.9), (0, 4, 0.8)]), vs, at, 0.3, 30, 10)
-    doAssert under.peaks.len == 1 and under.edges.len == 0, $under
-    # Equal up to the last velocity: one edge, at that velocity.
+    doAssert two.unbracketed == found.unbracketed and two.peaks.len == 0, $two
+    # A larger peak drops one, too: the list is empty all the same.
+    let q = sheet([(2, 3, 0.9), (0, 4, 0.8)])
+    for (apartMs, most) in [(30.0, 10), (0.0, 1)]:
+      let under = semblancePeaks(q, vs, at, 0.3, apartMs, most)
+      doAssert under.peaks.len == 1 and under.unbracketed.len == 0, $under
+
+  block plateaus:
+    # Equal up to the last velocity: one entry, at that velocity.
     let flat = semblancePeaks(sheet([(2, 4, 0.9), (3, 4, 0.9), (4, 4, 0.9)]), vs, at, 0.3, 0, 10)
-    doAssert flat.peaks.len == 0 and flat.edges.len == 1 and flat.edges[0].velocity == 2400, $flat
+    doAssert flat.peaks.len == 0 and
+      flat.unbracketed == @[beside(4, 4, 0.9, ssJudged, ssRangeEnd)], $flat
+    # Equal along the times: the first cell with nothing judged beside it, or
+    # the first cell where there are several.
+    let long = semblancePeaks(sheet([(2, 3, 0.9), (2, 4, 0.9), (2, 5, 0.9), (1, 4, NaN),
+      (3, 5, NaN)]), vs, at, 0.3, 0, 10)
+    doAssert long.peaks.len == 0 and
+      long.unbracketed == @[beside(2, 4, 0.9, ssNotJudged, ssJudged)], $long
     # Two equal cells in the middle are one peak between them.
     let pair = semblancePeaks(sheet([(2, 4, 0.9), (3, 4, 0.9)]), vs, at, 0.3, 0, 10)
-    doAssert pair.edges.len == 0 and pair.peaks.len == 1, $pair
+    doAssert pair.unbracketed.len == 0 and pair.peaks.len == 1, $pair
     doAssert pair.peaks[0].velocity in 2240.0 .. 2255.0, $pair
     # A plateau that touches a larger value anywhere is no maximum: the cell at
     # 120 ms touches neither.
     let step = semblancePeaks(sheet([(2, 2, 0.5), (2, 3, 0.5), (2, 4, 0.5), (2, 5, 0.9)]), vs, at,
       0.3, 0, 10)
-    doAssert step.peaks.len == 1 and step.edges.len == 0 and step.peaks[0].value > 0.8, $step
+    doAssert step.peaks.len == 1 and step.unbracketed.len == 0 and step.peaks[0].value > 0.8, $step
     # Equal values: velocity index, then time.
     let same = semblancePeaks(sheet([(3, 1, 0.9), (1, 7, 0.9), (1, 4, 0.9)]), vs, at, 0.3, 0, 2)
     doAssert same.peaks.len == 2 and abs(same.peaks[0].timeMs - 140) < 1e-9 and
       abs(same.peaks[1].timeMs - 170) < 1e-9, $same
+
+  block first_last_and_lone_time:
     # The first and last time are peaks, at that time; so is a lone time. (0.2
     # is the panel's value before the one and after the other: not neighbours.)
     let ends = semblancePeaks(sheet([(2, 0, 0.9), (2, 8, 0.8), (1, 8, 0.2), (3, 0, 0.2)]), vs, at,
       0.3, 0, 10)
-    doAssert ends.edges.len == 0 and ends.peaks.len == 2 and ends.peaks[0].timeMs == 100 and
+    doAssert ends.unbracketed.len == 0 and ends.peaks.len == 2 and ends.peaks[0].timeMs == 100 and
       ends.peaks[1].timeMs == 180, $ends
     let once = SemblanceAxis(startMs: 100, intervalMs: 10, count: 1)
     doAssert semblancePeaks([0.1'f32, 0.2, 0.9, 0.2, 0.1], vs, once, 0.3, 0, 10).peaks.len == 1
-    doAssert semblancePeaks([0.9'f32], [2000.0], once, 0.3, 0, 10).edges.len == 1
 
-  block a_range_wide_enough:
-    # Both reflections inside the trial velocities: no edge outranks them.
+  block random_panels:
+    # Against the definition: a maximum is a set of touching equal cells that
+    # touches no larger one, and a peak when each of its cells has a value,
+    # none larger, at the next slower and faster velocity.
+    var rng = initRand(7)
+    var peakCount, openCount, chosenApart = 0
+    for _ in 0 ..< 2000:
+      let (rows, cols) = (rng.rand(1 .. 7), rng.rand(1 .. 9))
+      let levels = rng.sample([3, 8, 1000])
+      var p = newSeq[float32](rows * cols)
+      for v in p.mitems: v = float32(rng.rand(levels)) / float32(levels)
+      for _ in 1 .. rng.rand(3): # patches of NaN
+        let (i0, k0) = (rng.rand(rows - 1), rng.rand(cols - 1))
+        for i in i0 .. min(i0 + rng.rand(2), rows - 1):
+          for k in k0 .. min(k0 + rng.rand(2), cols - 1): p[i * cols + k] = NaN
+      template value(i, k: int): float32 =
+        (if i in 0 ..< rows and k in 0 ..< cols: p[i * cols + k] else: float32(NaN))
+      # Equal cells that touch get the least index among them.
+      var label = newSeq[int](p.len)
+      for c in 0 ..< p.len: label[c] = c
+      var changed = true
+      template neighbours(c: int, body: untyped) =
+        for di in -1 .. 1:
+          for dk in -1 .. 1:
+            let (ni {.inject.}, nk {.inject.}) = (c div cols + di, c mod cols + dk)
+            if ni in 0 ..< rows and nk in 0 ..< cols: body
+      while changed:
+        changed = false
+        for c in 0 ..< p.len:
+          neighbours(c):
+            if value(ni, nk) == p[c] and label[ni * cols + nk] < label[c]:
+              label[c] = label[ni * cols + nk]
+              changed = true
+      var greatest, bracketed = newSeqWith(p.len, true)
+      var cellOf = newSeqWith(p.len, -1) # the first that is not bracketed
+      for c in 0 ..< p.len:
+        neighbours(c):
+          if value(ni, nk) > p[c]: greatest[label[c]] = false
+        let (i, k) = (c div cols, c mod cols)
+        if not (value(i - 1, k) <= p[c] and value(i + 1, k) <= p[c]) and bracketed[label[c]]:
+          bracketed[label[c]] = false
+          cellOf[label[c]] = c
+      let velocities = trials(2000, 100, rows)
+      let times = SemblanceAxis(startMs: 100, intervalMs: 10, count: cols)
+      let all = semblancePeaks(p, velocities, times, 0.2, 0, int.high)
+      func side(i, k: int): SemblanceSide =
+        if i notin 0 ..< rows: ssRangeEnd elif value(i, k).isNaN: ssNotJudged else: ssJudged
+      var maxima: seq[(float32, int)] # value and cell, those kept apart below 0
+      for c in 0 ..< p.len:
+        if p[c] >= 0.2 and label[c] == c and greatest[c]:
+          maxima.add (-p[c], (if bracketed[c]: c else: cellOf[c]))
+      maxima.sort
+      var order: seq[(float64, bool, int)] # time, whether a peak, index in its list
+      var a, b = 0
+      for (minus, c) in maxima:
+        let (i, k) = (c div cols, c mod cols)
+        if bracketed[label[c]]:
+          doAssert a < all.peaks.len, $all & " of " & $p
+          let q = all.peaks[a]
+          doAssert value(i - 1, k) <= q.value and value(i + 1, k) <= q.value, $q & " of " & $p
+          doAssert q.value == -minus and abs(q.timeMs - (100 + 10 * float64(k))) <= 5.001 and
+            q.velocity > velocities[i - 1] and q.velocity < velocities[i + 1], $q & " of " & $p
+          order.add (q.timeMs, true, a)
+          inc a
+        else:
+          doAssert b < all.unbracketed.len and all.unbracketed[b] == UnbracketedMaximum(
+            timeMs: 100 + 10 * float64(k), velocity: velocities[i], value: -minus,
+            slower: side(i - 1, k), faster: side(i + 1, k)), $all & " of " & $p
+          order.add (all.unbracketed[b].timeMs, false, b)
+          inc b
+      doAssert a == all.peaks.len and b == all.unbracketed.len, $all & " of " & $p
+      peakCount += a
+      openCount += b
+      # The choice over both lists, one after the other.
+      let most = rng.rand(1 .. 4)
+      var chosen: SemblancePeaks
+      var taken: seq[float64]
+      for (t, isPeak, n) in order:
+        if taken.len < most and not taken.anyIt(abs(it - t) < 17):
+          taken.add t
+          if isPeak: chosen.peaks.add all.peaks[n]
+          else: chosen.unbracketed.add all.unbracketed[n]
+      doAssert semblancePeaks(p, velocities, times, 0.2, 17, most) == chosen, $p
+      if chosen.peaks.len > 0 and chosen.unbracketed.len > 0: inc chosenApart
+    doAssert peakCount > 500 and openCount > 2000 and chosenApart > 200,
+      $(peakCount, openCount, chosenApart)
+
+  block events_and_the_border:
+    # One event per gather, below the trial velocities, inside and above them,
+    # at both recommended settings, where the mute's NaN lies among the events.
+    # A peak near the event has its velocity, and an event with a value at the
+    # trials around it has a peak.
+    const canBracket = [[52, 64], [11, 35]] # of 68: the gathers do test it
+    for a, traces in [48, 24]:
+      var bracketed: array[2, int]
+      for draw in 0 ..< 34:
+        let t = 400 + 800 * float64(draw) / 33
+        let around = SemblanceAxis(startMs: dt * round(t / dt) - 100, intervalMs: dt, count: 101)
+        var base = cmpGather[float32](0, spread(traces, 50, 2400), 1000, dt)
+        base.noise(0.05, draw)
+        for v in [1450.0, 1925, 2625, 4100]:
+          var g = base.clone
+          g.addHyperbola(t, v, freqHz = 30)
+          for b, (windowMs, stretch) in [(10.0, 0.05), (24.0, 0.1)]:
+            let panel = g.panelOf(velocities, around, windowMs, initNmoParams(maxStretch = stretch))
+            let found = semblancePeaks(panel, velocities, around, 0.6, 40, int.high)
+            let what = $(traces, windowMs, t, v) & ": " & $found
+            var hit = false
+            for p in found.peaks:
+              if abs(p.timeMs - t) <= 20:
+                doAssert abs(p.velocity / v - 1) <= 0.03, what
+                hit = true
+            if v == 1925 or v == 2625:
+              let i = int((v - 1500) / 50)
+              if (i - 1 .. i + 1).allIt(not panel[it * around.count + 50].isNaN):
+                inc bracketed[b]
+                doAssert hit, what
+            else: # a peak beside it is lower than the event's own maximum
+              for p in found.peaks:
+                doAssert found.unbracketed.len > 0 and found.unbracketed[0].value > p.value, what
+              # At 48 traces the mute leaves the last velocity judged.
+              if v == 4100 and traces == 48:
+                doAssert found.unbracketed[0].faster == ssRangeEnd, what
+      doAssert bracketed == canBracket[a], $(traces, bracketed)
+
+  block few_traces:
+    # 12 traces to 2400 m: the eighth is at 1545 m. At the recommended settings
+    # it has no sample at the event yet; at 40 ms and 0.5 the event is found.
+    # 7 traces give nothing: both lists are empty.
+    let long = SemblanceAxis(startMs: 0, intervalMs: dt, count: 960)
+    for traces in [12, 7]:
+      var g = cmpGather[float32](0, spread(traces, 50, 2400), 1000, dt)
+      g.addHyperbola(900, 2625, freqHz = 30)
+      g.noise(0.05)
+      for (windowMs, stretch, perV) in [(10.0, 0.05, 3.12), (24.0, 0.1, 2.18), (40.0, 0.5, 0.89)]:
+        let panel = g.panelOf(velocities, long, windowMs, initNmoParams(maxStretch = stretch))
+        let found = semblancePeaks(panel, velocities, long, 0.6, 40, 20)
+        if traces == 7:
+          for v in panel: doAssert v.isNaN
+          doAssert found == SemblancePeaks()
+        else:
+          let i = 22 # 2600 m/s
+          var first = 0
+          while first < long.count and panel[i * long.count + first].isNaN: inc first
+          let due = perV * 1e3 * (50 + 2350 * 7 / 11) / 2600 + windowMs / 2
+          doAssert abs(float64(first) * dt - due) <= 6, $(windowMs, first, due)
+          if windowMs == 40:
+            # Two maxima of one event, on the lobes to either side of it.
+            doAssert found.peaks.len in 1 .. 2 and found.unbracketed.len == 0, $found
+            for p in found.peaks:
+              doAssert abs(p.timeMs - 900) <= 40 and abs(p.velocity / 2625 - 1) <= 0.03, $found
+          else:
+            for p in found.peaks: doAssert abs(p.timeMs - 900) > 40, $found
+
+  block noise_alone_gives_no_peak:
+    # With the least value the pages give for each setting.
+    for (windowMs, stretch, least) in [(10.0, 0.05, 0.65), (24.0, 0.1, 0.45), (40.0, 0.5, 0.4)]:
+      for traces in [48, 24, 12]:
+        for draw in 0 ..< 4:
+          var g = cmpGather[float32](0, spread(traces, 50, 2400), 1000, dt)
+          g.noise(1, draw)
+          let found = semblancePeaks(g.panelOf(velocities, axis, windowMs,
+            initNmoParams(maxStretch = stretch)), velocities, axis, least, 40, 20)
+          doAssert found.peaks.len == 0, $(windowMs, traces, draw) & ": " & $found
+
+  block a_range_that_holds_the_events:
+    # Both reflections inside the trial velocities: nothing outranks them.
     var g = cmpGather[float32](0, spread(48, 50, 2400), 1000, dt)
     g.addHyperbola(600, 1900, freqHz = 30)
     g.addHyperbola(1000, 2310, freqHz = 30)
@@ -275,21 +481,25 @@ proc peaks() =
     doAssert found.peaks.len >= 2, $found
     for p in found.peaks[0 .. 1]:
       doAssert abs(p.timeMs - 600) < 40 or abs(p.timeMs - 1000) < 40, $found
-    for e in found.edges: doAssert e.value < found.peaks[1].value, $found
-    # A reflection below the trial velocities is an edge at its time; a range
-    # that holds it ends that.
+    for m in found.unbracketed: doAssert m.value < found.peaks[1].value, $found
+    # A reflection below the trial velocities is unbracketed on the
+    # first, at its time; a range that holds it gives its peak.
     var slow = cmpGather[float32](0, spread(48, 50, 2400), 1000, dt)
     slow.addHyperbola(1000, 1400, freqHz = 30)
     let narrow = semblancePeaks(slow.panelOf(velocities, axis, 24, initNmoParams(maxStretch = 0.1)),
       velocities, axis, 0.3, 40, 20)
-    doAssert narrow.edges.len > 0 and narrow.edges[0].velocity == 1500 and
-      abs(narrow.edges[0].timeMs - 1000) <= 20, $narrow
-    doAssert narrow.peaks.len == 0 or narrow.peaks[0].value < narrow.edges[0].value, $narrow
+    doAssert narrow.unbracketed.len > 0 and narrow.unbracketed[0].velocity == 1500 and
+      narrow.unbracketed[0].slower == ssRangeEnd and
+      abs(narrow.unbracketed[0].timeMs - 1000) <= 20, $narrow
+    doAssert narrow.peaks.len == 0 or narrow.peaks[0].value < narrow.unbracketed[0].value, $narrow
     let wider = trials(1000, 50, 61)
     let wide = semblancePeaks(slow.panelOf(wider, axis, 24, initNmoParams(maxStretch = 0.1)),
       wider, axis, 0.3, 40, 20)
     doAssert wide.peaks[0].value > 0.95 and abs(wide.peaks[0].velocity / 1400 - 1) < 0.01, $wide
-    for e in wide.edges: doAssert e.value < 0.5, $wide
+    # Without noise its side lobes stay high: beside the mute, not the ends.
+    for m in wide.unbracketed:
+      doAssert m.value < wide.peaks[0].value, $wide
+      if m.slower == ssRangeEnd or m.faster == ssRangeEnd: doAssert m.value < 0.5, $wide
 
   block no_peak_from_one_trace:
     # The mute leaves two far traces, for a while the nearer one alone.
@@ -308,8 +518,9 @@ proc peaks() =
         elif not beta.isNaN: inc judged
     doAssert alone > 5000 and judged > 5000
     let all = semblancePeaks(panel, velocities, axis, 0, 0, int.high)
-    for p in all.peaks & all.edges:
-      doAssert p.timeMs >= 1326.65e3 / (4000 * sqrt(0.44)) - 20 - 2 * dt, $p
+    let first = 1326.65e3 / (4000 * sqrt(0.44)) - 20 - 2 * dt
+    for p in all.peaks: doAssert p.timeMs >= first, $p
+    for m in all.unbracketed: doAssert m.timeMs >= first, $m
 
   block peak_refusals:
     let p = sheet([])
@@ -649,7 +860,7 @@ proc main*() =
       doAssert semblanceInto(g.data, meta, [2000.0], single, 40, keepAll, one, ws) == 48
       doAssert one[0] > 0.9
       let found = semblancePeaks(one, [2000.0], single, 0.3, 40, 1)
-      doAssert found.edges.len == 1 and found.edges[0].timeMs == 1000, $found
+      doAssert found.unbracketed.len == 1 and found.unbracketed[0].timeMs == 1000, $found
     refused("the most is"): run([2000.0], SemblanceAxis(intervalMs: dt, count: int.high))
     refused("the most is"): run([2000.0], axis, 1e12)
     refused("the most is"): semblanceWorkspace(float32, 48, dt, axis, 1e12)
