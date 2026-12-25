@@ -15,8 +15,13 @@
 ## A held stack took the interval of a file whose reader did not open when the
 ## interval was set before the open; not setting it at all lost it on success.
 ## Removing batch metadata from `=dup` or bypassing shifts fails their tests.
+## The tests of a trace's static fail when it is not applied, has the other
+## sign, goes before the whole-sample shift or is a shift apart from the datum
+## static, and with each of these removed: the NaN skip, the refusal of an
+## infinite static (in ms, in samples), the static or the two NaN in the check of
+## repeats, the reset of the statics buffer, and the bound on that buffer's size.
 
-import std/[assertions, math, options, os, random, strutils]
+import std/[assertions, math, options, os, random, sequtils, strutils]
 import processSEG
 import parseSEG/io/diskio
 from parseSEG/model/traceindex import mindex # the tests corrupt the index
@@ -178,6 +183,8 @@ proc main*() =
     for (label, f, flow, edit) in [
         ("far-offset NMO", addr late, initPipeline(), TraceCorrection(shiftSamples: lateBy)),
         ("flow mute", addr late, initPipeline([mute]), TraceCorrection(shiftSamples: lateBy)),
+        ("static before mute and NMO", addr late, initPipeline([mute]),
+          TraceCorrection(staticMs: -lateBy * dt)),
         ("polarity before clip", addr reversed, initPipeline([clipOp(-0.1, 0.6)]),
           TraceCorrection(polarity: -1))]:
       var opts = initBruteStackOptions(flow = flow, nmo = nmo)
@@ -296,6 +303,178 @@ proc main*() =
     doAssert res.fold[0, 3] == 2 and res.fold[0, 8] == 2 and res.fold[0, 6] == 0
     doAssert res.stacked == 4 and res.skipped == 0
     f.close()
+
+  proc spikes(name: string, count: int, us = 2000): SeismicFile =
+    ## Zero-offset traces of 100 samples, 1 at sample 50, one per CDP from 1.
+    let path = dir / (name & ".sgy")
+    var w = openSeismicWriter(path, SegyOutputOptions())
+    var x = newSeq[float32](100)
+    x[50] = 1
+    for i in 0..<count:
+      var k = stationKeys(100, 100, 0, 0, float64(us) / 1000)
+      k.ensemble = float64(i + 1)
+      w.writeTrace(k, x)
+    doAssert not w.close().isFatal
+    result = openSeismic(path, keys = true)
+
+  proc stackWith(f: SeismicFile, bins: Binning, opts: BruteStackOptions, listed: bool,
+      edits: openArray[TraceCorrection]): StackResult[float32] =
+    ## The whole file, as a range or as a list.
+    var acc: StackAccumulator[float32]
+    if listed:
+      var list: seq[int]
+      for t in 0..<f.len: list.add t
+      acc.bruteStackInto(f, list, bins, vel, opts, edits)
+    else:
+      acc.bruteStackInto(f, 0..<f.len, bins, vel, opts, edits)
+    result = acc.finishBruteStack(bins, opts.norm)
+
+  proc sameBits(a, b: StackResult[float32]): bool =
+    result = a.data.shape == b.data.shape and a.fold == b.fold and
+      a.stacked == b.stacked and a.skipped == b.skipped
+    if result:
+      for i in 0..<a.data.shape[0]:
+        for j in 0..<a.data.shape[1]:
+          result = result and cast[uint32](a.data[i, j]) == cast[uint32](b.data[i, j])
+
+  proc atSamples(res: StackResult[float32], bin: int): seq[(int, float32)] =
+    ## The non-zero samples of a bin.
+    for j in 0..<res.data.shape[1]:
+      if res.data[bin, j] != 0: result.add (j, res.data[bin, j])
+
+  block trace_statics:
+    var f = spikes("trace-statics", 9)
+    f.mindex.keys[3].status = tsDead
+    f.mindex.keys[8].srcZ = NaN
+    let bins = cdpBinning(1, 9)
+    var edits: seq[TraceCorrection]
+    for ms in [3.5, -3.5, 4.0, NaN, NaN, 0.0, 250.0, -1e300, 3.5]:
+      edits.add TraceCorrection(staticMs: ms)
+    const nothing: seq[(int, float32)] = @[]
+    # The impulse is at sample 50, 100 ms: at 103.5 ms, 0.25 of it at 102 ms
+    # and 0.75 at 104 ms.
+    let alone = [@[(51, 0.25'f32), (52, 0.75'f32)], @[(48, 0.75'f32), (49, 0.25'f32)],
+      @[(52, 1'f32)], nothing, nothing, @[(50, 1'f32)], nothing, nothing,
+      @[(51, 0.25'f32), (52, 0.75'f32)]]
+    # With a datum static of -1.5 ms, in one shift: 3.5 is one whole sample
+    # (two shifts would smear it). The last trace has no datum static.
+    let withDatum = [@[(51, 1'f32)], @[(47, 0.5'f32), (48, 0.5'f32)],
+      @[(51, 0.75'f32), (52, 0.25'f32)], nothing, nothing,
+      @[(49, 0.75'f32), (50, 0.25'f32)], nothing, nothing, nothing]
+    var opts = initBruteStackOptions()
+    for datum in [false, true]:
+      opts.statics = if datum: some(datumStatics(-0.75, 1000)) else: none(DatumStatics)
+      let want = if datum: withDatum else: alone
+      for listed in [false, true]:
+        for workers in [1, 4]:
+          for chunkTraces in [1, 2, 256, high(int)]:
+            opts.workers = workers
+            opts.chunkTraces = chunkTraces
+            let label = "datum=" & $datum & " listed=" & $listed & " workers=" &
+              $workers & " chunkTraces=" & $chunkTraces
+            let res = stackWith(f, bins, opts, listed, edits)
+            for bin in 0..<want.len:
+              doAssert res.atSamples(bin) == want[bin], label & " bin " & $bin & ": " &
+                $res.atSamples(bin)
+            # The dead trace is not counted.
+            doAssert res.skipped == (if datum: 4 else: 3), label & " " & $res.skipped
+            doAssert res.stacked == (if datum: 4 else: 5), label & " " & $res.stacked
+    # The interpolation is the one of the options.
+    opts = initBruteStackOptions()
+    opts.staticsInterp = siCubic
+    var cubic = newSeq[float32](100)
+    cubic[50] = 1
+    shiftSamples(cubic, -1.75, siCubic)
+    let res = stackWith(f, bins, opts, false, edits)
+    for j in 0..<100: doAssert res.data[0, j] == cubic[j], "cubic " & $j
+    # The whole-sample shift clips at the recorded end first: 50 samples later
+    # the impulse is lost, and the static does not bring it back.
+    edits[0] = TraceCorrection(shiftSamples: -50, staticMs: -100)
+    edits[1] = TraceCorrection(polarity: -1, shiftSamples: 2, staticMs: 3.5)
+    let both = stackWith(f, bins, opts = initBruteStackOptions(), false, edits)
+    doAssert both.atSamples(0) == nothing, "the static went before the shift"
+    doAssert both.atSamples(1) == @[(49, -0.25'f32), (50, -0.75'f32)]
+    f.close()
+
+  block trace_statics_of_zero:
+    # Zero statics leave every bit of the stack, with a flow and datum statics too.
+    var f = openSeismic(topo.path, keys = true)
+    let zeros = newSeqWith(f.len, TraceCorrection())
+    var opts = initBruteStackOptions(nmo = initNmoParams(siCubic, maxStretch = 0.5),
+      flow = initPipeline([bandPassOp(Corners(f1: 3, f2: 6, f3: 60, f4: 80))]))
+    opts.chunkTraces = 16
+    for datum in [none(DatumStatics), some(datumStatics(100, 2000))]:
+      opts.statics = datum
+      for workers in [1, 4]:
+        opts.workers = workers
+        let want = bruteStack(f, float32, binning, vel, opts)
+        for listed in [false, true]:
+          doAssert sameBits(stackWith(f, binning, opts, listed, zeros), want),
+            "datum=" & $datum.isSome & " listed=" & $listed & " workers=" & $workers
+    # The datum statics handed over trace by trace give the datum's stack, and
+    # fractions of a sample the same bits for any number of workers.
+    var own: seq[TraceCorrection]
+    for t in 0..<f.len:
+      own.add TraceCorrection(staticMs: datumStatics(100, 2000).staticMs(f.traceKeys(t)))
+    opts.statics = some(datumStatics(100, 2000))
+    let want = bruteStack(f, float32, binning, vel, opts)
+    opts.statics = none(DatumStatics)
+    for workers in [1, 4]:
+      opts.workers = workers
+      for listed in [false, true]:
+        doAssert sameBits(stackWith(f, binning, opts, listed, own), want)
+    f.close()
+
+  block trace_statics_refused:
+    var f = spikes("statics-refused", 2)
+    var fine = spikes("statics-fine", 1, us = 500)
+    let bins = cdpBinning(1, 2)
+    let opts = initBruteStackOptions()
+    var calls = 0
+    let count: Progress = proc (done, total: int64): bool =
+      inc calls
+      true
+    proc message(f: SeismicFile, traces: Slice[int] | seq[int],
+        statics: openArray[float64]): string =
+      ## The refusal, "" when the traces are stacked.
+      var edits: seq[TraceCorrection]
+      for ms in statics: edits.add TraceCorrection(staticMs: ms)
+      var acc: StackAccumulator[float32]
+      calls = 0
+      try:
+        acc.bruteStackInto(f, traces, bins, vel, opts, edits, count)
+      except ValueError as e:
+        result = e.msg
+        doAssert acc.dtMs == 0 and calls == 0, "refused after reading"
+    for ms in [Inf, -Inf]:
+      doAssert "infinite" in f.message(0..1, [0.0, ms]), $ms
+      doAssert "infinite" in f.message(@[1, 0], [ms, 0.0]), $ms
+    # Finite in ms, not in samples of 0.5 ms.
+    for ms in [1.7e308, -1.7e308]:
+      doAssert "infinite" in fine.message(0..0, [ms]), $ms
+    doAssert "conflicting" in f.message(@[1, 0, 1], [3.5, 0, 3.0])
+    doAssert "conflicting" in f.message(@[1, 0, 1], [3.5, 0, NaN])
+    doAssert "conflicting" in f.message(@[1, 0, 1], [NaN, 0, 3.5])
+    doAssert f.message(@[1, 0, 1], [3.5, 0, 3.5]) == ""
+    doAssert f.message(@[1, 0, 1], [NaN, 0, NaN]) == "", "two NaN statics agree"
+    # A repeat counts once per occurrence, stacked or skipped. The list is
+    # longer than the file.
+    var acc: StackAccumulator[float32]
+    let nan = TraceCorrection(staticMs: NaN)
+    let late = TraceCorrection(staticMs: 3.5)
+    acc.bruteStackInto(f, [1, 0, 1, 0, 0], bins, vel, opts, [nan, late, nan, late, late])
+    let res = acc.finishBruteStack(bins, fnNone)
+    doAssert res.stacked == 3 and res.skipped == 2
+    doAssert res.atSamples(0) == @[(51, 0.75'f32), (52, 2.25'f32)] and res.fold[0, 52] == 3
+    # A cancelled call keeps the chunk it has stacked, moved.
+    var one = opts
+    one.chunkTraces = 1
+    doAssertRaises SegCancelledError:
+      acc.bruteStackInto(f, 0..1, bins, vel, one, [late, nan],
+        proc (done, total: int64): bool = false)
+    doAssert acc.sumAt(0, 51) == 0.25 and acc.sumAt(0, 52) == 0.75 and acc.skipped == 0
+    f.close()
+    fine.close()
 
   block shifts_outside_the_recording:
     var f = impulses("shift-limits", [2'f32])

@@ -7,7 +7,8 @@
 ## runs on each chunk while it is in cache.
 ##
 ## 1. Optional polarity and whole-sample shifts on the decoded traces.
-## 2. Optional datum statics (`DatumStatics`).
+## 2. Optional statics: a trace's own (`TraceCorrection.staticMs`) and the
+##    datum statics (`DatumStatics`), added into one shift.
 ## 3. The pre-stack flow, a `Pipeline` (mutes, filters, gain).
 ## 4. NMO with a stretch mute, onto the stack's time axis.
 ##
@@ -36,16 +37,17 @@
 ##
 ## **Traces.** Only live traces are stacked (`ChunkMeta.isLive`). A live
 ## trace is skipped, and counted in `StackResult.skipped`, when it falls
-## outside every bin, has a NaN offset or `t0Ms`, a NaN static (with
-## `statics`), no sample interval in its headers, or a NaN or infinite
-## sample, or when the mute or shift leaves nothing of it. Traces that could
-## not be decoded are counted in `failed` (their diagnostics are dropped:
-## read them with parseSEG if needed). The live traces with an interval
-## must all have the same one (a mixed SEG-D record: select the traces of
-## one channel set), and the stack and the flow are sized by the longest
-## of them. The traces need not be sorted. `traces` is a range of the file
-## or a list of trace indices (a map selection, one component, one channel
-## set), stacked in list order; a trace listed twice counts twice.
+## outside every bin, has a NaN offset or `t0Ms`, a NaN static (its own, or
+## its datum static with `statics`), no sample interval in its headers, or a
+## NaN or infinite sample, or when the mute, shift or static leaves nothing
+## of it. Traces that could not be decoded are counted in `failed` (their
+## diagnostics are dropped: read them with parseSEG if needed). The live
+## traces with an interval must all have the same one (a mixed SEG-D record:
+## select the traces of one channel set), and the stack and the flow are
+## sized by the longest of them. The traces need not be sorted. `traces` is
+## a range of the file or a list of trace indices (a map selection, one
+## component, one channel set), stacked in list order; a trace listed twice
+## counts twice.
 ##
 ## **Reproducibility.** The traces are summed in the order of `traces`,
 ## whatever the number of workers (the workers correct the traces; one
@@ -110,7 +112,8 @@ type
                       ## factors depend on the chunking: prefer `perTrace` here.
     statics*: Option[DatumStatics] ## Datum statics, applied before the flow:
                                      ## `some(datumStatics(...))`; `none`: no statics.
-    staticsInterp*: ShiftInterp ## Interpolation of the statics shifts.
+    staticsInterp*: ShiftInterp ## Interpolation of the statics shifts, datum
+                                  ## statics and `TraceCorrection.staticMs`.
     nmo*: NmoParams ## NMO interpolation and stretch mute.
     norm*: FoldNorm ## Normalization of the stack.
     samples*: int ## Stack samples; 0: the longest input trace's.
@@ -124,11 +127,19 @@ type
                                ## it is cached. Cache size leaves results unchanged.
 
   TraceCorrection* = object
-    ## One entry per selected trace. Applied on the recorded time axis before
-    ## datum statics, the pre-stack flow and NMO with its stretch mute.
+    ## One entry per selected trace. Polarity and whole-sample shift are applied
+    ## first, on the recorded time axis, then the static, before the pre-stack
+    ## flow and NMO with its stretch mute.
     polarity*: int = 1 ## +1 keeps the sign, -1 reverses it.
     shiftSamples*: int ## Whole samples, positive earlier, negative later, zero unchanged.
                          ## Samples shifted off the trace are lost. Gaps fill with zeros.
+                         ## The sign is the other way round from `staticMs`.
+    staticMs*: float64 = 0 ## The time in ms added to every event: the sample at t
+                             ## moves to t + `staticMs`, so positive is later, the
+                             ## other way round from `shiftSamples`. Added to the
+                             ## trace's datum static, if any, into one shift by
+                             ## `BruteStackOptions.staticsInterp`. NaN: the trace is
+                             ## skipped.
 
   StackResult*[T: SampleType] = object
     ## A brute stack: `data[bin, j]` at time `startMs + j·dtMs`.
@@ -215,6 +226,7 @@ type
     sloth: seq[float64]
     slotBin: seq[int]
     row: seq[T] # one NMO-corrected trace
+    staticsMs: seq[float64] # the statics of a chunk's rows
     failed: bool
     msg: array[240, char]
     msgLen: int
@@ -273,12 +285,13 @@ proc slothOf[T](job: ptr Job[T], s: var WorkerState[T],
     vrmsToSloth(column)
     s.slotBin[slot] = key
 
-func stackable[T](job: ptr Job[T], k: TraceKeys, bin: int): bool {.inline.} =
+func stackable[T](job: ptr Job[T], k: TraceKeys, bin: int,
+    staticMs: float64): bool {.inline.} =
   # A live trace is corrected and stacked: it has a bin, an offset, a start
-  # time, the job's interval and, with statics, a static.
+  # time, the job's interval and a static (0 without statics).
   bin >= 0 and bin < job.binning[].len and not k.offset.isNaN and
     not k.t0Ms.isNaN and k.intervalUs == job.intervalUs and
-    not (job.useStatics and job.statics.staticMs(k).isNaN)
+    not staticMs.isNaN
 
 proc correctChunk[T](worker: int, samples: ptr UncheckedArray[T], rows, cols: int,
     traces: TraceRows, failed: openArray[int], user: pointer) {.nimcall,
@@ -302,6 +315,10 @@ proc correctChunk[T](worker: int, samples: ptr UncheckedArray[T], rows, cols: in
       for r in 1 ..< rows:
         moveMem(addr samples[r * n], addr samples[r * cols], n * sizeof(T))
     let b = rowBlock(samples.toOpenArray(0, rows * n - 1), rows, n)
+    template statics: untyped = s.staticsMs.toOpenArray(0, rows - 1)
+    if job.useStatics: staticsInto(meta, job.statics, statics)
+    else:
+      for r in 0..<rows: s.staticsMs[r] = 0
     if job.corrections != nil:
       for r in 0..<rows:
         let trace = traces.traceOf(r)
@@ -311,15 +328,16 @@ proc correctChunk[T](worker: int, samples: ptr UncheckedArray[T], rows, cols: in
         let width = meta.liveSamples(r, n)
         if edit.polarity == -1: reversePolarity(b.row(r, width))
         timeShift(b.row(r, width), edit.shiftSamples)
-    if job.useStatics:
-      applyStatics(b, meta, job.statics, job.staticsInterp) # NaN: untouched
+        s.staticsMs[r] += edit.staticMs
+    if job.useStatics or job.corrections != nil:
+      applyStatics(b, meta, statics, job.staticsInterp) # NaN: untouched
     {.cast(gcsafe).}:
       job.plan[].apply(b, meta, s.ws)
     for r in countdown(rows - 1, 0):
       let dst = cast[ptr UncheckedArray[T]](addr samples[r * cols])
       let k = meta.keys(r)
       let bin = if meta.isLive(r): job.binning[].binOf(k) else: -1
-      if job.stackable(k, bin):
+      if job.stackable(k, bin, s.staticsMs[r]):
         var sloth: ptr UncheckedArray[float64]
         {.cast(gcsafe).}:
           sloth = slothOf(job, s, bin)
@@ -401,6 +419,11 @@ proc checkOptions(o: BruteStackOptions) =
   if o.statics.isSome and not (o.statics.get.vReplacement > 0):
     raise newException(ValueError, "opts.statics must hold a datumStatics(...)")
 
+func sameCorrection(a, b: TraceCorrection): bool =
+  # `==` would tell two NaN statics apart.
+  a.polarity == b.polarity and a.shiftSamples == b.shiftSamples and
+    (a.staticMs == b.staticMs or (a.staticMs.isNaN and b.staticMs.isNaN))
+
 proc checkCovers(field: VelocityField, startMs, dtMs: float64, samples: int) =
   # Past its last grid time a field's velocity stays constant: a field
   # shorter than the stack would correct the deep part with the velocity of
@@ -440,6 +463,10 @@ proc runStack[T](acc: var StackAccumulator[T], f: SeismicFile, sel: TraceSel,
   for edit in corrections:
     if edit.polarity != 1 and edit.polarity != -1:
       raise newException(ValueError, "trace polarity must be +1 or -1")
+    # In samples: a shift that overflows there would leave the trace unmoved.
+    if (edit.staticMs / dtMs).classify in {fcInf, fcNegInf}:
+      raise newException(ValueError, "a trace's staticMs is infinite, in ms or in " &
+        "samples: " & $edit.staticMs)
   var positions = default(Table[int, int])
   if corrections.len > 0:
     job.corrections = cast[ptr UncheckedArray[TraceCorrection]](addr corrections[0])
@@ -448,7 +475,7 @@ proc runStack[T](acc: var StackAccumulator[T], f: SeismicFile, sel: TraceSel,
       positions = initTable[int, int](sel.list.len)
       for i, trace in sel.list:
         let first = positions.mgetOrPut(trace, i)
-        if corrections[first] != corrections[i]:
+        if not sameCorrection(corrections[first], corrections[i]):
           raise newException(ValueError, "conflicting corrections for trace " & $trace)
       job.correctionPositions = addr positions
     job.firstTrace = sel.span.a
@@ -477,6 +504,7 @@ proc runStack[T](acc: var StackAccumulator[T], f: SeismicFile, sel: TraceSel,
     s.slotBin = newSeq[int](job.slots)
     for b in s.slotBin.mitems: b = -1
     s.row = newSeq[T](samples)
+    s.staticsMs = newSeq[float64](min(opts.chunkTraces, sel.len))
   job.plan = addr plan
   job.binning = addr binning
   job.useStatics = opts.statics.isSome
@@ -539,8 +567,9 @@ proc bruteStackInto*[T](acc: var StackAccumulator[T], f: SeismicFile,
   ## the call returns. Repeats with equal corrections count once per occurrence.
   ## Progress counts selected positions in this call, including repeats.
   ## Raises `ValueError` as `bruteStack`, also before adding for conflicting
-  ## corrections to a repeated trace, bad polarity or correction count, or a
-  ## different bin count, sample count, interval or start. If a first call
+  ## corrections to a repeated trace (two NaN statics agree), bad polarity, an
+  ## infinite static, a bad correction count, or a different bin count,
+  ## sample count, interval or start. If a first call
   ## is cancelled or raises before stacking a trace, a default accumulator
   ## stays unshaped. Otherwise cancellation or an error after reading starts
   ## keeps completed chunks. Discard the accumulator or start from a copy
