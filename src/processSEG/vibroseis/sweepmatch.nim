@@ -26,8 +26,9 @@ type
       ## float32 cannot carry through the correlation or the RMS match. The delay is set
       ## when only the aligned overlap was unreadable.
     smNotFinite
-      ## A NaN or infinite sample on either side: the recording is damaged. No
-      ## measurement is set.
+      ## A NaN or infinite sample on either side: damage in samples as recorded, but
+      ## calibrated ones may instead hold an `unresolved` row (`csUnresolved`), filled
+      ## with NaN for want of a usable scale. No measurement is set.
     smNoClearMatch
       ## The search finished without a usable peak: another sweep, or a delay past the search.
     smSilent

@@ -5,7 +5,8 @@
 - `measureSweepMatch` measures the delay, RMS difference, polarity and phase of a recorded
   sweep against its reference. Its outcome keeps input that cannot be judged
   (`smCannotJudge`) apart from a search without a usable peak (`smNoClearMatch`), and
-  reports a NaN or infinite sample as `smNotFinite`: the recording holds a damaged sample.
+  reports a NaN or infinite sample as `smNotFinite`: a damaged sample in samples as
+  recorded, while calibrated samples may instead hold an `unresolved` row, filled with NaN.
 
 ## 0.23.0
 

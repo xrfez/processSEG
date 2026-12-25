@@ -335,7 +335,7 @@ reported as zero. Read `outcome` first:
 | `smMeasured` | The overlap was compared. | Everything (`phaseDeg` can still be NaN) |
 | `smNoClearMatch` | The search finished and found no usable peak: the envelope's peak is at the edge of the search or below `NoClearMatch`. It is another sweep, or its delay is past the search. | `envelopePeak` |
 | `smTooLittleOverlap` | The delay was found, but too few samples are left to compare. | Delay, `leftOut`, `envelopePeak` |
-| `smNotFinite` | The recording holds a damaged sample: a NaN or infinite value on either side. Tell the user that. | Nothing |
+| `smNotFinite` | A NaN or infinite value on either side: on samples as recorded, tell the user that the recording holds a damaged sample. Calibrated samples can also hold an `unresolved` row, filled with NaN because it has no usable scale, so measure the samples as recorded, or look at the row's calibration first. | Nothing |
 | `smSilent` | One side has zero amplitude, over the whole window or over the aligned overlap. | Nothing; for a silent overlap the delay, `leftOut` and `envelopePeak` |
 | `smCannotJudge` | The input says nothing about the sweep, so do not report it as the wrong one: fewer than eight samples, or amplitudes too small or too large for the float32 correlation or RMS match. | Nothing; for an unreadable overlap the delay, `leftOut` and `envelopePeak` |
 

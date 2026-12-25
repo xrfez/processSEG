@@ -530,9 +530,11 @@ keeps the assignment with the file). processSEG fills each plot's buffers, value
   Use `outcome` before reading the results. `smMeasured` supplies delay, count left out,
   RMS difference, polarity and phase. `smTooLittleOverlap` supplies delay and count.
   `smNoClearMatch` is a finished search without a usable peak: another sweep, or a delay past
-  the search. `smNotFinite` is a NaN or infinite sample on either side (also a row that
-  calibration filled with NaN), reported before every other outcome: tell the user that the
-  recording holds a damaged sample. `smCannotJudge` is not a verdict on the sweep: under eight
+  the search. `smNotFinite` is a NaN or infinite sample on either side, reported before every
+  other outcome: on samples as recorded, tell the user that the recording holds a damaged
+  sample. Calibrated samples can also hold an `unresolved` row (`csUnresolved`), filled with
+  NaN because it has no usable scale, so measure the samples as recorded, or look at the row's
+  calibration first. `smCannotJudge` is not a verdict on the sweep: under eight
   samples, or amplitudes outside what float32 carries. Say that the row cannot be judged, not
   that it is the wrong sweep. `smSilent` is zero amplitude on one side. When only the aligned
   overlap is silent or unreadable, `smSilent` and `smCannotJudge` also supply the delay and
