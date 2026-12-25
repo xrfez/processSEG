@@ -10,10 +10,34 @@ const
   BendSigmaShare* = 1.1
     ## In `fitBreakLine`'s all-confident-pick support test, the two-segment
     ## residual sigma may be at most this share of the straight line's.
-  EarlierSigmaShare = 1.5
-    # `chooseByLine` takes the line of the earlier onsets when its sigma is at
-    # most this share of the later line's, or of `EarlierSigmaFloorMs`.
-  EarlierSigmaFloorMs = 2.0
+  TightSigmaShare = 1.5
+    # For `chooseByLine` a line is tight when its sigma is at most this share of
+    # the other line's, or of `TightSigmaFloorMs`.
+  TightSigmaFloorMs = 2.0
+
+type
+  LineVerdict* = enum
+    ## What the two lines of `chooseByLine` say of a record.
+    lvNoDoubt   ## No doubtful trace: no line was fitted.
+    lvNoLine    ## No line to choose by.
+    lvLater     ## The line with every doubtful trace on its later time was taken.
+    lvEarlier   ## The line with every doubtful trace on its earlier time was taken.
+    lvCompeting ## Both are good and they disagree: the library takes neither.
+
+  PreferredLine* = enum
+    ## The caller's word on which of two competing lines `chooseByLine` takes.
+    plNone    ## Neither: the doubtful traces stay doubtful.
+    plLater   ## The line of the later times.
+    plEarlier ## The line of the earlier times.
+
+  LineChoice* = object
+    ## The result of `chooseByLine`.
+    verdict*: LineVerdict
+    chosen*: int ## The doubtful traces that were given a time.
+    later*, earlier*: Trimmed
+      ## The line with every doubtful trace on its later time, and on its earlier
+      ## time: the picks it keeps (`kept`, `used`), its `sigmaMs` and its times
+      ## (`model`). Empty with a NaN sigma under `lvNoDoubt`.
 
 func keepsBend(offs, times, confidence: openArray[float64]; use: openArray[bool];
     fit: ShotFit; intercept, slope: float64): bool =
@@ -101,12 +125,26 @@ func isDoubtful(pick, onset: FirstBreakPick): bool {.inline.} =
   # an earlier onset. False for a NaN time, so for `noPick()` in either.
   pick.confidence == 0 and (pick.timeMs < onset.timeMs or onset.timeMs < pick.timeMs)
 
+func isTight(line, other: Trimmed): bool {.inline.} =
+  # False for a line that is not trusted, whose sigma is NaN. An untrusted
+  # `other` leaves the floor, since `max` passes over a NaN.
+  line.sigmaMs <= TightSigmaShare * max(other.sigmaMs, TightSigmaFloorMs)
+
+func areApart(a, b: Trimmed; rows: openArray[int]): bool =
+  # Whether two trusted lines differ by more than the trim's cut of the tighter
+  # one on any of `rows`. False for a NaN model time.
+  result = false
+  let cut = max(TrimFloorMs, TrimSigmas * min(a.sigmaMs, b.sigmaMs))
+  for i in rows:
+    if abs(a.model[i] - b.model[i]) > cut: result = true
+
 proc chooseByLine*(meta: ChunkMeta; picks, earlier: var openArray[FirstBreakPick];
-    mask: openArray[bool]; params: FirstBreakParams): int {.gcsafe, raises: [ValueError].} =
+    mask: openArray[bool]; params: FirstBreakParams;
+    prefer = plNone): LineChoice {.gcsafe, raises: [ValueError].} =
   ## Gives each doubtful pick the one of its two times that the record's line
-  ## supports, and returns the number of traces chosen. `picks` and `earlier`
-  ## are one record's, as the `pickInto` with `earlier` fills them, and must be
-  ## two arrays. `params` are the picker's (`plan.params`). `mask` is that of
+  ## supports, if the record has one such line. `picks` and `earlier` are one
+  ## record's, as the `pickInto` with `earlier` fills them, and must be two
+  ## arrays. `params` are the picker's (`plan.params`). `mask` is that of
   ## `fitBreakLine`: leave dead and failed rows out of it.
   ##
   ## A trace is doubtful when `mask` marks it, its pick has confidence 0 and
@@ -115,21 +153,27 @@ proc chooseByLine*(meta: ChunkMeta; picks, earlier: var openArray[FirstBreakPick
   ##
   ## `fitBreakLine` fits two lines: one with every doubtful trace on its later
   ## time, one with every doubtful trace on its earlier time, each with the
-  ## confidence its `snrDb` gives (`confidence(params, snrDb)`). The earlier
-  ## line is taken when it is trusted and its sigma is at most 1.5 times the
-  ## later line's, or 3 ms if that is more or the later line is not trusted.
-  ## Otherwise the later line is taken if it is trusted. Without a line nothing
-  ## changes and the result is 0.
+  ## confidence its `snrDb` gives (`confidence(params, snrDb)`). A line is tight
+  ## when it is trusted and its sigma is at most 1.5 times the other's, or 3 ms
+  ## if that is more or the other is not trusted. The verdict is:
   ##
-  ## A doubtful trace gets the time nearer the line taken (the later of two
-  ## equally near), if it lies within `max(TrimFloorMs, TrimSigmas * sigma)` of
-  ## it, with the confidence of its own SNR. `earlier` gets the other one, which
-  ## after a choice of the earlier onset is the later pick. A trace with neither
-  ## time that near, or without an offset, stays doubtful.
+  ## - `lvCompeting`: both are tight, and on a doubtful trace they lie more than
+  ##   `max(TrimFloorMs, TrimSigmas * sigma)` apart, with the smaller sigma.
+  ##   Nothing changes unless `prefer` names a line, which is then taken;
+  ## - `lvEarlier`: otherwise, the earlier line is tight and is taken;
+  ## - `lvLater`: otherwise, the later line is trusted and is taken;
+  ## - `lvNoLine`: otherwise. Nothing changes.
   ##
-  ## Wrong when noise before the breaks lines up across the traces as tightly
-  ## as the breaks do: the noise is then chosen, with confidence. The number of
-  ## picks on a line does not count, so noise on part of the traces can do it.
+  ## `prefer` is used under `lvCompeting` only and does not change the verdict.
+  ##
+  ## With a line taken, a doubtful trace gets the time nearer it (the later of
+  ## two equally near), if that lies within `max(TrimFloorMs, TrimSigmas * sigma)`
+  ## of it, with the confidence of its own SNR.
+  ## `earlier` gets the other time, which after a choice of the earlier onset is
+  ## the later pick. Every other trace stays doubtful, as one without an offset.
+  ##
+  ## Wrong when noise before the breaks lines up across the traces and only its
+  ## line is tight: the noise is then chosen, with confidence.
   ##
   ## Costs two calls of `fitBreakLine`, and none without a doubtful trace.
   ## Raises `ValueError` unless all four inputs have the same row count.
@@ -137,38 +181,44 @@ proc chooseByLine*(meta: ChunkMeta; picks, earlier: var openArray[FirstBreakPick
   if picks.len != n or earlier.len != n or mask.len != n:
     raise newException(ValueError, "chooseByLine: " & $n & " rows, " & $picks.len &
       " picks, " & $earlier.len & " earlier onsets, " & $mask.len & " mask entries")
-  result = 0
+  result = LineChoice(verdict: lvNoDoubt, later: Trimmed(sigmaMs: NaN),
+    earlier: Trimmed(sigmaMs: NaN))
   var doubtful: seq[int] = @[]
-  var (late, early) = (@picks, @picks)
+  var (laterPicks, earlierPicks) = (@picks, @picks)
   for i in 0..<n:
     if mask[i] and isDoubtful(picks[i], earlier[i]):
       doubtful.add i
       # By time, not by array: a trace chosen before may have them swapped.
-      if earlier[i].timeMs < picks[i].timeMs: early[i] = earlier[i]
-      else: late[i] = earlier[i]
-      late[i].confidence = confidence(params, late[i].snrDb)
-      early[i].confidence = confidence(params, early[i].snrDb)
+      if earlier[i].timeMs < picks[i].timeMs: earlierPicks[i] = earlier[i]
+      else: laterPicks[i] = earlier[i]
+      laterPicks[i].confidence = confidence(params, laterPicks[i].snrDb)
+      earlierPicks[i].confidence = confidence(params, earlierPicks[i].snrDb)
   if doubtful.len > 0:
-    let lateLine = fitBreakLine(meta, late, mask).trimmed
-    let earlyLine = fitBreakLine(meta, early, mask).trimmed
-    # A line that is not trusted has a NaN sigma: as the earlier one it is never
-    # taken, as the later one it leaves the floor (`max` passes over a NaN).
-    let takeEarly =
-      earlyLine.sigmaMs <= EarlierSigmaShare * max(lateLine.sigmaMs, EarlierSigmaFloorMs)
-    if takeEarly or lateLine.trusted:
-      let line = if takeEarly: earlyLine else: lateLine
-      let cut = max(TrimFloorMs, TrimSigmas * line.sigmaMs)
+    result.later = fitBreakLine(meta, laterPicks, mask).trimmed
+    result.earlier = fitBreakLine(meta, earlierPicks, mask).trimmed
+    let earlierTight = isTight(result.earlier, result.later)
+    result.verdict =
+      if earlierTight and isTight(result.later, result.earlier) and
+          areApart(result.later, result.earlier, doubtful): lvCompeting
+      elif earlierTight: lvEarlier
+      elif result.later.trusted: lvLater
+      else: lvNoLine
+    let takeEarlier = result.verdict == lvEarlier or
+      (result.verdict == lvCompeting and prefer == plEarlier)
+    let takeLater = result.verdict == lvLater or
+      (result.verdict == lvCompeting and prefer == plLater)
+    if takeEarlier or takeLater:
+      let sigma = if takeEarlier: result.earlier.sigmaMs else: result.later.sigmaMs
+      let cut = max(TrimFloorMs, TrimSigmas * sigma)
       for i in doubtful:
-        let earlyOff = abs(early[i].timeMs - line.model[i])
-        let lateOff = abs(late[i].timeMs - line.model[i])
-        if min(earlyOff, lateOff) <= cut: # false for a NaN model time
-          if earlyOff < lateOff:
-            picks[i] = early[i]
-            earlier[i] = late[i]
-          else:
-            picks[i] = late[i]
-            earlier[i] = early[i]
-          inc result
+        let model = if takeEarlier: result.earlier.model[i] else: result.later.model[i]
+        let earlierOff = abs(earlierPicks[i].timeMs - model)
+        let laterOff = abs(laterPicks[i].timeMs - model)
+        if min(earlierOff, laterOff) <= cut: # false for a NaN model time
+          let onset = earlierOff < laterOff
+          picks[i] = if onset: earlierPicks[i] else: laterPicks[i]
+          earlier[i] = if onset: laterPicks[i] else: earlierPicks[i]
+          inc result.chosen
 
 func fillGaps*(times: openArray[float64]; maxGap = 5):
     tuple[times: seq[float64]; filled: int] =

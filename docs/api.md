@@ -6788,6 +6788,43 @@ BendSigmaShare = 1.1
 
 In `fitBreakLine`'s all-confident-pick support test, the two-segment residual sigma may be at most this share of the straight line's.
 
+### `LineVerdict`
+
+```nim fragment
+LineVerdict = enum
+  lvNoDoubt,                ## No doubtful trace: no line was fitted.
+  lvNoLine,                 ## No line to choose by.
+  lvLater,                  ## The line with every doubtful trace on its later time was taken.
+  lvEarlier,                ## The line with every doubtful trace on its earlier time was taken.
+  lvCompeting                ## Both are good and they disagree: the library takes neither.
+```
+
+What the two lines of `chooseByLine` say of a record.
+
+### `PreferredLine`
+
+```nim fragment
+PreferredLine = enum
+  plNone,                   ## Neither: the doubtful traces stay doubtful.
+  plLater,                  ## The line of the later times.
+  plEarlier                  ## The line of the earlier times.
+```
+
+The caller's word on which of two competing lines `chooseByLine` takes.
+
+### `LineChoice`
+
+```nim fragment
+LineChoice = object
+  verdict*: LineVerdict
+  chosen*: int               ## The doubtful traces that were given a time.
+  later*, earlier*: Trimmed ## The line with every doubtful trace on its later time, and on its earlier
+                            ## time: the picks it keeps (`kept`, `used`), its `sigmaMs` and its times
+                            ## (`model`). Empty with a NaN sigma under `lvNoDoubt`.
+```
+
+The result of `chooseByLine`.
+
 ### `fitBreakLine`
 
 ```nim fragment
@@ -6804,18 +6841,29 @@ Raises ValueError.
 ```nim fragment
 proc chooseByLine(meta: ChunkMeta;
                   picks, earlier: var openArray[FirstBreakPick];
-                  mask: openArray[bool]; params: FirstBreakParams): int
+                  mask: openArray[bool]; params: FirstBreakParams;
+                  prefer = plNone): LineChoice
 ```
 
-Gives each doubtful pick the one of its two times that the record's line supports, and returns the number of traces chosen. `picks` and `earlier` are one record's, as the `pickInto` with `earlier` fills them, and must be two arrays. `params` are the picker's (`plan.params`). `mask` is that of `fitBreakLine`: leave dead and failed rows out of it.
+Gives each doubtful pick the one of its two times that the record's line supports, if the record has one such line. `picks` and `earlier` are one record's, as the `pickInto` with `earlier` fills them, and must be two arrays. `params` are the picker's (`plan.params`). `mask` is that of `fitBreakLine`: leave dead and failed rows out of it.
 
 A trace is doubtful when `mask` marks it, its pick has confidence 0 and `earlier` holds an onset at another time. No other trace is changed, and no pick moves to a time the picker did not find.
 
-`fitBreakLine` fits two lines: one with every doubtful trace on its later time, one with every doubtful trace on its earlier time, each with the confidence its `snrDb` gives (`confidence(params, snrDb)`). The earlier line is taken when it is trusted and its sigma is at most 1.5 times the later line's, or 3 ms if that is more or the later line is not trusted. Otherwise the later line is taken if it is trusted. Without a line nothing changes and the result is 0.
+`fitBreakLine` fits two lines: one with every doubtful trace on its later time, one with every doubtful trace on its earlier time, each with the confidence its `snrDb` gives (`confidence(params, snrDb)`). A line is tight when it is trusted and its sigma is at most 1.5 times the other's, or 3 ms if that is more or the other is not trusted. The verdict is:
 
-A doubtful trace gets the time nearer the line taken (the later of two equally near), if it lies within `max(TrimFloorMs, TrimSigmas * sigma)` of it, with the confidence of its own SNR. `earlier` gets the other one, which after a choice of the earlier onset is the later pick. A trace with neither time that near, or without an offset, stays doubtful.
+- `lvCompeting`: both are tight, and on a doubtful trace they lie more than `max(TrimFloorMs, TrimSigmas * sigma)` apart, with the smaller sigma. Nothing changes unless `prefer` names a line, which is then taken;
 
-Wrong when noise before the breaks lines up across the traces as tightly as the breaks do: the noise is then chosen, with confidence. The number of picks on a line does not count, so noise on part of the traces can do it.
+- `lvEarlier`: otherwise, the earlier line is tight and is taken;
+
+- `lvLater`: otherwise, the later line is trusted and is taken;
+
+- `lvNoLine`: otherwise. Nothing changes.
+
+`prefer` is used under `lvCompeting` only and does not change the verdict.
+
+With a line taken, a doubtful trace gets the time nearer it (the later of two equally near), if that lies within `max(TrimFloorMs, TrimSigmas * sigma)` of it, with the confidence of its own SNR. `earlier` gets the other time, which after a choice of the earlier onset is the later pick. Every other trace stays doubtful, as one without an offset.
+
+Wrong when noise before the breaks lines up across the traces and only its line is tight: the noise is then chosen, with confidence.
 
 Costs two calls of `fitBreakLine`, and none without a doubtful trace. Raises `ValueError` unless all four inputs have the same row count.
 

@@ -13,8 +13,10 @@
 ## `chooseByLine`: without the choice the far-half record's line is trusted 61 ms
 ## late and the bend's 551 ms. Seen fail, each check removed alone: the row counts,
 ## the mask, the confidence of 0, the two different times, the order by time, the
-## return without a doubtful trace, the limit on the earlier line's sigma, its
-## floor, the trust in the later line and the trim's cut.
+## return without a doubtful trace, each line's limit on its sigma,
+## the floor of that limit, the competing lines' cut and its smaller sigma, the
+## preference, the trust in the later line and the trim's cut. With the competing verdict removed,
+## noise lined up on a part of the traces is chosen.
 
 import std/[assertions, math, random]
 import parseSEG, processSEG
@@ -177,8 +179,11 @@ type
     picks, earlier: seq[FirstBreakPick]
     mask: seq[bool]
 
-  Bursts = enum # what stands beside the breaks of a synthetic record
-    lateOn60, lateFarHalf, lateOnAll, lateBend, earlyOn30, earlyOn60, earlyOnAll
+  Bursts = enum                                 # what stands beside a record's breaks
+    laterOn60, laterFarHalf, laterOnAll, laterBend, earlierOn30, earlierOn60, earlierOnAll,
+    linedOn20, linedOn30, linedOn50, linedOn70, # noise on one line, the other traces clean
+    amid20, amid30, amid50,                     # noise everywhere, this share on one line
+    linedSlope60                                # on a line of another velocity
 
 func pickAt(timeMs, snrDb: float64; confidence = 1.0): FirstBreakPick =
   FirstBreakPick(timeMs: timeMs, col: int(timeMs / 2), snrDb: snrDb, confidence: confidence)
@@ -197,15 +202,16 @@ proc soundPicks(n: int): Doubts =
     result.earlier[i] = noPick()
     result.mask[i] = true
 
-proc doubt(d: var Doubts; i: int; earlyMs, lateMs: float64; earlyDb = 20.0; lateDb = 40.0) =
+proc doubt(d: var Doubts; i: int; earlierMs, laterMs: float64; earlierDb = 20.0; laterDb = 40.0) =
   # As `pickInto` leaves a pick behind an earlier onset.
   let params = FirstBreakParams()
-  d.picks[i] = pickAt(lateMs, lateDb, 0)
-  d.earlier[i] = pickAt(earlyMs, earlyDb, params.confidence(earlyDb))
+  d.picks[i] = pickAt(laterMs, laterDb, 0)
+  d.earlier[i] = pickAt(earlierMs, earlierDb, params.confidence(earlierDb))
 
-proc choose(d: var Doubts; params = FirstBreakParams(); failed: seq[int] = @[]): int =
+proc choose(d: var Doubts; params = FirstBreakParams(); failed: seq[int] = @[];
+    prefer = plNone): LineChoice =
   let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2, failed = failed)
-  result = chooseByLine(meta, d.picks, d.earlier, d.mask, params)
+  result = chooseByLine(meta, d.picks, d.earlier, d.mask, params, prefer)
 
 func sameBits(a, b: FirstBreakPick): bool =
   a.col == b.col and sameBits(a.timeMs, b.timeMs) and sameBits(a.snrDb, b.snrDb) and
@@ -219,41 +225,51 @@ func sameBits(a, b: Doubts): bool =
   if result:
     for row in 0..<a.picks.len: result = result and sameBits(a, b, row)
 
-const RecordSamples = 1000
+const RecordMs = 2000.0
 
-proc burstRecord(kind: Bursts; seed: int): tuple[d: Doubts; samples: Tensor[float32];
-    truth: seq[float64]] =
+proc burstRecord(kind: Bursts; seed: int; dtMs = 2.0): tuple[d: Doubts;
+    samples: Tensor[float32]; truth: seq[float64]] =
   # 120 breaks of amplitude 1 in a noise of 0.05: a burst of 20 comes 60 ms after
   # some, or a noise burst of 1 comes 60 to 160 ms before. In the bend's record
   # the strong arrival is the direct wave, behind a weak refraction from 800 m on.
+  # The lined-up noise stands 80 ms before the break, or on a line of its own.
   const n = 120
+  let samples = int(RecordMs / dtMs)
   var rng = initRand(seed)
-  result = (soundPicks(n), zeros[float32](n, RecordSamples), newSeq[float64](n))
+  result = (soundPicks(n), zeros[float32](n, samples), newSeq[float64](n))
   for i in 0..<n:
     let offset = 25.0 * float64(i + 1)
     result.d.keys[i] = stationKeys(0, offset, 0, 0, 2)
-    result.d.counts[i] = RecordSamples
-    var x = zeroSignal[float32](RecordSamples)
+    result.d.counts[i] = samples
+    var x = zeroSignal[float32](samples)
     let (share, delay) = (rng.rand(1.0), 60 + rng.rand(100.0))
-    if kind == lateBend:
+    if kind == laterBend:
       let (direct, refracted) = (100 + offset / 2, 300 + offset / 4)
       result.truth[i] = min(direct, refracted)
-      x.addOnset(2, direct, 30, amp = 20)
-      x.addOnset(2, refracted, 30)
+      x.addOnset(dtMs, direct, 30, amp = 20)
+      x.addOnset(dtMs, refracted, 30)
     else:
       result.truth[i] = 250 + offset / 3
-      x.addOnset(2, result.truth[i], 30)
+      x.addOnset(dtMs, result.truth[i], 30)
       let hit = case kind
-        of earlyOn30: share < 0.3
-        of lateOn60, earlyOn60: share < 0.6
-        of lateFarHalf: i >= n div 2
+        of linedOn20, amid20: share < 0.2
+        of earlierOn30, linedOn30, amid30: share < 0.3
+        of linedOn50, amid50: share < 0.5
+        of laterOn60, earlierOn60, linedSlope60: share < 0.6
+        of linedOn70: share < 0.7
+        of laterFarHalf: i >= n div 2
         else: true
-      if hit and kind >= earlyOn30:
-        x.addOnset(2, result.truth[i] - delay, 40, decayMs = 10)
+      if kind >= linedOn20:
+        let lined = if kind == linedSlope60: 150 + offset / 6 else: result.truth[i] - 80
+        if hit: x.addOnset(dtMs, lined, 40, decayMs = 10)
+        elif kind in {amid20, amid30, amid50}:
+          x.addOnset(dtMs, result.truth[i] - delay, 40, decayMs = 10)
+      elif hit and kind >= earlierOn30:
+        x.addOnset(dtMs, result.truth[i] - delay, 40, decayMs = 10)
       elif hit:
-        x.addOnset(2, result.truth[i] + 60, 30, amp = 20)
+        x.addOnset(dtMs, result.truth[i] + 60, 30, amp = 20)
     x.addNoise(0.05, seed * 1000 + i)
-    for j in 0..<RecordSamples: result.samples[i, j] = x[j]
+    for j in 0..<samples: result.samples[i, j] = x[j]
 
 func shares(picks: seq[FirstBreakPick]; truth: seq[float64]): tuple[wrong, right: int] =
   # The confident picks on another arrival, and those on the first.
@@ -429,24 +445,27 @@ proc main*() =
     d.earlier[6] = FirstBreakPick(col: 60, snrDb: 30, confidence: 1)
     d.doubt(7, lineMs(7), lineMs(7)) # one time twice is no choice
     let before = d
-    var chosen = -1
+    var got: LineChoice
     let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2)
     let spent = allocsIn:
-      chosen = chooseByLine(meta, d.picks, d.earlier, d.mask, FirstBreakParams())
-    doAssert chosen == 0 and sameBits(d, before), "only doubtful traces may change"
-    doAssert spent <= 8, "no line is fitted without a doubtful trace: " & $spent & " allocations"
+      got = chooseByLine(meta, d.picks, d.earlier, d.mask, FirstBreakParams())
+    doAssert got.chosen == 0 and sameBits(d, before), "only doubtful traces may change"
+    doAssert got.verdict == lvNoDoubt and got.later.sigmaMs.isNaN and got.earlier.sigmaMs.isNaN
+    doAssert spent <= 8, "no line without a doubtful trace: " & $spent &
+      " allocations"
     var none = soundPicks(0)
-    doAssert none.choose() == 0
+    doAssert none.choose().verdict == lvNoDoubt
 
   block each_gets_the_time_on_the_line:
     var d = soundPicks(60)
     for i in 0..<60:
-      if i mod 4 == 1: d.doubt(i, lineMs(i), lineMs(i) + 60, earlyDb = 18)
-      elif i mod 4 == 2: d.doubt(i, lineMs(i) - 70, lineMs(i), lateDb = 16)
+      if i mod 4 == 1: d.doubt(i, lineMs(i), lineMs(i) + 60, earlierDb = 18)
+      elif i mod 4 == 2: d.doubt(i, lineMs(i) - 70, lineMs(i), laterDb = 16)
     d.doubt(20, lineMs(20) - 60, lineMs(20) + 60) # neither is near the line
     let before = d
     let params = FirstBreakParams(lowDb: 4, highDb: 24)
-    doAssert d.choose(params) == 30
+    let got = d.choose(params)
+    doAssert got.chosen == 30 and got.verdict == lvEarlier, "the lines agree: nothing competes"
     for i in 0..<60:
       if i mod 4 == 1:
         doAssert d.picks[i].timeMs == lineMs(i) and d.earlier[i].timeMs == lineMs(i) + 60
@@ -458,60 +477,113 @@ proc main*() =
       else:
         doAssert sameBits(d, before, i), "row " & $i & " must stay as it was"
     let once = d
-    doAssert d.choose(params) == 0 and sameBits(d, once), "a chosen trace is not doubtful"
+    doAssert d.choose(params).chosen == 0 and sameBits(d, once), "a chosen trace is not doubtful"
 
   block the_order_of_the_two_times_does_not_matter:
     # Onsets of 10 dB have too little confidence for the fit, so the line is
     # exactly that of the sound picks and rows 5 and 9 are 10 ms from it on
     # both sides: the later time wins.
     var d = soundPicks(60)
-    for i in [5, 9]: d.doubt(i, lineMs(i) - 10, lineMs(i) + 10, earlyDb = 10, lateDb = 10)
+    for i in [5, 9]: d.doubt(i, lineMs(i) - 10, lineMs(i) + 10, earlierDb = 10, laterDb = 10)
     for i in 30..<60: d.doubt(i, lineMs(i), lineMs(i) + 60)
     var swapped = d
     for i in 0..<60:
       if d.picks[i].confidence == 0:
         swap(swapped.picks[i], swapped.earlier[i])
         swapped.picks[i].confidence = 0
-    doAssert d.choose() == 32 and swapped.choose() == 32
+    doAssert d.choose(prefer = plEarlier).chosen == 32
+    doAssert swapped.choose(prefer = plEarlier).chosen == 32
     doAssert d.picks[5].timeMs == lineMs(5) + 10 and d.picks[9].timeMs == lineMs(9) + 10
     doAssert sameBits(d, swapped), "the two times' places changed the choice"
 
-  block the_earlier_line_must_be_as_tight:
+  block a_line_must_be_tight:
     # Scatter in ms (every second trace early, every second late) of the onsets
-    # and of the picks, and whether the onsets are taken. Sigma is about 1.5
-    # times the scatter; the limit is 1.5 times the picks' sigma, at least 3 ms.
-    for (early, late, lateDb, chosen, earlyTaken) in [
-        (0.0, 0.0, 40.0, 60, true), (1.7, 0.0, 40.0, 60, true), (2.4, 0.0, 40.0, 60, false),
-        (6.0, 0.0, 40.0, 60, false), (4.0, 3.0, 40.0, 60, true), (6.0, 3.0, 40.0, 60, false),
+    # and of the picks, 60 ms apart. Sigma is about 1.5 times the scatter; a line
+    # is tight to 1.5 times the other's sigma, at least 3 ms. Two tight lines compete.
+    for (early, late, laterDb, want) in [
+        (0.0, 0.0, 40.0, lvCompeting), (1.7, 0.0, 40.0, lvCompeting), (2.4, 0.0, 40.0, lvLater),
+        (6.0, 0.0, 40.0, lvLater), (4.0, 3.0, 40.0, lvCompeting), (6.0, 3.0, 40.0, lvLater),
+        (0.0, 1.7, 40.0, lvCompeting), (0.0, 2.4, 40.0, lvEarlier), (3.0, 6.0, 40.0, lvEarlier),
         # Picks near the noise make no line: the floor is the limit left.
-        (1.7, 0.0, 10.0, 60, true), (6.0, 0.0, 10.0, 0, false)]:
+        (1.7, 0.0, 10.0, lvEarlier), (6.0, 0.0, 10.0, lvNoLine)]:
       var d = soundPicks(60)
       for i in 0..<60:
         let side = if i mod 2 == 0: 1.0 else: -1.0
-        d.doubt(i, lineMs(i) - 60 + side * early, lineMs(i) + side * late, lateDb = lateDb)
+        d.doubt(i, lineMs(i) - 60 + side * early, lineMs(i) + side * late, laterDb = laterDb)
       let before = d
-      let label = "scatter " & $early & " against " & $late & " ms at " & $lateDb & " dB"
+      let label = "scatter " & $early & " against " & $late & " ms at " & $laterDb & " dB"
       let got = d.choose()
-      doAssert got == chosen, label & ": " & $got
-      if chosen == 0:
-        doAssert sameBits(d, before), label & ": nothing may change without a line"
+      doAssert got.verdict == want, label & ": " & $got.verdict
+      if want in {lvCompeting, lvNoLine}:
+        doAssert got.chosen == 0 and sameBits(d, before), label & ": nothing may change"
       else:
+        doAssert got.chosen == 60, label
         for i in 0..<60:
-          let want = if earlyTaken: before.earlier[i] else: before.picks[i]
-          doAssert d.picks[i].timeMs == want.timeMs, label & ", row " & $i
+          let time = if want == lvEarlier: before.earlier[i] else: before.picks[i]
+          doAssert d.picks[i].timeMs == time.timeMs, label & ", row " & $i
+
+  block lines_compete_beyond_the_cut:
+    # Onsets `gap` ms before the picks, each with its own gaussian scatter. The cut
+    # is max(12 ms, 3 sigma) of the line with the smaller sigma.
+    for (gap, early, late, want) in [(11.0, 0.0, 0.0, lvEarlier), (13.0, 0.0, 0.0, lvCompeting),
+        (15.0, 5.0, 9.0, lvEarlier), (20.0, 5.0, 9.0, lvCompeting)]:
+      var rng = initRand(1)
+      var d = soundPicks(60)
+      for i in 0..<60:
+        d.doubt(i, lineMs(i) - gap + rng.gauss(0, early), lineMs(i) + rng.gauss(0, late))
+      let got = d.choose()
+      let (a, b) = (got.earlier.sigmaMs, got.later.sigmaMs)
+      doAssert got.verdict == want, $gap & " ms apart: " & $got.verdict & ", sigma " & $a &
+        " and " & $b
+      if gap == 20:
+        for i in 0..<60:
+          doAssert abs(got.later.model[i] - got.earlier.model[i]) <= 3 * max(a, b),
+            "within the looser line's cut"
+
+  block the_callers_word:
+    var d = soundPicks(60)
+    for i in 0..<60: d.doubt(i, lineMs(i) - 60, lineMs(i))
+    let before = d
+    let none = d.choose()
+    doAssert none.verdict == lvCompeting and none.chosen == 0 and sameBits(d, before)
+    doAssert none.later.used == 60 and none.earlier.used == 60 and none.later.sigmaMs < 1e-9 and
+      none.earlier.sigmaMs < 1e-9 and none.earlier.model[3] < none.later.model[3] - 59
+    for prefer in [plLater, plEarlier]:
+      var e = before
+      let got = e.choose(prefer = prefer)
+      doAssert got.verdict == lvCompeting and got.chosen == 60, $prefer
+      for i in 0..<60:
+        let (took, left) = if prefer == plEarlier: (before.earlier[i], before.picks[i])
+                           else: (before.picks[i], before.earlier[i])
+        doAssert e.picks[i].timeMs == took.timeMs and e.earlier[i].timeMs == left.timeMs, $prefer
+        doAssert e.picks[i].confidence == 1, $prefer
+    # Where the lines do not compete the word changes nothing.
+    for (early, late, laterDb) in [(6.0, 0.0, 40.0), (0.0, 2.4, 40.0), (6.0, 0.0, 10.0)]:
+      var plain = soundPicks(60)
+      for i in 0..<60:
+        let side = if i mod 2 == 0: 1.0 else: -1.0
+        plain.doubt(i, lineMs(i) - 60 + side * early, lineMs(i) + side * late, laterDb = laterDb)
+      let asGiven = plain
+      let want = plain.choose()
+      for prefer in [plLater, plEarlier]:
+        var e = asGiven
+        let got = e.choose(prefer = prefer)
+        doAssert got.verdict == want.verdict and got.chosen == want.chosen and
+          sameBits(e, plain), $prefer & " under " & $want.verdict
 
   block no_line_no_choice:
     for n in [1, 9, 10]:
       var d = soundPicks(n)
       for i in 0..<n: d.doubt(i, lineMs(i), lineMs(i) + 60)
       let before = d
-      let chosen = d.choose()
-      doAssert chosen == (if n < MinTrimmedPicks: 0 else: n), $n & " traces"
-      doAssert (chosen == 0) == sameBits(d, before)
+      let got = d.choose()
+      doAssert got.chosen == 0 and sameBits(d, before), $n & " traces"
+      doAssert got.verdict == (if n < MinTrimmedPicks: lvNoLine else: lvCompeting)
+      doAssert d.choose(prefer = plEarlier).chosen == (if n < MinTrimmedPicks: 0 else: n)
     var d = soundPicks(40)
-    for i in 0..<40: d.doubt(i, lineMs(i), lineMs(i) + 60, earlyDb = 10, lateDb = 10)
+    for i in 0..<40: d.doubt(i, lineMs(i), lineMs(i) + 60, earlierDb = 10, laterDb = 10)
     let before = d
-    doAssert d.choose() == 0 and sameBits(d, before), "no confident time, no line"
+    doAssert d.choose().verdict == lvNoLine and sameBits(d, before), "no confident time, no line"
 
   block rows_left_alone:
     var d = soundPicks(60)
@@ -522,7 +594,7 @@ proc main*() =
     d.keys[20].status = tsDead
     d.keys[40].offset = NaN
     let before = d
-    doAssert d.choose(failed = @[30]) == 26
+    doAssert d.choose(failed = @[30]).chosen == 26
     for i in 0..<60:
       if i in [10, 20, 30, 40] or i mod 2 == 1:
         doAssert sameBits(d, before, i), "row " & $i & " must stay as it was"
@@ -546,66 +618,98 @@ proc main*() =
     const records = 3
     var ws = initWorkspace()
     var pool = newProcessPool(3)
-    for kind in Bursts:
+    for kind in laterOn60..earlierOnAll:
       for bandPass in [false, true]:
-        if bandPass and kind notin {lateFarHalf, lateBend, earlyOn60}: continue
-        let params = if bandPass: FirstBreakParams(lowCutHz: 8, highCutHz: 60)
-                     else: FirstBreakParams()
-        let plan = initFirstBreakPlan(float32, params, 2, RecordSamples)
-        ws.reserve(plan.workspaceSize)
-        # The band-pass delays every pick by about 5 ms (qc/firstbreak).
-        let near = if bandPass: 9.0 else: 3.0
-        var (wrongBefore, wrong, right) = (0, 0, 0)
-        for seed in 1..(if bandPass: 1 else: records):
-          var (d, samples, truth) = burstRecord(kind, seed)
-          let label = $kind & " band-pass " & $bandPass & " record " & $seed
-          let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2)
+        if not bandPass or kind in {laterFarHalf, laterBend, earlierOn60}:
+          let params = if bandPass: FirstBreakParams(lowCutHz: 8, highCutHz: 60)
+                       else: FirstBreakParams()
+          let plan = initFirstBreakPlan(float32, params, 2, int(RecordMs / 2))
+          ws.reserve(plan.workspaceSize)
+          # The band-pass delays every pick by about 5 ms (qc/firstbreak).
+          let near = if bandPass: 9.0 else: 3.0
+          var (wrongBefore, wrong, right) = (0, 0, 0)
+          for seed in 1..(if bandPass: 1 else: records):
+            var (d, samples, truth) = burstRecord(kind, seed)
+            let label = $kind & " band-pass " & $bandPass & " record " & $seed
+            let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2)
+            plan.pickInto(samples, meta, d.picks, d.earlier, ws)
+            var certain = d.picks
+            for p in certain.mitems: p.confidence = params.confidence(p.snrDb)
+            wrongBefore += shares(certain, truth).wrong
+            let old = fitBreakLine(meta, certain, d.mask).trimmed
+            let oldError = abs(old.model[^1] - truth[^1])
+            if kind < earlierOn30: doAssert old.trusted and oldError > 50, label
+            var pooled = d
+            if seed == 1:
+              pool.pickInto(plan, samples, meta, pooled.picks, pooled.earlier)
+            var doubtful = 0
+            for i, p in d.picks:
+              if p.confidence == 0 and d.earlier[i].col >= 0: inc doubtful
+            let before = d
+            var got = chooseByLine(meta, d.picks, d.earlier, d.mask, plan.params)
+            let competes = kind <= laterBend
+            doAssert (got.verdict == lvCompeting) == competes, label & ": " & $got.verdict
+            if competes:
+              doAssert got.chosen == 0 and sameBits(d, before), label & ": nothing may change"
+            let prefer = if competes: plEarlier else: plNone
+            if competes:
+              got = chooseByLine(meta, d.picks, d.earlier, d.mask, plan.params, prefer)
+            let chosen = got.chosen
+            doAssert chosen > 0 and chosen <= doubtful, label
+            doAssert chooseByLine(meta, pooled.picks, pooled.earlier, d.mask, params,
+              prefer).chosen == chosen
+            doAssert sameBits(d, pooled), label & ": the pool's picks are chosen alike"
+            for i, p in before.picks:
+              if p.confidence > 0: doAssert sameBits(d, before, i), label & ": sound row " & $i
+            let (trimmed, _) = fitBreakLine(meta, d.picks, d.mask)
+            doAssert trimmed.trusted, label
+            doAssert abs(trimmed.model[^1] - truth[^1]) < near, label & ": line " &
+              $(trimmed.model[^1] - truth[^1]) & " ms off"
+            let count = shares(d.picks, truth)
+            wrong += count.wrong
+            right += count.right
+            if kind == laterFarHalf:
+              # What reads the picks afterwards has the far half back.
+              var (unchosenFit, fit) = (ShotFit(), ShotFit())
+              fitShot(meta, before.picks, ShotFitParams(), unchosenFit)
+              fitShot(meta, d.picks, ShotFitParams(), fit)
+              doAssert unchosenFit.used <= 62 and fit.used >= 118, label
+              var times, confidence = newSeq[float64](d.picks.len)
+              for i, p in d.picks: (times[i], confidence[i]) = (p.timeMs, p.confidence)
+              let verdict = applyRule(times, confidence, trimmed.model, RuleGeometry())
+              doAssert verdict.nComparable >= 118 and verdict.nFlagged == 0, label & ": " &
+                $verdict.nComparable & " comparable, " & $verdict.nFlagged & " flagged"
+          if not bandPass:
+            let point = 120 * records div 100 # 1 % of the picks
+            let label = $kind & ": " & $wrongBefore & " wrong before, " & $wrong & " after, " &
+              $right & " right"
+            case kind
+            of laterOn60, laterFarHalf, laterOnAll:
+              doAssert wrong == 0 and right == 120 * records, label
+            of laterBend: doAssert wrong <= 5 * point and right >= 94 * point, label
+            of earlierOn30, earlierOn60, earlierOnAll: doAssert wrong <= wrongBefore + point, label
+            else: discard
+
+  block lined_up_noise:
+    # Noise on one line before the breaks: never more confident wrong picks than
+    # the SNR alone gives, without band-pass, at 1, 2 and 4 ms.
+    var ws = initWorkspace()
+    for dtMs in [1.0, 2.0, 4.0]:
+      let plan = initFirstBreakPlan(float32, FirstBreakParams(), dtMs, int(RecordMs / dtMs))
+      ws.reserve(plan.workspaceSize)
+      for kind in linedOn20..linedSlope60:
+        var (wrongBefore, wrong) = (0, 0)
+        for seed in 1..3:
+          var (d, samples, truth) = burstRecord(kind, seed, dtMs)
+          let meta = initChunkMeta(rowsOf(d.keys, d.counts), dtMs)
           plan.pickInto(samples, meta, d.picks, d.earlier, ws)
           var certain = d.picks
-          for p in certain.mitems: p.confidence = params.confidence(p.snrDb)
+          for p in certain.mitems: p.confidence = plan.params.confidence(p.snrDb)
           wrongBefore += shares(certain, truth).wrong
-          let old = fitBreakLine(meta, certain, d.mask).trimmed
-          let oldError = abs(old.model[^1] - truth[^1])
-          if kind < earlyOn30: doAssert old.trusted and oldError > 50, label
-          var pooled = d
-          if seed == 1:
-            pool.pickInto(plan, samples, meta, pooled.picks, pooled.earlier)
-          var doubtful = 0
-          for i, p in d.picks:
-            if p.confidence == 0 and d.earlier[i].col >= 0: inc doubtful
-          let before = d
-          let chosen = chooseByLine(meta, d.picks, d.earlier, d.mask, plan.params)
-          doAssert chosen > 0 and chosen <= doubtful, label
-          doAssert chooseByLine(meta, pooled.picks, pooled.earlier, d.mask, params) == chosen
-          doAssert sameBits(d, pooled), label & ": the pool's picks are chosen alike"
-          for i, p in before.picks:
-            if p.confidence > 0: doAssert sameBits(d, before, i), label & ": sound row " & $i
-          let (trimmed, _) = fitBreakLine(meta, d.picks, d.mask)
-          doAssert trimmed.trusted, label
-          doAssert abs(trimmed.model[^1] - truth[^1]) < near, label & ": line " &
-            $(trimmed.model[^1] - truth[^1]) & " ms off"
-          let count = shares(d.picks, truth)
-          wrong += count.wrong
-          right += count.right
-          if kind == lateFarHalf:
-            # What reads the picks afterwards has the far half back.
-            var (unchosenFit, fit) = (ShotFit(), ShotFit())
-            fitShot(meta, before.picks, ShotFitParams(), unchosenFit)
-            fitShot(meta, d.picks, ShotFitParams(), fit)
-            doAssert unchosenFit.used <= 62 and fit.used >= 118, label
-            var times, confidence = newSeq[float64](d.picks.len)
-            for i, p in d.picks: (times[i], confidence[i]) = (p.timeMs, p.confidence)
-            let verdict = applyRule(times, confidence, trimmed.model, RuleGeometry())
-            doAssert verdict.nComparable >= 118 and verdict.nFlagged == 0, label & ": " &
-              $verdict.nComparable & " comparable, " & $verdict.nFlagged & " flagged"
-        if not bandPass:
-          let point = 120 * records div 100 # 1 % of the picks
-          let label = $kind & ": " & $wrongBefore & " wrong before, " & $wrong & " after, " &
-            $right & " right"
-          case kind
-          of lateOn60, lateFarHalf, lateOnAll: doAssert wrong == 0 and right == 120 * records, label
-          of lateBend: doAssert wrong <= 5 * point and right >= 94 * point, label
-          of earlyOn30, earlyOn60, earlyOnAll: doAssert wrong <= wrongBefore + point, label
+          discard chooseByLine(meta, d.picks, d.earlier, d.mask, plan.params)
+          wrong += shares(d.picks, truth).wrong
+        doAssert wrong <= wrongBefore, $kind & " at " & $dtMs & " ms: " & $wrongBefore &
+          " wrong before, " & $wrong & " after"
 
   block no_brackets:
     let empty = fillGaps(times = [])

@@ -139,7 +139,7 @@ for r in 0 ..< meta.len:
 var mask = newSeq[bool](meta.len)       # the live rows whose picks may count
 for r in 0 ..< meta.len: mask[r] = meta.isLive(r)
 let burstMs = picks[30].timeMs
-doAssert chooseByLine(meta, picks, earlier, mask, plan.params) == 1
+doAssert chooseByLine(meta, picks, earlier, mask, plan.params).chosen == 1
 doAssert abs(picks[30].timeMs - truth[30]) < 5 and picks[30].confidence > 0.9
 doAssert earlier[30].timeMs == burstMs  # the time not chosen
 let line = fitBreakLine(meta, picks, mask)
