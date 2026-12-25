@@ -32,6 +32,8 @@
 ## Fail-first (first breaks with earlier onsets), then restored: the length of
 ## `earlier` not checked on the caller's thread, and `earlier` passed on when it
 ## was not given: `pool_picks_with_earlier_onsets` (no `ValueError`; a crash).
+## A gather of no rows passed to the workers (`earlier` form): the same block
+## (`IndexDefect`).
 
 import std/[assertions, math]
 import processSEG
@@ -728,5 +730,11 @@ proc main*() =
           var short = newSeq[FirstBreakPick](g.len - 1)
           doAssertRaises(ValueError): pool.pickInto(plan, g.data, meta, got, short)
           doAssertRaises(ValueError): pool.pickInto(plan, g.data, meta, short, got)
+          # A gather of no rows.
+          var none, noneEarlier: seq[FirstBreakPick]
+          let noRows = rowBlock(newSeq[float32](0), 0, 600)
+          let noMeta = initChunkMeta(default(TraceRows), 2)
+          pool.pickInto(plan, noRows, noMeta, none)
+          pool.pickInto(plan, noRows, noMeta, none, noneEarlier)
 
 when isMainModule: main()

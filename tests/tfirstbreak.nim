@@ -634,7 +634,9 @@ proc main*() =
               doAssert now.confidence == 0, at & $now
               now.confidence = p.confidence(now.snrDb)
             doAssert sameBits(now, was), at & $now & " vs " & $was
-          # The last bits of the sums depend on the compiler's rounding.
+          # Only the columns are exact. The sums hold to 1e-6, not to the bit
+          # (their last bits depend on the compiler's rounding, so no hash): a
+          # change in an SNR's last bits passes.
           let want = before[cell]
           doAssert sums.col == want.col, at & $sums
           doAssert abs(sums.snrDb - want.snrDb) < 1e-6, at & $sums
@@ -705,16 +707,16 @@ proc main*() =
       let plan = initFirstBreakPlan(float32, FirstBreakParams(pickMethod: m), dt, 1000)
       ws.reserve(plan.workspaceSize)
       for (first, level, burst) in [(125, 0.1'f32, 100.0), (10, 0'f32, 1e5)]:
-        if m == pmCoppens and level == 0: continue
-        for seed in 1'i64 .. 20:
-          var x = newSeq[float32](1000)
-          x.addNoise(1, seed)
-          for j in first ..< 170: x[j] *= level
-          x.addOnset(dt, 460, 30, amp = burst)
-          var earlier: FirstBreakPick
-          let p = plan.pick(x, earlier, ws)
-          doAssert p.timeMs > 430 and earlier.col == -1 and p.confidence > 0.9,
-            $m & " level " & $level & " seed " & $seed & ": " & $p & " " & $earlier
+        if not (m == pmCoppens and level == 0):
+          for seed in 1'i64 .. 20:
+            var x = newSeq[float32](1000)
+            x.addNoise(1, seed)
+            for j in first ..< 170: x[j] *= level
+            x.addOnset(dt, 460, 30, amp = burst)
+            var earlier: FirstBreakPick
+            let p = plan.pick(x, earlier, ws)
+            doAssert p.timeMs > 430 and earlier.col == -1 and p.confidence > 0.9,
+              $m & " level " & $level & " seed " & $seed & ": " & $p & " " & $earlier
 
   block earlier_level_and_confidence:
     for bad in [NaN, -Inf]:
@@ -774,6 +776,12 @@ proc main*() =
           for r in 0 ..< g.len:
             doAssert sameBits(got[r], earlier[r]) and sameBits(gotPicks[r], picks[r]), at & $r
           doAssert allocsIn(plan.pickInto(g.data, meta, gotPicks, got, ws)) == 0
+          # A gather of no rows.
+          var none, noneEarlier: seq[FirstBreakPick]
+          let noRows = rowBlock(newSeq[float32](0), 0, 1000)
+          let noMeta = initChunkMeta(default(TraceRows), dt)
+          plan.pickInto(noRows, noMeta, none, ws)
+          plan.pickInto(noRows, noMeta, none, noneEarlier, ws)
     let plan = initFirstBreakPlan(float32, FirstBreakParams(), dt, 1000)
     var ws = initWorkspace()
     ws.reserve(plan.workspaceSize)

@@ -247,7 +247,8 @@ proc initFirstBreakPlan*(T: typedesc[SampleType], params: FirstBreakParams,
   ## `dtMs`. Supports fixed or LMO-guided search windows and optional
   ## minimum-phase filtering. Raises `ValueError` for windows that are not finite and
   ## positive, `ltaMs < windowMs`, a negative or NaN stabilization, `lowDb ≥
-  ## highDb`, an `earlierDb` that is NaN or -Inf, a search window with `searchEndMs < searchStartMs`, a guide
+  ## highDb`, an `earlierDb` that is NaN or -Inf,
+  ## a search window with `searchEndMs < searchStartMs`, a guide
   ## velocity that is not positive, negative or NaN guide margins, cuts or
   ## a slope the Butterworth design rejects at `dtMs` (`butterBandPass`;
   ## the slope a multiple of 6 dB/octave), `samples < 1`, or a `dtMs` that
@@ -479,11 +480,11 @@ proc earlierOnset[T](plan: FirstBreakPlan[T], p, a: ptr UncheckedArray[float64],
   # window before the pick. `noPick()` when it finds none, or one below
   # `earlierDb`. Overwrites `a`.
   result = noPick()
+  # Band-passed noise is correlated: half a window of it is one or two
+  # independent values, too few for a noise level.
   let n = col - plan.w - s.lo
   let gap = plan.w div 2 # guard gap, as the pick's own
   let half = (plan.snr + 1) div 2 # the least a noise or signal window holds
-  # Band-passed noise is correlated: half a window of it is one or two
-  # independent values, too few for a noise level.
   let quiet = if plan.filtered: plan.snr else: half # the least before the gap
   if n >= 2 * half + gap:
     let q = cast[ptr UncheckedArray[float64]](addr p[s.lo])
