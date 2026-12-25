@@ -1,7 +1,8 @@
 ## Pre-stack throughput, one thread, a panel of 2000
 ## traces × 2001 samples of float32 at 2 ms (16 MB): statics, LMO, NMO
 ## (linear and cubic), stacking into bins, first-break picking (three methods,
-## with and without the band-pass) and the per-shot refraction fit. Then a
+## with and without the band-pass) and the per-shot refraction fit. Then the
+## semblance of a gather of 512 traces over 51 trial velocities, and a
 ## brute stack of a shot-sorted line written to a temporary SEG-Y file
 ## (12 000 traces × 1001 samples, 48 MB), with 1 and 4 workers: a velocity
 ## function, a 2D field, and datum statics with a band-pass and cubic NMO.
@@ -9,6 +10,7 @@
 import std/[options, os, strutils]
 import benchutil
 import parseSEG, processSEG
+import processSEG/velocity/semblance
 import ../tests/utils/synth
 
 const
@@ -87,6 +89,39 @@ proc stackBench() =
   f.close()
   removeFile(path)
 
+proc semblanceBench() =
+  ## One redraw of a velocity panel: 512 traces × 1500 samples to 3200 m, 51
+  ## velocities, every 2nd sample out, a 40 ms window.
+  const
+    rows = 512
+    cols = 1500
+  var offsets = newSeq[float64](rows)
+  for i in 0..<rows: offsets[i] = 40 + 3160 * float64(i) / float64(rows - 1)
+  var g = cmpGather[float32](0, offsets, cols, dt)
+  g.addHyperbola(1200, 2200, 25)
+  for r in 0..<rows:
+    var x = newSeq[float32](cols)
+    x.addNoise(0.1, seed = r)
+    for j in 0..<cols: g.data[r, j] += x[j]
+  let meta = initChunkMeta(g.rows, dtMs = dt)
+  var velocities = newSeq[float64](51)
+  for i in 0..<velocities.len: velocities[i] = 1500 + 50 * float64(i)
+  let axis = SemblanceAxis(startMs: 0, intervalMs: 2 * dt, count: cols div 2)
+  var ws = initWorkspace()
+  ws.reserve(semblanceWorkspace(float32, rows, dt, axis, windowMs = 40))
+  var panel = newSeq[float32](velocities.len * axis.count)
+  var used = 0
+  for (name, p) in {"linear": initNmoParams(maxStretch = 0.5),
+      "cubic": initNmoParams(siCubic, maxStretch = 0.5),
+      "linear, no mute": initNmoParams(maxStretch = Inf)}:
+    let r = bench("semblanceInto " & name, rows * cols * 4 * velocities.len):
+      used += semblanceInto(g.data, meta, velocities, axis, 40, p, panel, ws)
+    r.report
+    echo "    ", r.ms, ", least ", formatFloat(r.minNs / 1e6, ffDecimal, 1), " ms, ",
+      formatFloat(r.minNs / float64(rows * cols * velocities.len), ffDecimal, 3),
+      " ns per trace sample and velocity"
+  doAssert used > 0
+
 proc main() =
   printHeader "pre-stack, " & $traces & " traces × " & $ns & " samples f32 at 2 ms, 1 thread"
   let g0 = shot()
@@ -156,6 +191,8 @@ proc main() =
   c.report
   echo "    ", c.ms
   if sink == 42: echo ""
+  printHeader "semblance, 512 traces × 1500 samples f32 at 2 ms, 51 velocities, 1 thread"
+  semblanceBench()
   printHeader "brute stack, " & $(lineShots * lineChannels) & " traces × " &
     $lineNs & " samples f32 at 2 ms from a SEG-Y file, shot-sorted"
   stackBench()

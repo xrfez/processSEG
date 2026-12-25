@@ -25,7 +25,8 @@ const
   #   row with a stride;
   # - stacking: GCC branches on a fold of 0 or 1 in `normalize`;
   # - amplitude QC: the clip runs and the spike window's block sums are serial;
-  # - vibroseis record stacks: the diversity window powers are serial.
+  # - vibroseis record stacks: the diversity window powers are serial;
+  # - semblance: the block sums over the window are serial.
   # In amplitude QC, `sumAndSquares` has eight accumulators per sum, and
   # `extremes` (with the constant test) is integer reductions on the bits.
   kernels = ["sum64", "sumIndexed64", "demean", "detrend", "scale", "clip",
@@ -54,7 +55,9 @@ const
     # Amplitude QC: Σx and Σx², the extremes, samples beyond the clip levels, interior spikes.
     "sumAndSquares", "extremes", "countBeyond", "spikeCount",
     # Vibroseis record stacks: vertical and diversity.
-    "addVertical", "addWeighted"]
+    "addVertical", "addWeighted",
+    # Semblance: Σx and Σx² of the corrected traces.
+    "addTrace"]
   # Non-generic kernels: their symbols carry their own module (and GCC clones
   # such as `.constprop.0` count too).
   moduleKernels = [
@@ -65,6 +68,8 @@ const
       # (floor: -fno-trapping-math there). The tap loads are scalar.
     ("moveoutCols", "ZstackZnmo"), ("slothCols", "ZstackZnmo"),
     ("insideCount", "ZstackZnmo"), ("splitCols", "ZstackZnmo"),
+    # Semblance: (Σx)² / N of each column.
+    ("coherentEnergy", "ZvelocityZsemblance"),
     # The shot fit's normal-equation sums.
     ("l1Fit", "ZqcZshotfit"),
     # Vibroseis, instantiated in `utils/veccorrelate` (away from the lanes

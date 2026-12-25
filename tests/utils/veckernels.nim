@@ -2,6 +2,7 @@
 ## builds this module and checks their disassembly for packed SIMD.
 
 import processSEG
+import processSEG/velocity/semblance
 import synth, veccorrelate, vecsignature
 
 template wrap(name, kernel: untyped, T: typedesc, args: varargs[untyped]) =
@@ -116,6 +117,21 @@ proc nmoOnce() =
   for v in vel.mitems: v = 2000
   discard nmoInto(src, 0, dst, 0, 2, 500, vel, initNmoParams())
   echo dst[0]
+
+proc semblanceOnce() =
+  # addTrace (both sample types) and coherentEnergy (velocity/semblance).
+  template run(T: typedesc) =
+    var g = cmpGather[T](cmpX = 0, offsets = [0.0, 100.0], 200, 2)
+    g.addHyperbola(200, 2000, freqHz = 30)
+    let axis = SemblanceAxis(startMs: 0, intervalMs: 2, count: 200)
+    var ws = initWorkspace()
+    ws.reserve(semblanceWorkspace(T, 2, 2, axis, 10))
+    var panel = newSeq[float32](200)
+    discard semblanceInto(g.data, initChunkMeta(g.rows, dtMs = 2), [2000.0], axis, 10,
+      initNmoParams(), panel, ws)
+    echo panel[100]
+  run(float32)
+  run(float64)
 
 proc shotFitOnce() =
   # l1Fit (non-generic, in qc/shotfit): the normal-equation sums.
@@ -244,6 +260,7 @@ when isMainModule:
   stackMergeOnce()
   shiftOnce()
   nmoOnce()
+  semblanceOnce()
   shotFitOnce()
   stackOnce()
   fftOnce(float32)

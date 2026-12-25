@@ -442,6 +442,23 @@ parseSEG's prefetcher; the calling thread stacks), 2026-11-13, medians:
 The result is the same bit for bit for any number of workers (the stacking stays on the
 calling thread, in trace order).
 
+## Semblance
+
+`semblanceInto` (bench/bprestack.nim), one redraw of a velocity panel: 512 traces × 1500
+samples of float32 at 2 ms, offsets 40 to 3200 m, 51 trial velocities, 750 output times, a
+40 ms window, one thread. 2026-12-25, AMD Ryzen 9 3950X, Nim 2.4.4, gcc 12.2.0,
+`-d:danger --opt:speed --debuginfo:on --linedir:on -march=x86-64-v3`, the least of 27 samples in
+three runs, on a machine with a load of 162 to 169 on its 32 threads:
+
+| case | one panel | per trace sample and velocity |
+|---|---|---|
+| linear, `maxStretch` 0.5 | 105.7 ms | 2.70 ns |
+| cubic, `maxStretch` 0.5 | 149.1 ms | 3.80 ns |
+| linear, no mute | 112.8 ms | 2.88 ns |
+
+About 88 % of the instructions are NMO (cachegrind, linear, 20 velocities); the sums over the
+traces are 7 %.
+
 ### bexclusion: the exclusion area against the pick it follows
 
 2026-11-22, AMD Ryzen 9 3950X (32 threads), linux/amd64, Nim 2.4.2,
