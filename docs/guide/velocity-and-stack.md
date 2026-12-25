@@ -235,8 +235,9 @@ same thickness at the replacement velocity, then moves the station from its own 
 (`elevation - depth`) to the datum at that velocity. Datum and replacement velocity are a
 `DatumStatics`; `v1` is the weathering velocity and `v2` the refractor's. A trace's static
 is its source's plus its receiver's, in ms, added to every event as a datum static is.
-`weatheringStaticMs` is the first part alone. A source below the weathering has a measured
-delay of 0, so its static is only the move from its own level to the datum.
+`weatheringStaticMs` is the first part alone: it takes the same `DatumStatics` and does not
+use its datum elevation. A source below the weathering has a measured delay of 0, so its
+static is only the move from its own level to the datum.
 
 There are two ways into the stack. Do not mix them: the datum would be counted twice, and
 nothing reports it.
@@ -245,8 +246,12 @@ nothing reports it.
   `opts.statics` left at `none`: the sum holds the datum already. This is the way for
   sources in holes.
 - `weatheringStaticMs` for both ends, their sum in `TraceCorrection.staticMs`, and
-  `opts.statics` set, with the same replacement velocity. This is right only for sources on
-  the surface, since the datum static of the stack does not know the depth of a hole.
+  `opts.statics` set to the same `DatumStatics`. This is right only for sources on the
+  surface, since the datum static of the stack does not know the depth of a hole: for a
+  source in one it is `depth * 1000 / vReplacement` ms too early.
+
+On samples the sum of `stationStaticMs` goes into `applyStatics` alone, without
+`staticsInto` or the datum form beside it, which would count the datum twice.
 
 Delays solved from first breaks are known only up to a constant in each connected part of a
 survey: it can be added to every source delay and taken from every receiver delay. A trace's
@@ -292,11 +297,11 @@ so compare the holes with each other (one that stands out), not with 0.
 A NaN argument gives a NaN static, and so does a case that cannot be judged: `v1` not below
 `v2`, a velocity that is not positive and finite, a negative or infinite depth or uphole
 time, an infinite delay or elevation, or a `DatumStatics` that was not built with
-`datumStatics`. The formulas are exact for flat layers and were tried on synthetic numbers
-only. Where the base of the weathering changes level, that change times
-`1/vReplacement - 1/v2` is left in the event times at each end, added where the base is
-lower: 10 m leave 0.83 ms at the 2000 and 2400 m/s above. With the replacement velocity
-equal to `v2` nothing is left.
+`datumStatics`. A result that is not finite is NaN too. The formulas are exact for flat
+layers and were tried on synthetic numbers only. Where the base of the weathering changes
+level, that change times `1/vReplacement - 1/v2` is left in the event times at each end,
+added where the base is lower: 10 m leave 0.83 ms at the 2000 and 2400 m/s above. With the
+replacement velocity equal to `v2` nothing is left.
 
 ## NMO and stacking by hand
 

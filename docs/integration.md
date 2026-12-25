@@ -214,7 +214,7 @@ All of it arrives through `TraceKeys`; processSEG never reads header bytes itsel
     sources in holes. The same sum goes into `applyStatics` on samples, without the datum
     form beside it.
   - `weatheringStaticMs` for both ends, their sum in `TraceCorrection.staticMs`, and
-    `opts.statics` set, with the same replacement velocity. This is right only for sources
+    `opts.statics` set to the same `DatumStatics`. This is right only for sources
     on the surface, since the datum static of the stack does not know a hole's depth.
 
   Delays solved from first breaks are known only up to a constant in each connected part of

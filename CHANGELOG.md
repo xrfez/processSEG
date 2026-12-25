@@ -27,7 +27,8 @@
   static raises `ValueError`.
 - `processSEG/statics/weathering` turns a station's first-break delay into its static
   (`weatheringStaticMs`, `stationStaticMs`) and checks the delays at a shot hole against the
-  logged uphole time (`upholeCheckMs`). Exact for flat layers; tried on synthetic numbers
+  logged uphole time (`upholeCheckMs`). Both statics take a `DatumStatics`, which the module
+  exports; a result that is not finite is NaN. Exact for flat layers; tried on synthetic numbers
   only.
 - `measureSweepMatch` measures the delay, RMS difference, polarity and phase of a recorded
   sweep against its reference. Its outcome keeps input that cannot be judged

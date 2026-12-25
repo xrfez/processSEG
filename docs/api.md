@@ -9486,10 +9486,10 @@ The datum form on a `[rows, cols]` tensor, in place.
 ### `weatheringStaticMs`
 
 ```nim fragment
-func weatheringStaticMs(termMs, v1, v2, vReplacement: float64): float64
+func weatheringStaticMs(d: DatumStatics; termMs, v1, v2: float64): float64
 ```
 
-The static in ms that replaces the weathering left under a station by the same thickness at `vReplacement`: `termMs` is the station's delay. With `vReplacement == v2` it is `−termMs·√((v2 − v1)/(v2 + v1))`. The delay of a source in a hole comes only from the layer under it, so no depth is needed.
+The static in ms that replaces the weathering left under a station by the same thickness at the replacement velocity of `d`: `termMs` is the station's delay. The datum elevation of `d` is not used. With `vReplacement == v2` it is `−termMs·√((v2 − v1)/(v2 + v1))`. The delay of a source in a hole comes only from the layer under it, so no depth is needed.
 
 It holds no move to a datum: see `stationStaticMs` for the two ways into a stack.
 
@@ -9502,13 +9502,15 @@ func stationStaticMs(d: DatumStatics; termMs, v1, v2, elevation: float64;
                      depth = 0.0): float64
 ```
 
-`weatheringStaticMs` at the replacement velocity of `d`, plus the move of the station from its own level, `elevation - depth`, to the datum of `d` at that velocity. `elevation` is the surface at the station and `depth` that of a source in a hole (0 on the surface). With `termMs == 0` it is the datum static of `statics/elevation` for one station. A source below the weathering has a measured delay of 0, so its static is only the move from its own level to the datum.
+`weatheringStaticMs`, plus the move of the station from its own level, `elevation - depth`, to the datum of `d` at its replacement velocity. `elevation` is the surface at the station and `depth` that of a source in a hole. An unknown depth is NaN and gives NaN: pass 0 for a source on the surface. With `termMs == 0` it is the datum static of `statics/elevation` for one station. A source below the weathering has a measured delay of 0, so its static is only the move from its own level to the datum.
 
 There are two ways into a stack (`bruteStackInto`). Do not mix them: the datum would be counted twice, and nothing reports it.
 
 - `stationStaticMs` for both ends, their sum in `TraceCorrection.staticMs`, and `BruteStackOptions.statics` left at `none`: the sum holds the datum already. This is the way for sources in holes.
 
-- `weatheringStaticMs` for both ends, their sum in `TraceCorrection.staticMs`, and `BruteStackOptions.statics` set, with the same replacement velocity. This is right only for sources on the surface, since the datum static of the stack does not know the depth of a hole.
+- `weatheringStaticMs` for both ends, their sum in `TraceCorrection.staticMs`, and `BruteStackOptions.statics` set to the same `d`. This is right only for sources on the surface, since the datum static of the stack does not know the depth of a hole.
+
+On samples the sum of `stationStaticMs` goes into `applyStatics` alone, without the datum form beside it.
 
 Raises nothing.
 
