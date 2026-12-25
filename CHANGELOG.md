@@ -45,9 +45,10 @@
   `unbracketed` the others, with what lies on each side (`SemblanceSide`: a value, the end of the
   trial velocities, or nothing judged). On a synthetic 30 Hz reflection with 5 % noise,
   between trials 50 m/s apart, the largest value can sit on a side lobe about 15 ms and 1 to
-  2 % from the event. On 12 such reflections, a window of 10 ms or less with `maxStretch` 0.05
-  stayed within 4 ms and 0.8 % (for the time), one of 20 to 24 ms with 0.1 within 0.6 % and
-  10 ms (for the velocity). Tried on synthetic gathers only.
+  2 % from the event. On 12 such reflections of 48 traces, a window of 10 ms or less with
+  `maxStretch` 0.05 stayed within 4 ms and 0.8 % (for the time), one of 20 to 24 ms with 0.1
+  within 0.6 % and 10 ms (for the velocity); with 24 traces that one was up to 23 ms and 1.8 %
+  off. Tried on synthetic gathers only.
 
 ## 0.23.0
 

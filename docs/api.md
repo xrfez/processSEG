@@ -11064,26 +11064,27 @@ SemblanceSide = enum
 
 What the panel holds beside a maximum, at the next trial velocity and the same time.
 
-### `UnbracketedMaximum`
+### `SemblanceUnbracketed`
 
 ```nim fragment
-UnbracketedMaximum = object
+SemblanceUnbracketed = object
   timeMs*, velocity*, value*: float64
   slower*, faster*: SemblanceSide ## At least one is not `ssJudged`.
 ```
 
 A local maximum without a judged value on both sides in velocity: the time in ms, the trial velocity and the value of its cell.
 
-### `SemblancePeaks`
+### `SemblanceMaxima`
 
 ```nim fragment
-SemblancePeaks = object
+SemblanceMaxima = object
   peaks*: seq[SemblancePeak] ## Maxima with a judged value, not larger, at the next slower and the
-                             ## next faster trial velocity.
-  unbracketed*: seq[UnbracketedMaximum] ## The others: their best velocity may be another. With `ssRangeEnd` try
-                                        ## velocities beyond that end; with `ssNotJudged` loosen the mute, lower
-                                        ## `minTraces`, or take no pick. Empty says only that no maximum kept
-                                        ## was unbracketed.
+                             ## next faster trial velocity. A peak on the trial next to an end may
+                             ## belong to an event beyond it: try velocities there too.
+  unbracketed*: seq[SemblanceUnbracketed] ## The others: their best velocity may be another. With `ssRangeEnd` try
+                                          ## velocities beyond that end; with `ssNotJudged` loosen the mute, lower
+                                          ## `minTraces` (noise then reads higher: raise `minValue` too), or take
+                                          ## no pick. Empty says only that no maximum kept was unbracketed.
 ```
 
 What `semblancePeaks` finds, each list from the largest value down.
@@ -11144,7 +11145,7 @@ proc semblanceInto[T: SampleType](samples: Tensor[T]; meta: ChunkMeta;
 ```nim fragment
 proc semblancePeaks(panel: openArray[float32]; velocities: openArray[float64];
                     axis: SemblanceAxis; minValue, minDistanceMs: float64;
-                    maxPeaks: int): SemblancePeaks
+                    maxPeaks: int): SemblanceMaxima
 ```
 
 The local maxima of a `panel` from `semblanceInto` with the same `velocities`, here strictly rising, and `axis`: cells of at least `minValue` that none of their neighbours (up to 8) exceeds. Equal cells that touch are one maximum, and none when one of them touches a larger value.

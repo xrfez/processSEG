@@ -10,7 +10,7 @@
 ## var panel = newSeq[float32](velocities.len * axis.count) # [velocities, times]
 ## let used = semblanceInto(samples, meta, velocities, axis, windowMs = 24,
 ##   initNmoParams(maxStretch = 0.1), panel, ws)
-## let best = semblancePeaks(panel, velocities, axis, minValue = 0.45,
+## let best = semblancePeaks(panel, velocities, axis, minValue = 0.5,
 ##   minDistanceMs = 40, maxPeaks = 20)
 ## for p in best.peaks: echo p.timeMs, " ms ", p.velocity, " m/s ", p.value
 ## for m in best.unbracketed: echo m.timeMs, " ms: slower ", m.slower, ", faster ", m.faster
@@ -87,22 +87,23 @@ type
     ssRangeEnd ## Nothing: the maximum is on the first or last trial velocity.
     ssNotJudged ## NaN: too few traces there, or no energy.
 
-  UnbracketedMaximum* = object
+  SemblanceUnbracketed* = object
     ## A local maximum without a judged value on both sides in velocity: the
     ## time in ms, the trial velocity and the value of its cell.
     timeMs*, velocity*, value*: float64
     slower*, faster*: SemblanceSide ## At least one is not `ssJudged`.
 
-  SemblancePeaks* = object
+  SemblanceMaxima* = object
     ## What `semblancePeaks` finds, each list from the largest value down.
     peaks*: seq[SemblancePeak]
       ## Maxima with a judged value, not larger, at the next slower and the
-      ## next faster trial velocity.
-    unbracketed*: seq[UnbracketedMaximum]
+      ## next faster trial velocity. A peak on the trial next to an end may
+      ## belong to an event beyond it: try velocities there too.
+    unbracketed*: seq[SemblanceUnbracketed]
       ## The others: their best velocity may be another. With `ssRangeEnd` try
       ## velocities beyond that end; with `ssNotJudged` loosen the mute, lower
-      ## `minTraces`, or take no pick. Empty says only that no maximum kept
-      ## was unbracketed.
+      ## `minTraces` (noise then reads higher: raise `minValue` too), or take
+      ## no pick. Empty says only that no maximum kept was unbracketed.
 
   FineAxis = object
     # The columns NMO fills: the output axis at the gather's interval, with
@@ -387,7 +388,7 @@ type Maximum = object
 func bracketed(m: Maximum): bool {.inline, raises: [].} =
   m.slower == ssJudged and m.faster == ssJudged
 
-proc maxima(panel: openArray[float32], rows, cols: int, minValue: float64): seq[Maximum] =
+func maxima(panel: openArray[float32], rows, cols: int, minValue: float64): seq[Maximum] =
   # One for each plateau (equal cells that touch, mostly a single one) of at
   # least `minValue` that touches no larger value. Its cell is the first in
   # scan order that is not bracketed, or the first when all are.
@@ -422,7 +423,7 @@ proc maxima(panel: openArray[float32], rows, cols: int, minValue: float64): seq[
       if greatest: result.add found
 
 proc semblancePeaks*(panel: openArray[float32], velocities: openArray[float64],
-    axis: SemblanceAxis, minValue, minDistanceMs: float64, maxPeaks: int): SemblancePeaks =
+    axis: SemblanceAxis, minValue, minDistanceMs: float64, maxPeaks: int): SemblanceMaxima =
   ## The local maxima of a `panel` from `semblanceInto` with the same
   ## `velocities`, here strictly rising, and `axis`: cells of at least
   ## `minValue` that none of their neighbours (up to 8) exceeds. Equal cells
@@ -498,5 +499,5 @@ proc semblancePeaks*(panel: openArray[float32], velocities: openArray[float64],
       if m.bracketed:
         result.peaks.add SemblancePeak(timeMs: timeMs, velocity: velocity, value: value)
       else:
-        result.unbracketed.add UnbracketedMaximum(timeMs: timeMs, velocity: velocity,
+        result.unbracketed.add SemblanceUnbracketed(timeMs: timeMs, velocity: velocity,
           value: value, slower: m.slower, faster: m.faster)
