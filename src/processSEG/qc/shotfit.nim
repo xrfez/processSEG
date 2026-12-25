@@ -264,7 +264,7 @@ proc positionsInto(meta: ChunkMeta, pos: var seq[float64]) =
              else: float64(r)
 
 proc sortByKey(idx: var seq[int], key: openArray[float64],
-    keyed: var seq[(float64, int)]) {.raises: [].}
+    keyed: var seq[(float64, int)]) {.gcsafe, raises: [].}
 
 # ----------------------------------------------------------------- models --
 
@@ -504,7 +504,7 @@ proc correlateInto[T](fit: var ShotFit, b: RowBlock[T], meta: ChunkMeta,
 # -------------------------------------------------------------------- fit --
 
 proc sortByKey(idx: var seq[int], key: openArray[float64],
-    keyed: var seq[(float64, int)]) {.raises: [].} =
+    keyed: var seq[(float64, int)]) {.gcsafe, raises: [].} =
   # Sorts idx by key[idx[i]], stable (ties keep their order), with `keyed`
   # as its scratch.
   keyed.setLen idx.len

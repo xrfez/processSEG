@@ -68,9 +68,7 @@ proc fitBreakLine*(meta: ChunkMeta; picks: openArray[FirstBreakPick];
       for i in 0..<n:
         candidate[i].confidence = if use[i]: confidence[i] else: 0.0
       var fit: ShotFit
-      # The spread sort uses local buffers and its forward declaration omits gcsafe.
-      {.cast(gcsafe).}:
-        fitShot(meta, candidate, ShotFitParams(), fit)
+      fitShot(meta, candidate, ShotFitParams(), fit)
       if fit.v1 > 0 and fit.v1 < Inf:
         let one = lineFit(offs, times, use)
         if one.ok:

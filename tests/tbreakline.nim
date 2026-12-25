@@ -7,6 +7,7 @@
 ## distance check filled positions beyond the corresponding neighbour limit.
 ## Removing the fit's effect guarantees broke the GC-safe and ValueError-only
 ## callers. Removing the negative maxGap check let a negative limit through.
+## Dropping `gcsafe` from the forward header of shotfit's `sortByKey` failed the build.
 
 import std/[assertions, math, random]
 import parseSEG, processSEG
