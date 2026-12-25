@@ -1,7 +1,8 @@
 ## A record's trimmed first-break line, compared bit for bit with the fit rule.
 ## Seen fail: `fitBreakLine` gave default results instead of fitting the picks.
-## Bypassing the fit cache repeated work on a rejected restart. Removing the
-## bend support checks changed the choice between one and two segments.
+## Bypassing the fit cache (`if key notin fitted` always true) made a rejected
+## restart cost as much as a record that repeats no mask. Removing the bend
+## support checks changed the choice between one and two segments.
 ## Allowing an invalid fit to replace the last successful fit lost its model.
 ## An empty `fillGaps` result lost unbracketed positions. Dropping either
 ## distance check filled positions beyond the corresponding neighbour limit.
@@ -13,8 +14,19 @@ import std/[assertions, math, random]
 import parseSEG, processSEG
 import utils/[allocs, synth]
 
-proc reference(meta: ChunkMeta; picks: seq[FirstBreakPick];
-    mask: seq[bool]): tuple[trimmed: Trimmed; fit: ShotFit] =
+type
+  Reference = object
+    trimmed: Trimmed
+    fit: ShotFit
+    masks: seq[seq[bool]]     # each mask the trim asked a fit for, in order
+    models: seq[seq[float64]] # and the model it got
+
+  FitWork = object
+    calls, repeats: int # fits the trim asked for, and those on an earlier mask
+    allocs: int         # allocations of `fitBreakLine` outside the trim itself
+    oneFit: int         # allocations of one `fitShot` on the last mask
+
+proc reference(meta: ChunkMeta; picks: seq[FirstBreakPick]; mask: seq[bool]): Reference =
   # Fit every mask directly so the expected result does not depend on memoization.
   let n = picks.len
   var offs, pm, cf = newSeq[float64](n)
@@ -23,7 +35,11 @@ proc reference(meta: ChunkMeta; picks: seq[FirstBreakPick];
     pm[i] = picks[i].timeMs
     cf[i] = if mask[i]: picks[i].confidence else: 0.0
   var last: ShotFit
+  var masks: seq[seq[bool]] = @[]
+  var models: seq[seq[float64]] = @[]
   let fn = proc (use: openArray[bool]): seq[float64] =
+    masks.add @use
+    models.add @[]
     var fp = picks
     for i in 0..<n:
       if not use[i]: fp[i].confidence = 0
@@ -65,9 +81,38 @@ proc reference(meta: ChunkMeta; picks: seq[FirstBreakPick];
           if not fit.modelMs[i].isNaN:
             fit.modelMs[i] = one.interceptMs + one.msPerUnit * offs[i]
     last = fit
+    models[^1] = fit.modelMs
     fit.modelMs
   result.trimmed = trimmedModel(offs, pm, cf, fn)
   result.fit = last
+  result.masks = masks
+  result.models = models
+
+proc fitWork(meta: ChunkMeta; picks: seq[FirstBreakPick]; mask: seq[bool]): FitWork =
+  # What the trim itself allocates is measured by replaying the models, and taken off.
+  let want = reference(meta, picks, mask)
+  result = FitWork(calls: want.masks.len)
+  for i, m in want.masks:
+    if want.masks.find(m) < i: inc result.repeats
+  var offs, pm, cf = newSeq[float64](picks.len)
+  var fp = picks
+  for i in 0..<picks.len:
+    offs[i] = abs(meta.keys(i).offset)
+    pm[i] = picks[i].timeMs
+    cf[i] = if mask[i]: picks[i].confidence else: 0.0
+    if not want.masks[^1][i]: fp[i].confidence = 0
+  var call = 0
+  let replay = proc (use: openArray[bool]): seq[float64] =
+    result = want.models[call]
+    inc call
+  let trim = allocsIn:
+    discard trimmedModel(offs, pm, cf, replay)
+  let whole = allocsIn:
+    discard fitBreakLine(meta, picks, mask)
+  result.allocs = whole - trim
+  result.oneFit = allocsIn:
+    var fit: ShotFit
+    fitShot(meta, fp, ShotFitParams(), fit)
 
 func sameBits(a, b: float64): bool = cast[uint64](a) == cast[uint64](b)
 
@@ -182,11 +227,18 @@ proc main*() =
     for i in 60..<80: d.picks[i].timeMs += 300
     let (tr, fit) = check(meta, d.picks, d.mask, "rejected restart")
     doAssert tr.trusted and tr.used == 60 and fit.used == 60
-    let cached = allocsIn:
-      discard fitBreakLine(meta, d.picks, d.mask)
-    let direct = allocsIn:
-      discard reference(meta, d.picks, d.mask)
-    doAssert cached < direct, "repeated masks must reuse the fit"
+    # Times that curve upwards make the trim widen step by step: as many fits
+    # asked for, each on a mask of its own. A fit that is reused saves at least
+    # its `fitShot`; one made again would cost what the other record's costs.
+    var curved = firstBreakRecord(60)
+    for i, p in curved.picks.mpairs: p.timeMs += 2e-4 * curved.keys[i].offset ^ 2
+    let curvedMeta = initChunkMeta(rowsOf(curved.keys, curved.counts), 2)
+    let repeating = fitWork(meta, d.picks, d.mask)
+    let distinctMasks = fitWork(curvedMeta, curved.picks, curved.mask)
+    doAssert repeating.repeats > 0 and distinctMasks.repeats == 0 and
+      repeating.calls == distinctMasks.calls, "the two records must differ in repeated masks only"
+    doAssert repeating.allocs + repeating.repeats * repeating.oneFit <= distinctMasks.allocs,
+      "repeated masks must reuse the fit: " & $repeating & " against " & $distinctMasks
 
   block missing_and_unusable_picks:
     var d = firstBreakRecord(40)
