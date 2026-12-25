@@ -36,17 +36,20 @@ func spread(count: int, near, far: float64): seq[float64] =
     result.add near + (far - near) * float64(i) / float64(count - 1)
 
 proc panelOf[T](g: SynthGather[T], velocities: openArray[float64], axis: SemblanceAxis,
-    windowMs: float64, nmo: NmoParams, used: var int, failed: seq[int] = @[]): seq[float32] =
+    windowMs: float64, nmo: NmoParams, used: var int, failed: seq[int] = @[],
+    minTraces = DefaultSemblanceMinTraces): seq[float32] =
   let meta = initChunkMeta(g.rows, g.dtMs, g.firstSample, failed)
   var ws = initWorkspace()
   ws.reserve(semblanceWorkspace(T, g.len, g.dtMs, axis, windowMs))
   result = newSeq[float32](velocities.len * axis.count)
-  used = semblanceInto(g.data, meta, velocities, axis, windowMs, nmo, result, ws)
+  used = semblanceInto(g.data, meta, velocities, axis, windowMs, nmo, result, ws,
+    minTraces = minTraces)
 
 proc panelOf[T](g: SynthGather[T], velocities: openArray[float64], axis: SemblanceAxis,
-    windowMs = 40.0, nmo = initNmoParams(maxStretch = Inf)): seq[float32] =
+    windowMs = 40.0, nmo = initNmoParams(maxStretch = Inf),
+    minTraces = DefaultSemblanceMinTraces): seq[float32] =
   var used: int
-  panelOf(g, velocities, axis, windowMs, nmo, used)
+  panelOf(g, velocities, axis, windowMs, nmo, used, minTraces = minTraces)
 
 func maxCell(panel: openArray[float32]): int =
   result = -1
@@ -60,9 +63,10 @@ proc sameBits(a, b: openArray[float32]): bool =
       result = false
 
 proc direct[T](g: SynthGather[T], velocity, firstMs: float64, count: int, nmo: NmoParams,
-    failed: seq[int]): seq[(float64, float64)] =
+    failed: seq[int], minTraces: int): seq[(float64, float64)] =
   ## C and E of `count` times from `firstMs` on, a sample apart, from their
-  ## definition, one interpolated sample at a time.
+  ## definition, one interpolated sample at a time. A time from 0 on with fewer
+  ## than `minTraces` traces has a NaN E.
   result = newSeq[(float64, float64)](count)
   var sums, energies, ns = newSeq[float64](count)
   let meta = initChunkMeta(g.rows, g.dtMs, g.firstSample, failed)
@@ -98,7 +102,8 @@ proc direct[T](g: SynthGather[T], velocity, firstMs: float64, count: int, nmo: N
       energies[j] += v * v
       ns[j] += 1
   for j in 0 ..< count:
-    if ns[j] >= 2: result[j] = (sums[j] * sums[j] / ns[j], energies[j])
+    if ns[j] >= float64(minTraces): result[j] = (sums[j] * sums[j] / ns[j], energies[j])
+    elif firstMs + float64(j) * g.dtMs > -1e-6: result[j] = (0.0, NaN)
 
 proc oneEvent[T](): SynthGather[T] =
   result = cmpGather[T](0, spread(48, 50, 2400), 1000, dt)
@@ -239,14 +244,14 @@ proc peaks() =
     # An event outside the trial velocities.
     var g = cmpGather[float32](0, spread(48, 50, 2400), 1000, dt)
     g.addHyperbola(1000, 1300, freqHz = 30)
-    let slow = semblancePeaks(g.panelOf(velocities, axis, 10), velocities, axis, 0.5, 100, 10)
+    let slow = semblancePeaks(g.panelOf(velocities, axis, 10, minTraces = 2), velocities, axis, 0.5, 100, 10)
     doAssert slow.atEdge > 0, $slow
 
   block no_peak_from_one_trace:
     # The mute leaves two far traces, for a while the nearer one alone.
     var g = cmpGather[float32](0, [600.0, 1326.65], 1000, dt)
     g.noise(1)
-    let panel = g.panelOf(velocities, axis, 40, initNmoParams(maxStretch = 0.2))
+    let panel = g.panelOf(velocities, axis, 40, initNmoParams(maxStretch = 0.2), 2)
     var alone, judged = 0
     for i, v in velocities:
       # A stretch of at most 0.2 is t₀ ≥ x / (v·√(1.2² − 1)).
@@ -363,14 +368,14 @@ proc main*() =
       let vs = [2600.0, 1400, 2100] # in any order
       for p in [keepAll, initNmoParams(siCubic, Inf), initNmoParams(siLinear, 0.4),
           initNmoParams(siCubic, 0.4, taperMs = 60)]:
-        for windowMs in [1.0, 2, 30, 2000]:
+        for (windowMs, minTraces) in [(1.0, 2), (2.0, 5), (30.0, 2), (30.0, 6), (2000.0, 2)]:
           var used: int
-          let panel = g.panelOf(vs, at, windowMs, p, used, failed)
+          let panel = g.panelOf(vs, at, windowMs, p, used, failed, minTraces)
           doAssert used == 10, "used " & $used
           let half = int(floor(windowMs / 2 / dt + 1e-6))
           for i, v in vs:
             let columns = g.direct(v, at.startMs - float64(half) * dt,
-              7 * (at.count - 1) + 1 + 2 * half, p, failed)
+              7 * (at.count - 1) + 1 + 2 * half, p, failed, minTraces)
             for k in 0 ..< at.count:
               var c, e = 0.0
               for w in 7 * k .. 7 * k + 2 * half:
@@ -419,13 +424,15 @@ proc main*() =
     for before in 0 .. 60:
       let at = SemblanceAxis(startMs: startMs, intervalMs: 0.1, count: before + 45)
       startMs -= 0.1 # rounds to either side of -0.1 * (before + 1)
-      for k, v in g.panelOf([2000.0], at, 0.1):
+      for k, v in g.panelOf([2000.0], at, 0.1, minTraces = 2):
         if k - before in 0 ..< 40: doAssert v == 1, $before & " before, time " & $k & ": " & $v
         else: doAssert v.isNaN, $before & " before, time " & $k & ": " & $v
     # 0.6 ms at 0.1 ms is 7 samples, as 0.65 ms is.
     g.noise(1)
     let at = SemblanceAxis(startMs: 0, intervalMs: 0.1, count: 40)
-    doAssert sameBits(g.panelOf([2000.0], at, 0.6), g.panelOf([2000.0], at, 0.65))
+    let (six, half) = (g.panelOf([2000.0], at, 0.6, minTraces = 2),
+      g.panelOf([2000.0], at, 0.65, minTraces = 2))
+    doAssert sameBits(six, half) and not six[20].isNaN
 
   block energy_beyond_float64:
     var g = cmpGather[float64](0, spread(4, 50, 200), 200, dt)
@@ -448,20 +455,52 @@ proc main*() =
     # which fit any velocity. The two are noise, so 1 is never right.
     var g = cmpGather[float32](0, [600.0, 1326.65], 1000, dt)
     g.noise(1)
-    let at = SemblanceAxis(startMs: 900, intervalMs: dt, count: 60)
+    let at = SemblanceAxis(startMs: 900, intervalMs: dt, count: 120)
     var judged = 0
-    for v in g.panelOf([2000.0], at, 80, initNmoParams(maxStretch = 0.2)):
+    for v in g.panelOf([2000.0], at, 40, initNmoParams(maxStretch = 0.2), 2):
       if not v.isNaN:
         inc judged
         doAssert v < 0.95, $v
-    doAssert judged > 10 and judged < 60, $judged
+    doAssert judged > 10 and judged < 100, $judged
+
+  block a_window_needs_every_time_from_0_on:
+    # Eight zero-offset rows, the eighth from 20 ms to 100 ms only.
+    var g = cmpGather[float32](0, newSeq[float64](8), 100, dt)
+    g.noise(1)
+    for j in 0 ..< 10: g.data[7, j] = 0
+    for j in 51 ..< g.cols: g.data[7, j] = 0
+    let at = SemblanceAxis(startMs: -20, intervalMs: dt, count: 71)
+    let panel = g.panelOf([2000.0], at, 8, keepAll, 8)
+    for k, v in panel:
+      let t = -20 + float64(k) * dt
+      # Judged: the five times of the window, those before 0 aside, all have 8.
+      doAssert v.isNaN == not (t - 4 >= 20 and t + 4 <= 100), $t & " ms: " & $v
+    let seven = g.panelOf([2000.0], at, 8, keepAll, 7)
+    for k, v in seven: # times before 0 are not asked for traces
+      let t = -20 + float64(k) * dt
+      doAssert v.isNaN == not (t + 4 >= 0 and t + 4 <= 198), $t & " ms: " & $v
+
+  block time_0_on_a_decimal_grid:
+    # An axis start summed in steps of 0.1 ms puts time 0 a hair below 0; the
+    # eighth row has no sample there, so the windows that hold it are NaN.
+    var g = cmpGather[float64](0, newSeq[float64](8), 40, 0.1)
+    for r in 0 ..< 8:
+      for j in 0 ..< 40: g.data[r, j] = float64(j mod 7 + 1)
+    g.data[7, 0] = 0
+    var startMs = 0.0
+    for before in 1 .. 60:
+      startMs -= 0.1
+      let at = SemblanceAxis(startMs: startMs, intervalMs: 0.1, count: before + 3)
+      let panel = g.panelOf([2000.0], at, 0.3, keepAll, 8)
+      for k in before - 1 .. before + 1: doAssert panel[k].isNaN, $before & " before, time " & $k
+      doAssert panel[before + 2] == 1, $before & " before: " & $panel[before + 2]
 
   block one_sample_window_on_one_time_is_muted:
     var g = cmpGather[float32](0, [2000.0, 2100, 2200], 1000, dt)
     g.noise(1)
     let at = SemblanceAxis(startMs: 300, intervalMs: dt, count: 1)
-    doAssert g.panelOf([2000.0], at, 1, initNmoParams(maxStretch = 0.3))[0].isNaN
-    doAssert not g.panelOf([2000.0], at, 1, keepAll)[0].isNaN
+    doAssert g.panelOf([2000.0], at, 1, initNmoParams(maxStretch = 0.3), 2)[0].isNaN
+    doAssert not g.panelOf([2000.0], at, 1, keepAll, 2)[0].isNaN
 
   block axis_ends_do_not_matter:
     var g = oneEvent[float32]()

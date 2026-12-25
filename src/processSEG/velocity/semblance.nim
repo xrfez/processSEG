@@ -25,10 +25,9 @@
 ## `β` runs from 0 to 1: 1 for the same samples on every trace, about `1/N`
 ## for noise alone (the same `C` and `E` as in `qc/snr`, "Coherence SNR").
 ## So where a mute leaves few traces, noise alone reads higher: two traces
-## can agree by chance.
-##
-## A time `t` with one trace adds nothing to either sum: `C` equals `E` there
-## whatever the velocity, and would read as a perfect fit.
+## can agree by chance, and one always agrees with itself. A value is judged
+## only where every time of its window, from time 0 on, has `minTraces` traces
+## (8 unless the caller says otherwise).
 ##
 ## **Assumption.** The amplitudes vary little with offset. A trace much
 ## louder than the others lowers `β` at every velocity. Nothing here gains or
@@ -97,6 +96,8 @@ type
   F64 = ptr UncheckedArray[float64]
 
 const
+  DefaultSemblanceMinTraces* = 8
+    ## The `minTraces` of `semblanceInto` unless the caller says otherwise.
   colSlack = 1e-6        # a sample this near to the end of a span, in columns, is in it
   maxFineCols = 1 shl 24 # above 9 hours at 2 ms: a mistaken unit, not a panel
 
@@ -174,15 +175,17 @@ proc addTrace[T](sum {.noalias.}, energy {.noalias.}: F64,
     energy[j] += v * v
 
 proc coherentEnergy(sum {.noalias.}, energy {.noalias.}, count {.noalias.}: F64,
-    n: int) {.noinline, raises: [].} =
-  # Σx → C = (Σx)² / N; C and E are 0 where fewer than two traces have a
-  # sample. sum · (sum / N) stays in range wherever E does.
-  for j in 0 ..< n:
-    let judged = count[j] >= 2
+    first, stop: int, least, unjudged: float64) {.noinline, raises: [].} =
+  # Σx → C = (Σx)² / N. Where fewer than `least` traces have a sample, C is 0
+  # and E is `unjudged`: NaN makes every window that holds the column NaN (the
+  # block sums add only what lies in a window), 0 adds nothing.
+  # sum · (sum / N) stays in range wherever E does.
+  for j in first ..< stop:
+    let judged = count[j] >= least
     let c = sum[j] * (sum[j] / count[j])
     let e = energy[j]
     sum[j] = (if judged: c else: 0.0)
-    energy[j] = (if judged: e else: 0.0)
+    energy[j] = (if judged: e else: unjudged)
 
 proc blockSums(v {.noalias.}, before {.noalias.}: F64, n, w: int) {.raises: [].} =
   # `v[k]` becomes the sum from `k` through the end of its block of `w`,
@@ -227,11 +230,20 @@ func covered(fine: FineAxis, firstMs, lastMs, moveout2: float64): Slice[int] {.r
 
 proc semblanceInto*[T: SampleType](b: RowBlock[T], meta: ChunkMeta,
     velocities: openArray[float64], axis: SemblanceAxis, windowMs: float64, nmo: NmoParams,
-    dst: var openArray[float32], ws: var Workspace, stop: StopCheck = nil): int =
+    dst: var openArray[float32], ws: var Workspace, stop: StopCheck = nil,
+    minTraces = DefaultSemblanceMinTraces): int =
   ## The semblance of the gather `b`, as recorded (not NMO corrected), for each
   ## trial RMS velocity (in offset units per second, in any order) and each
   ## time of `axis`, into `dst[i * axis.count + k]`: 0 to 1, NaN where it
   ## cannot be judged. Changes no sample of `b`.
+  ##
+  ## With `siCubic` a trace has a sample one column inside each end of its
+  ## `liveSpan` only, since the interpolation reads that far: at zero offset
+  ## too, where the value read is a recorded sample itself.
+  ##
+  ## A value is NaN unless every time of its window, from time 0 on, has at
+  ## least `minTraces` traces (2 or more): a few traces can agree by chance. A
+  ## larger number leaves fewer noise maxima and more NaN at early times.
   ##
   ## Returns the number of rows used. Left out are rows that are not live,
   ## have an offset or `t0Ms` that is not finite, or a live sample that is not
@@ -242,11 +254,13 @@ proc semblanceInto*[T: SampleType](b: RowBlock[T], meta: ChunkMeta,
   ## Raises `ValueError` when `b` does not match `meta`; a velocity or
   ## `windowMs` is not finite and positive; the axis is empty, not finite, or
   ## its interval no whole number of `meta.dtMs`; the axis and its window span
-  ## more than 2²⁴ samples; `nmo` is a default; `dst` does not hold
+  ## more than 2²⁴ samples; `minTraces` is below 2; `nmo` is a default; `dst` does not hold
   ## `velocities.len * axis.count` values; or `ws` is smaller than
   ## `semblanceWorkspace`. Allocates nothing.
   meta.checkShape(b)
   checkVelocities(velocities)
+  if minTraces < 2:
+    badSemblance("minTraces must be at least 2, got " & $minTraces)
   let fine = fineAxis(axis, meta.dtMs, windowMs)
   let mute = initNmoParams(nmo.interp, nmo.maxStretch) # raises for a default `nmo`
   checkPanel(dst.len, velocities.len, axis.count, "dst")
@@ -270,6 +284,8 @@ proc semblanceInto*[T: SampleType](b: RowBlock[T], meta: ChunkMeta,
     # Cubic interpolation reads one sample before and two after its column.
     margin = (if nmo.interp == siCubic: 1 else: 0)
     window = 2 * fine.half + 1
+    # The first column at time 0 or later.
+    zero = int(clamp(ceil(-fine.startMs / fine.dtMs - colSlack), 0.0, float64(cols)))
   var used = 0
   for r in 0 ..< b.len:
     spans[2 * r] = 0
@@ -312,21 +328,24 @@ proc semblanceInto*[T: SampleType](b: RowBlock[T], meta: ChunkMeta,
     for j in 0 ..< cols:
       n += count[j]
       count[j] = n
-    coherentEnergy(sum, energy, count, cols)
+    coherentEnergy(sum, energy, count, 0, zero, float64(minTraces), 0.0)
+    coherentEnergy(sum, energy, count, zero, cols, float64(minTraces), NaN)
     blockSums(sum, sumBefore, cols, window)
     blockSums(energy, energyBefore, cols, window)
     for k in 0 ..< axis.count:
       let a = k * fine.step
       let c = sum[a] + sumBefore[a + window]
       let e = energy[a] + energyBefore[a + window]
-      dst[i * axis.count + k] = float32(c / e) # 0 / 0, nothing to judge, is NaN
+      # A NaN in E is a time with too few traces; 0 / 0 is no energy.
+      dst[i * axis.count + k] = float32(c / e)
   used
 
 proc semblanceInto*[T: SampleType](samples: Tensor[T], meta: ChunkMeta,
     velocities: openArray[float64], axis: SemblanceAxis, windowMs: float64, nmo: NmoParams,
-    dst: var openArray[float32], ws: var Workspace, stop: StopCheck = nil): int =
+    dst: var openArray[float32], ws: var Workspace, stop: StopCheck = nil,
+    minTraces = DefaultSemblanceMinTraces): int =
   ## `semblanceInto` on a row-major `[rows, samples]` tensor.
-  semblanceInto(rowBlock(samples), meta, velocities, axis, windowMs, nmo, dst, ws, stop)
+  semblanceInto(rowBlock(samples), meta, velocities, axis, windowMs, nmo, dst, ws, stop, minTraces)
 
 # ------------------------------------------------------------------- peaks --
 
