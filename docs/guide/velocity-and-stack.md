@@ -420,7 +420,7 @@ measures, at each time of an output axis, how alike the traces then are: the sem
 the same samples on every trace and about `1/N` for noise alone on `N` traces. The panel has
 one row per velocity and is NaN unless every time of the window, from time 0 on, has at least
 `minTraces` traces (8 unless you say otherwise). `semblancePeaks` lists its maxima, from the
-largest value down.
+largest value down: `peaks`, and apart from them those without a value on both sides in velocity.
 
 ```nim
 import parseSEG, processSEG
@@ -456,9 +456,8 @@ let used = semblanceInto(samples, meta, velocities, axis, windowMs = 24,
   initNmoParams(maxStretch = 0.1), panel, ws)
 doAssert used == 48
 
-let found = semblancePeaks(panel, velocities, axis, minValue = 0.9, minDistanceMs = 100,
+let found = semblancePeaks(panel, velocities, axis, minValue = 0.45, minDistanceMs = 100,
   maxPeaks = 2)
-doAssert found.edges.len == 0  # the trial velocities were wide enough
 doAssert found.peaks.len == 2
 for p in found.peaks:
   let (t, v) = (if p.timeMs < 800: (600.0, 1900.0) else: (1000.0, 2310.0))
@@ -474,14 +473,31 @@ for p in found.peaks:
 - **The window and the mute set how near the largest value is.** Between two trial velocities
   it can sit on a side lobe of the wavelet: at 30 Hz with 5 % noise, about 15 ms and 1 to 2 %
   from the event. Two settings did better on 12 synthetic reflections between trials 50 m/s
-  apart (48 traces to 2400 m):
-  - for the time: a window of 10 ms or less and `maxStretch` 0.05, within 4 ms and 0.8 %. A
-    trace of offset `x` then has a sample only from `t₀ = 3.1 x / V` on, so shallow times
-    may be NaN;
-  - for the velocity: a window of 20 to 24 ms and `maxStretch` 0.1, within 0.6 % and 10 ms.
-- **The edges:** a maximum on the first or last trial velocity is listed in `edges`, not in
-  `peaks`, with the time and value of its cell: the best velocity may lie beyond that end, so
-  try velocities there. An empty `edges` means the range was wide enough.
+  apart (48 traces to 2400 m). The least value is for `minValue`: white noise alone, 900
+  gathers of 12, 24 and 48 traces, reached 0.43 with the second setting, and passed 0.65 in 3
+  gathers (0.70 at most) with the first. A shorter window lets noise read higher.
+
+  | For | `windowMs` | `maxStretch` | Within | Least value |
+  |---|---|---|---|---|
+  | the time | 10 or less | 0.05 | 4 ms and 0.8 % | above 0.65 (at 10 ms) |
+  | the velocity | 20 to 24 | 0.1 | 10 ms and 0.6 % | above 0.45 (at 24 ms) |
+
+- **A gather of 10 to 20 traces** is NaN at early times with either setting. With the default
+  `minTraces` the offset `x` of the eighth nearest trace sets the first time judged: about
+  `3.1 x / V` at a `maxStretch` of 0.05 and `2.2 x / V` at 0.1. The way out is a window of
+  40 ms with 0.5 (`0.9 x / V`): the peaks of a 30 Hz event then lay within 40 ms and 3 % on 12
+  traces, sometimes two for one event, and noise alone stayed below 0.4.
+- **A peak is a maximum, not a reflection.** It is in `peaks` because the panel holds a value,
+  not larger, at the next slower and the next faster trial velocity. It can still be noise, or
+  a side lobe beside a stronger maximum in `unbracketed`: look there before you take it.
+- **`unbracketed`** lists the other maxima, with the time, velocity and value of the cell. Their
+  best velocity may be another, and `slower` and `faster` say why:
+  - `ssRangeEnd`: the trial velocities end there. Try velocities beyond that end.
+  - `ssNotJudged`: the panel is NaN there, mostly because the mute left too few traces. Loosen
+    the mute, lower `minTraces`, or take no pick.
+
+  An empty list says only that no maximum kept was unbracketed. The panel may be NaN, or the
+  maximum below `minValue`, near a larger one, or past `maxPeaks`.
 - **To abandon a panel** pass `stop`, asked once per velocity (`Stopped` is then returned).
 
 ## A brute stack of a file

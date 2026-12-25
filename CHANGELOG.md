@@ -40,8 +40,10 @@
 - `semblanceInto` fills a panel of trial velocities by times with the semblance of a gather
   after NMO with each velocity: how well it flattens the gather, 0 to 1. A value is NaN unless
   every time of its window, from time 0 on, has at least `minTraces` traces (8 unless given).
-  `semblancePeaks` lists the panel's maxima as time, velocity and value, those on the first or
-  last trial velocity apart in `edges`. On a synthetic 30 Hz reflection with 5 % noise,
+  `semblancePeaks` lists the panel's maxima as time, velocity and value: in `peaks` those with a
+  judged value, not larger, at the next slower and the next faster trial velocity, and in
+  `unbracketed` the others, with what lies on each side (`SemblanceSide`: a value, the end of the
+  trial velocities, or nothing judged). On a synthetic 30 Hz reflection with 5 % noise,
   between trials 50 m/s apart, the largest value can sit on a side lobe about 15 ms and 1 to
   2 % from the event. On 12 such reflections, a window of 10 ms or less with `maxStretch` 0.05
   stayed within 4 ms and 0.8 % (for the time), one of 20 to 24 ms with 0.1 within 0.6 % and

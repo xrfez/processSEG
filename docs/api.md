@@ -11051,16 +11051,39 @@ SemblancePeak = object
   timeMs*, velocity*, value*: float64
 ```
 
-A local maximum of a semblance panel: zero-offset time in ms, RMS velocity, and the semblance there.
+A local maximum of a semblance panel, which need not be a reflection: zero-offset time in ms, RMS velocity, and the semblance there.
+
+### `SemblanceSide`
+
+```nim fragment
+SemblanceSide = enum
+  ssJudged,                 ## A value, not larger.
+  ssRangeEnd,               ## Nothing: the maximum is on the first or last trial velocity.
+  ssNotJudged                ## NaN: too few traces there, or no energy.
+```
+
+What the panel holds beside a maximum, at the next trial velocity and the same time.
+
+### `UnbracketedMaximum`
+
+```nim fragment
+UnbracketedMaximum = object
+  timeMs*, velocity*, value*: float64
+  slower*, faster*: SemblanceSide ## At least one is not `ssJudged`.
+```
+
+A local maximum without a judged value on both sides in velocity: the time in ms, the trial velocity and the value of its cell.
 
 ### `SemblancePeaks`
 
 ```nim fragment
 SemblancePeaks = object
-  peaks*: seq[SemblancePeak] ## Maxima inside the trial velocities.
-  edges*: seq[SemblancePeak] ## Maxima on the first or last trial velocity, where the best velocity
-                             ## may lie outside: try velocities beyond that end. Empty: the range was
-                             ## wide enough.
+  peaks*: seq[SemblancePeak] ## Maxima with a judged value, not larger, at the next slower and the
+                             ## next faster trial velocity.
+  unbracketed*: seq[UnbracketedMaximum] ## The others: their best velocity may be another. With `ssRangeEnd` try
+                                        ## velocities beyond that end; with `ssNotJudged` loosen the mute, lower
+                                        ## `minTraces`, or take no pick. Empty says only that no maximum kept
+                                        ## was unbracketed.
 ```
 
 What `semblancePeaks` finds, each list from the largest value down.
@@ -11126,11 +11149,15 @@ proc semblancePeaks(panel: openArray[float32]; velocities: openArray[float64];
 
 The local maxima of a `panel` from `semblanceInto` with the same `velocities`, here strictly rising, and `axis`: cells of at least `minValue` that none of their neighbours (up to 8) exceeds. Equal cells that touch are one maximum, and none when one of them touches a larger value.
 
-Maxima are taken from the largest value down, equal values by velocity index, then time, at most `maxPeaks` of them in both lists together; one less than `minDistanceMs` from a larger one taken is dropped, whatever its velocity (0 drops none). Those on the first or last trial velocity go to `edges`, with the time, velocity and value of the cell. The others go to `peaks`, where velocity and time lie on parabolas through the neighbours, in `1/V²` and in time, always between the two neighbours; `value` is the cell's own. A NaN neighbour is no neighbour: that velocity or time is then the cell's. One on the first or last time of the axis is listed with that time, though its event may lie outside the axis.
+Maxima are taken from the largest value down, equal values by velocity index, then time, at most `maxPeaks` of them in both lists together; one less than `minDistanceMs` from a larger one taken is dropped, whatever its velocity (0 drops none).
+
+A maximum goes to `peaks` when the panel holds a value at the next slower and the next faster trial velocity at its time. Its velocity and time lie on parabolas through the neighbours, in `1/V²` and in time, always between the two neighbours; `value` is the cell's own. In time a neighbour may be missing, NaN or past the end of the axis: the time is then the cell's, and at an end of the axis the event may lie outside it.
+
+Every other maximum goes to `unbracketed`, with the time, velocity and value of its cell and what lies on each side of it. Equal cells that touch are bracketed only when each of them is; otherwise the first that is not, by velocity index, then time, gives the entry.
 
 Raises `ValueError` when a velocity is not finite and positive or they do not rise, the axis is empty or not finite, `panel` does not hold `velocities.len * axis.count` values, `minValue` is NaN, `minDistanceMs` is not finite or negative, or `maxPeaks` is below 1.
 
-Raises ValueError, KeyError.
+Raises ValueError.
 
 ## processSEG/vibroseis/correlate
 
