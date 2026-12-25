@@ -168,9 +168,12 @@ proc chooseByLine*(meta: ChunkMeta; picks, earlier: var openArray[FirstBreakPick
   ##
   ## With a line taken, a doubtful trace gets the time nearer it (the later of
   ## two equally near), if that lies within `max(TrimFloorMs, TrimSigmas * sigma)`
-  ## of it, with the confidence of its own SNR.
+  ## of it and its SNR gives a confidence above 0, with that confidence.
   ## `earlier` gets the other time, which after a choice of the earlier onset is
   ## the later pick. Every other trace stays doubtful, as one without an offset.
+  ##
+  ## A second call may judge the traces the first left, by other lines. Where
+  ## two lines compete the result can depend on the order of the rows.
   ##
   ## Wrong when noise before the breaks lines up across the traces and only its
   ## line is tight: the noise is then chosen, with confidence.
@@ -184,9 +187,10 @@ proc chooseByLine*(meta: ChunkMeta; picks, earlier: var openArray[FirstBreakPick
   result = LineChoice(verdict: lvNoDoubt, later: Trimmed(sigmaMs: NaN),
     earlier: Trimmed(sigmaMs: NaN))
   var doubtful: seq[int] = @[]
-  var (laterPicks, earlierPicks) = (@picks, @picks)
+  var laterPicks, earlierPicks: seq[FirstBreakPick] = @[]
   for i in 0..<n:
     if mask[i] and isDoubtful(picks[i], earlier[i]):
+      if doubtful.len == 0: (laterPicks, earlierPicks) = (@picks, @picks)
       doubtful.add i
       # By time, not by array: a trace chosen before may have them swapped.
       if earlier[i].timeMs < picks[i].timeMs: earlierPicks[i] = earlier[i]
@@ -216,9 +220,11 @@ proc chooseByLine*(meta: ChunkMeta; picks, earlier: var openArray[FirstBreakPick
         let laterOff = abs(laterPicks[i].timeMs - model)
         if min(earlierOff, laterOff) <= cut: # false for a NaN model time
           let onset = earlierOff < laterOff
-          picks[i] = if onset: earlierPicks[i] else: laterPicks[i]
-          earlier[i] = if onset: laterPicks[i] else: earlierPicks[i]
-          inc result.chosen
+          let taken = if onset: earlierPicks[i] else: laterPicks[i]
+          if taken.confidence > 0:
+            picks[i] = taken
+            earlier[i] = if onset: laterPicks[i] else: earlierPicks[i]
+            inc result.chosen
 
 func fillGaps*(times: openArray[float64]; maxGap = 5):
     tuple[times: seq[float64]; filled: int] =

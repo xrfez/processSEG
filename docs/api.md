@@ -6861,7 +6861,9 @@ A trace is doubtful when `mask` marks it, its pick has confidence 0 and `earlier
 
 `prefer` is used under `lvCompeting` only and does not change the verdict.
 
-With a line taken, a doubtful trace gets the time nearer it (the later of two equally near), if that lies within `max(TrimFloorMs, TrimSigmas * sigma)` of it, with the confidence of its own SNR. `earlier` gets the other time, which after a choice of the earlier onset is the later pick. Every other trace stays doubtful, as one without an offset.
+With a line taken, a doubtful trace gets the time nearer it (the later of two equally near), if that lies within `max(TrimFloorMs, TrimSigmas * sigma)` of it and its SNR gives a confidence above 0, with that confidence. `earlier` gets the other time, which after a choice of the earlier onset is the later pick. Every other trace stays doubtful, as one without an offset.
+
+A second call may judge the traces the first left, by other lines. Where two lines compete the result can depend on the order of the rows.
 
 Wrong when noise before the breaks lines up across the traces and only its line is tight: the noise is then chosen, with confidence.
 

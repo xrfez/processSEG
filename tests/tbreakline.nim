@@ -13,10 +13,11 @@
 ## `chooseByLine`: without the choice the far-half record's line is trusted 61 ms
 ## late and the bend's 551 ms. Seen fail, each check removed alone: the row counts,
 ## the mask, the confidence of 0, the two different times, the order by time, the
-## return without a doubtful trace, each line's limit on its sigma,
+## copy and the return without a doubtful trace, each line's limit on its sigma,
 ## the floor of that limit, the competing lines' cut and its smaller sigma, the
-## preference, the trust in the later line and the trim's cut. With the competing verdict removed,
-## noise lined up on a part of the traces is chosen.
+## preference, the trust in the later line, the trim's cut and the confidence
+## above 0 of the time taken. With the competing verdict
+## removed, noise lined up on a part of the traces is chosen.
 
 import std/[assertions, math, random]
 import parseSEG, processSEG
@@ -451,7 +452,7 @@ proc main*() =
       got = chooseByLine(meta, d.picks, d.earlier, d.mask, FirstBreakParams())
     doAssert got.chosen == 0 and sameBits(d, before), "only doubtful traces may change"
     doAssert got.verdict == lvNoDoubt and got.later.sigmaMs.isNaN and got.earlier.sigmaMs.isNaN
-    doAssert spent <= 8, "no line without a doubtful trace: " & $spent &
+    doAssert spent == 0, "no copy and no line without a doubtful trace: " & $spent &
       " allocations"
     var none = soundPicks(0)
     doAssert none.choose().verdict == lvNoDoubt
@@ -570,6 +571,14 @@ proc main*() =
         let got = e.choose(prefer = prefer)
         doAssert got.verdict == want.verdict and got.chosen == want.chosen and
           sameBits(e, plain), $prefer & " under " & $want.verdict
+
+  block a_time_without_confidence:
+    var d = soundPicks(60)
+    for i in 0..<10: d.doubt(i * 6, lineMs(i * 6), lineMs(i * 6) + 60, earlierDb = 5)
+    let before = d
+    for call in 1..2:
+      doAssert d.choose().chosen == 0 and sameBits(d, before),
+        "call " & $call & ": a time under lowDb is neither swapped nor counted"
 
   block no_line_no_choice:
     for n in [1, 9, 10]:
@@ -710,6 +719,26 @@ proc main*() =
           wrong += shares(d.picks, truth).wrong
         doAssert wrong <= wrongBefore, $kind & " at " & $dtMs & " ms: " & $wrongBefore &
           " wrong before, " & $wrong & " after"
+
+  block loose_lines_band_passed_at_1ms:
+    # There is no upper limit on a line's sigma. With noise bursts before every
+    # break, band-passed at 1 ms, the SNR alone is wrong on about half of the
+    # traces and the lines can be loose. In record 3 both are (38 and 91 ms): the
+    # tighter one is taken and the wrong confident picks go from 68 to 120 of 120.
+    var ws = initWorkspace()
+    let plan = initFirstBreakPlan(float32, FirstBreakParams(lowCutHz: 8, highCutHz: 60), 1,
+      int(RecordMs))
+    ws.reserve(plan.workspaceSize)
+    var (d, samples, truth) = burstRecord(earlierOnAll, 3, 1)
+    let meta = initChunkMeta(rowsOf(d.keys, d.counts), 1)
+    plan.pickInto(samples, meta, d.picks, d.earlier, ws)
+    var certain = d.picks
+    for p in certain.mitems: p.confidence = plan.params.confidence(p.snrDb)
+    let got = chooseByLine(meta, d.picks, d.earlier, d.mask, plan.params)
+    let (before, after) = (shares(certain, truth).wrong, shares(d.picks, truth).wrong)
+    doAssert got.verdict == lvEarlier and got.earlier.sigmaMs > 30 and got.later.sigmaMs > 60,
+      $got.verdict & " " & $got.earlier.sigmaMs & " " & $got.later.sigmaMs
+    doAssert before < 80 and after > 110, $before & " wrong before, " & $after & " after"
 
   block no_brackets:
     let empty = fillGaps(times = [])
