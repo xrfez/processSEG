@@ -9,10 +9,12 @@
   included; `earlierDb: Inf` switches it off and gives the picks of 0.23.0.
 - That onset lies in the search window; its noise may come from before the window, never from
   before the first non-zero sample. It is not found within 30 ms of that sample (50 ms with a
-  band-pass), and in a window it has to lie about 30 ms (STA/LTA), 20 ms (Coppens) or 10 ms
-  (energy ratio) after the window's start: with the default windows a guide may be about 20 ms
-  late. On lone synthetic arrivals in a noise of 0.03 it took the confidence of none of 200
-  without a band-pass, and of a few in 200 band-passed, with or without a search window.
+  band-pass, up to about 100 ms with a low cut as low as 8 Hz), nor with a strong event in the
+  noise just before it, inside the search window or before it. In a window it has to lie about
+  30 ms (STA/LTA), 20 ms (Coppens) or 10 ms (energy ratio) after the window's start: with the
+  default windows a guide may be about 20 ms late. On lone synthetic arrivals in a noise of 0.03
+  it took the confidence of none of 200 without a band-pass (at 2 ms; one or two at 4 ms), and of
+  a few in 200 band-passed, with or without a search window.
 - `pickInto` and `pick`, and `ProcessPool.pickInto`, have forms with `earlier`, which return
   that onset as a pick. `checkPick` has one that checks its length too.
 - `confidence(params, snrDb)` maps an SNR to a pick's confidence.

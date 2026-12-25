@@ -112,13 +112,16 @@
 ##   none at 30 ms, most at 40 ms (fewer band-passed), all at 50 ms;
 ## - one nearer the first non-zero sample than half of `windowMs` plus half of
 ##   `snrWindowMs` (30 ms), with a band-pass plus all of `snrWindowMs` (50 ms;
-##   band-passed, some are found from 36 ms on);
+##   band-passed, some are found from 36 ms on), with a low cut as low as 8 Hz
+##   up to about 100 ms;
 ## - one too near the search window's start for the picker to pick it there:
 ##   it has to lie about 30 ms (STA/LTA), 20 ms (Coppens) or 10 ms (energy
 ##   ratio) after that start, so with the default windows a guide may be about
 ##   20 ms late;
 ## - one near the noise: all with a noise of a tenth of its amplitude, few
 ##   with a fifth unless band-passed, next to none with a third;
+## - one with a strong event in the noise just before it, inside the search
+##   window or before it: the event counts as noise and hides the arrival;
 ## - with a band-pass and no search window, one before a burst 100 times
 ##   stronger or more, whose pull on the trace's linear trend hides it;
 ## - more than one: of three arrivals of rising strength, the one the picker
@@ -126,8 +129,9 @@
 ##
 ## Noise before a right pick can pass for an onset and take the pick's
 ## confidence: on none of 200 lone arrivals in a noise of 0.03 without a
-## band-pass, on a few in 200 band-passed, with or without a search window.
-## So can the noise that returns after a dropout, with `pmCoppens`.
+## band-pass (at 2 ms; one or two at 4 ms), on a few in 200 band-passed, with
+## or without a search window. So can the noise that returns after a dropout,
+## with `pmCoppens`.
 ##
 ## **Zeros.** The zeros before a row's first and after its last non-zero
 ## sample (a recording delay, padding, a mute) are not data: a row is

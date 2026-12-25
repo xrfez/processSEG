@@ -167,22 +167,24 @@ default windows), and it misses:
   band-pass and as few as 3 in 100 with one, at 50 ms all (the limit is `windowMs` plus half
   of `snrWindowMs`). The pick on such a burst is still confident;
 - an arrival near the trace's first non-zero sample: within 30 ms without a band-pass, within
-  50 ms with one, which needs a whole `snrWindowMs` of noise before the onset (band-passed,
-  some are found from 36 ms on);
+  50 ms with one, and up to about 100 ms with a low cut as low as 8 Hz. A band-pass needs a
+  whole `snrWindowMs` of noise before the onset (band-passed, some are found from 36 ms on);
 - an arrival too near the search window's start for the picker to pick it there: it has to lie
   about 30 ms (STA/LTA), 20 ms (Coppens) or 10 ms (energy ratio) after that start, so with the
   default windows a guide may be about 20 ms late. The noise before the onset may lie before
   the window, and no onset does;
 - an arrival near the noise: with a noise of a tenth of its amplitude all were found, with a
   fifth few without a band-pass, with a third next to none;
+- an arrival with a strong event in the noise just before it, inside the search window or
+  before it: the event counts as noise and hides the arrival;
 - with a band-pass and no search window, an arrival before a burst about 100 times stronger or
   more;
 - a third arrival: `earlier` holds one onset, so of three arrivals of rising strength it need
   not be the first.
 
 A right pick can lose its confidence to noise that looks like an onset: none of 200 lone
-arrivals in a noise of 0.03 without a band-pass, a few in 200 band-passed, with or without a
-search window.
+arrivals in a noise of 0.03 without a band-pass (at 2 ms; one or two at 4 ms), a few in 200
+band-passed, with or without a search window.
 
 **The band-pass delays picks, by more at a lower SNR.** The filter is causal, so the
 break grows out of the noise over the filter's rise time, and a picker finds it where
