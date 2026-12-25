@@ -418,6 +418,21 @@ f.close()
   flow depends on `opts.chunkTraces`).
 - `res.skipped` counts live traces outside every bin or with a NaN offset, `t0Ms` or
   static, no interval, non-finite samples, or fully stretch-muted.
+- `res.binTraces[bin]` is the number of traces stacked into each bin (a fold map), and
+  `res.cmpX[bin]`, `res.cmpY[bin]` their mean midpoint: with `cdpBinning` or
+  `inlineCrosslineBinning` that is where the bin lies on a map, and what `stackKeys` and
+  `writeStack` give as its CDP X/Y (line and grid bins keep their centre).
+- Memory: one stack of bins × samples × (sizeof(T) + 4) bytes, whatever the number of
+  workers (the sums are normalized in place and become the result), plus the prefetch
+  ring and each worker's scratch and velocity columns (`opts.velocityCacheBytes`, 8 MiB:
+  a field is read once per bin while a shot's bins fit it; raise it for 3D shots spread
+  over thousands of bins); `bruteStackMemory` estimates it. A float32 3D stack of
+  100 000 bins × 2001 samples is 1.6 GB.
+- Part of a file: pass a range, `bruteStack(f, float32, 0 ..< 5000, binning, ...)`, or a
+  list of trace indices (a map selection, one channel set of a mixed SEG-D record),
+  `bruteStack(f, float32, picked, binning, ...)`; a list is stacked in its own order.
+- 3D: `gridBinning` (a rotated grid of midpoints) or `inlineCrosslineBinning` (header
+  numbers), and a 3D `VelocityField`.
 
 ### Correct single traces before the stack
 
@@ -464,21 +479,6 @@ f.close()
 
 A trace with a NaN static is skipped and counted in `res.skipped`; an infinite one raises
 `ValueError` before any trace is read. A static of 0 changes nothing.
-- `res.binTraces[bin]` is the number of traces stacked into each bin (a fold map), and
-  `res.cmpX[bin]`, `res.cmpY[bin]` their mean midpoint: with `cdpBinning` or
-  `inlineCrosslineBinning` that is where the bin lies on a map, and what `stackKeys` and
-  `writeStack` give as its CDP X/Y (line and grid bins keep their centre).
-- Memory: one stack of bins × samples × (sizeof(T) + 4) bytes, whatever the number of
-  workers (the sums are normalized in place and become the result), plus the prefetch
-  ring and each worker's scratch and velocity columns (`opts.velocityCacheBytes`, 8 MiB:
-  a field is read once per bin while a shot's bins fit it; raise it for 3D shots spread
-  over thousands of bins); `bruteStackMemory` estimates it. A float32 3D stack of
-  100 000 bins × 2001 samples is 1.6 GB.
-- Part of a file: pass a range, `bruteStack(f, float32, 0 ..< 5000, binning, ...)`, or a
-  list of trace indices (a map selection, one channel set of a mixed SEG-D record),
-  `bruteStack(f, float32, picked, binning, ...)`; a list is stacked in its own order.
-- 3D: `gridBinning` (a rotated grid of midpoints) or `inlineCrosslineBinning` (header
-  numbers), and a 3D `VelocityField`.
 
 ## Processed pre-stack traces, written like the input
 
