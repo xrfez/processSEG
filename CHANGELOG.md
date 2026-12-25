@@ -11,13 +11,18 @@
 - That onset lies in the search window; its noise may come from before the window, never from
   before the first non-zero sample. It is not found within 30 ms of that sample (50 ms with a
   band-pass, up to about 100 ms with a low cut as low as 8 Hz), nor with a strong event in the
-  noise just before it, inside the search window or before it. In a window it has to lie about
-  30 ms (STA/LTA), 20 ms (Coppens) or 10 ms (energy ratio) after the window's start: with the
-  default windows a guide may be about 20 ms late. On lone synthetic arrivals in a noise of 0.03
-  it took the confidence of none of 200 without a band-pass (at 2 ms; one or two at 4 ms), and of
-  a few in 200 band-passed, with or without a search window.
+  noise just before it; an event inside the search window may itself be returned. In a window it
+  has to lie about 30 ms (STA/LTA), 20 ms (Coppens) or 10 ms (energy ratio) after the window's
+  start: with the default windows a guide may be about 20 ms late. On lone synthetic arrivals in
+  a noise of 0.03 it took the confidence of none of 200 without a band-pass (at 2 ms; one or two
+  at 4 ms), and of a few in 200 band-passed, with or without a search window.
 - `pickInto` and `pick`, and `ProcessPool.pickInto`, have forms with `earlier`, which return
   that onset as a pick. `checkPick` has one that checks its length too.
+- `chooseByLine` gives each such doubtful pick the one of its two times that the record's
+  first-break line supports, with the confidence of that time's SNR, and leaves the other in
+  `earlier`. Where neither time is near a trusted line the pick stays at confidence 0. It is
+  wrong, with confidence, when noise before the breaks lines up across the traces as tightly as
+  the breaks do. Tried on synthetic records only.
 - `confidence(params, snrDb)` maps an SNR to a pick's confidence.
 - The search adds up to about 20 % to the picking time without a search window, and up to 36 %
   in a guided one (400 traces of 2000 samples). Tried on synthetic traces only.

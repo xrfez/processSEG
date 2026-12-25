@@ -135,6 +135,16 @@ for r in 0 ..< meta.len:
   else:
     doAssert abs(picks[r].timeMs - truth[r]) < 3 and picks[r].confidence > 0.9
     doAssert earlier[r].col == -1       # nothing before the pick: noPick()
+
+var mask = newSeq[bool](meta.len)       # the live rows whose picks may count
+for r in 0 ..< meta.len: mask[r] = meta.isLive(r)
+let burstMs = picks[30].timeMs
+doAssert chooseByLine(meta, picks, earlier, mask, plan.params) == 1
+doAssert abs(picks[30].timeMs - truth[30]) < 5 and picks[30].confidence > 0.9
+doAssert earlier[30].timeMs == burstMs  # the time not chosen
+let line = fitBreakLine(meta, picks, mask)
+doAssert line.trimmed.trusted and line.trimmed.kept[30]
+doAssert abs(line.fit.v1 - 3000) < 30   # four traces are too few to keep the direct wave
 ```
 
 The overlay is `picks[row].timeMs` (or `.col` over the block). For one trace,
@@ -175,8 +185,14 @@ default windows), and it misses:
   the window, and no onset does;
 - an arrival near the noise: with a noise of a tenth of its amplitude all were found, with a
   fifth few without a band-pass, with a third next to none;
-- an arrival with a strong event in the noise just before it, inside the search window or
-  before it: the event counts as noise and hides the arrival;
+- an arrival with a strong event in the noise just before it: the event counts as noise and
+  hides the arrival. An event inside the search window may itself be returned as the earlier
+  onset, and the pick is then doubtful. With an event 5 times the arrival, 20 to 40 ms before
+  it, in a guided window, STA/LTA returned it on none of 200 traces and the energy ratio on
+  all (29 to 109 with an 8–60 Hz band-pass). Coppens returned it on all, but on none without
+  a band-pass when it stood 10 ms after the window's start. The arrival was returned on none.
+  Where nothing is returned, and with an event before the window, the pick on the later burst
+  stays certain;
 - with a band-pass and no search window, an arrival before a burst about 100 times stronger or
   more;
 - a third arrival: `earlier` holds one onset, so of three arrivals of rising strength it need
@@ -185,6 +201,42 @@ default windows), and it misses:
 A right pick can lose its confidence to noise that looks like an onset: none of 200 lone
 arrivals in a noise of 0.03 without a band-pass (at 2 ms; one or two at 4 ms), a few in 200
 band-passed, with or without a search window.
+
+**Choosing by the record's line.** One trace cannot tell a first break before a burst from
+noise before a right pick, and the traces of a record together often can.
+`chooseByLine(meta, picks, earlier, mask, params)` fits two lines with `fitBreakLine`
+([below](#a-trimmed-model-of-the-picks)): one with every doubtful trace on its later time, one
+with every doubtful trace on its earlier time. It takes the earlier line when it is trusted and
+its robust sigma is at most 1.5 times the later line's (or 3 ms, if that is more), else the
+later line if it is trusted. Each doubtful trace then gets the time nearer that line, if it is
+within the trim's `max(12 ms, 3 σ)`, with the confidence of its own SNR, and `earlier[row]`
+holds the other time. The result is the number of traces chosen. No pick moves to a time the
+picker did not find, and no trace that is not doubtful changes. Call it on one record, after
+each `pickInto` and before `fitBreakLine`.
+
+What stays doubtful, with confidence 0 and both times: a trace with neither time near the line,
+one without an offset, one the mask leaves out, and every one when no line is trusted (fewer
+than ten confident picks, or picks that are not on a line). When only the earlier line is
+trusted, it is taken with a sigma of at most 3 ms.
+
+On 20 synthetic records of 120 traces per case (noise 0.05, no band-pass), the confident picks
+on a wrong arrival and on the right one, in %, and the median error of the line at the far trace:
+
+| record | SNR alone | after `chooseByLine` |
+|---|---|---|
+| a burst 60 ms after the break on 60 % of the traces | 61.6 / 38.4, 61 ms | 0 / 100, 1.9 ms |
+| on the far half | 50 / 50, 61 ms | 0 / 100, 1.9 ms |
+| on all | 100 / 0, 61 ms | 0 / 100, 1.9 ms |
+| a weak refraction before a strong direct wave | 71.7 / 28.3, 551 ms | 3.2 / 96.7, 2.0 ms |
+| a noise burst 60 to 160 ms before the break on 30 % | 2.4 / 96.8, 1.9 ms | 2.4 / 96.8, 1.9 ms |
+| on 60 % | 5.3 / 93.0, 1.9 ms | 5.3 / 93.0, 1.9 ms |
+| on all | 8.7 / 88.8, 1.8 ms | 8.7 / 88.8, 1.8 ms |
+
+It is wrong, with confidence, when noise before the breaks lines up across the traces as tightly
+as the breaks do. Not every trace has to take part, since only the sigmas are compared: in
+records where every pick was right and every trace had an onset of noise before it, the noise
+won in 2 of 20 records when 20 % of those onsets were on one line, in 12 when 30 % were and in
+all when half were. Check the choice where many traces moved to their earlier onset.
 
 **The band-pass delays picks, by more at a lower SNR.** The filter is causal, so the
 break grows out of the noise over the filter's rise time, and a picker finds it where
@@ -291,8 +343,9 @@ few times, for its sorts, whatever the number of traces.
 
 Use `fitBreakLine(meta, picks, mask)` to fit one record's first breaks in ms
 against absolute header offsets. The mask selects the traces whose picks can
-influence the fit. Exclude dead and failed rows. The result gives the trimmed
-picks and the fitted line. Use `trimmed.trusted` to check for a usable model.
+influence the fit. Exclude dead and failed rows. A doubtful pick has confidence 0
+and does not count: call `chooseByLine` first ([First breaks](#first-breaks)).
+The result gives the trimmed picks and the fitted line. Use `trimmed.trusted` to check for a usable model.
 A single segment has `v2 = NaN` and `crossover = Inf`.
 
 `trimmedModel` starts from the closer half of the confident picks to a robust

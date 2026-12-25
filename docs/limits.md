@@ -16,10 +16,15 @@
 - Treat QC results as estimates with evidence. A receiver fit assumes fixed shots and picks
   from one arrival branch. Mixed branches, timing errors or shifted shot coordinates can
   produce a misleading displacement. See [first breaks and geometry QC](guide/qc.md).
-- Look at the first-break picks with confidence 0 and an earlier onset: the library does not
-  choose between the two. It misses an arrival less than about 40 ms before a stronger one,
-  near the noise, with a strong event in the noise just before it, or within 30 ms of the
-  first non-zero sample (50 ms with a band-pass, up to about 100 ms with a low cut as low as
+- Look at the first-break picks with confidence 0 and an earlier onset. The picker does not
+  choose between the two; `chooseByLine` does, by the line through the record's picks, and
+  leaves the pick at 0 where neither time is near a trusted line. It is wrong, with
+  confidence, when noise before the breaks lines up across the traces as tightly as the
+  breaks do; noise on 3 traces in 10 was enough in 12 of 20 synthetic records.
+- The search for the earlier onset misses an arrival less than about 40 ms before a stronger
+  one, near the noise, with a strong event in the noise just before it (an event inside the
+  search window may itself be returned as the onset), or within 30 ms of the first non-zero
+  sample (50 ms with a band-pass, up to about 100 ms with a low cut as low as
   8 Hz). In a search window the arrival has to lie about 30 ms (STA/LTA), 20 ms (Coppens) or 10 ms
   (energy ratio) after the window's start, so with the default windows a guide may be about
   20 ms late. With a band-pass, noise takes the confidence of a few right picks in 200, with

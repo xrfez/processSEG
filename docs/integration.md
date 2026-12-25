@@ -814,8 +814,8 @@ processSEG's QC modules score this automatically (experimental for land data):
   picks, earlier)`: pass a second array of `meta.len` picks to get the onset before a pick on a
   later, stronger arrival. Where `earlier[row].col >= 0` the pick has confidence 0: show it as
   "cannot judge: earlier onset at X ms" with `earlier[row].timeMs`, and offer that onset beside
-  the pick. Neither is known to be the first break, and nothing chooses between them. The
-  forms without `earlier` give the same picks and confidences.
+  the pick. Neither is known to be the first break; `chooseByLine` (next entry) chooses by the
+  record's line. The forms without `earlier` give the same picks and confidences.
   **The default changes results:** `FirstBreakParams.earlierDb` is 10, so some picks that had a
   confidence now have 0, and `fitShot`, `fitBreakLine`, `trimmedModel`, the break rule and
   `noiseQc` leave them out. Times, columns and `snrDb` do not change. `earlierDb = Inf` gives
@@ -825,6 +825,19 @@ processSEG's QC modules score this automatically (experimental for land data):
   2000 samples at 2 ms, one thread, -d:release, a loaded machine).
   What it misses is in
   [First breaks](guide/qc.md#first-breaks).
+- `chooseByLine(meta, picks, earlier, mask, plan.params)` (`qc/breakline`): call it on each
+  record after every `pickInto` with `earlier` (the unguided pass and the guided one), before
+  `fitBreakLine`, `fitShot` and `applyRule`, with the mask `fitBreakLine` gets. It gives a
+  doubtful pick the one of its two times that lies on the record's line, with that time's
+  confidence, puts the other in `earlier[row]`, and returns the number of traces chosen. Show a
+  chosen pick as any other, with the time in `earlier[row]` as the one not chosen: it is the
+  later one when `earlier[row].timeMs > picks[row].timeMs`. A pick that still has confidence 0
+  and an `earlier[row].col >= 0` stays "cannot judge", with both times. To tell the user which
+  traces were chosen, note the doubtful rows before the call. It can choose wrongly, with
+  confidence, when noise before the breaks lines up across the traces
+  ([First breaks](guide/qc.md#first-breaks)). It costs two calls of `fitBreakLine`, 7 to 13 ms on a
+  record of 120 traces (one thread, -d:release, a loaded machine), and under 1 µs without a
+  doubtful trace.
 - `fitShot([samples,] meta, picks, params, fit)` (`qc/shotfit`), per shot (a `meta.sub`
   of its rows): a two-segment (crossover) L1 fit or an offset-binned one on the confident
   picks; residuals minus the neighbours' median along the spread (a laterally varying
