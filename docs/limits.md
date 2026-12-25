@@ -16,6 +16,10 @@
 - Treat QC results as estimates with evidence. A receiver fit assumes fixed shots and picks
   from one arrival branch. Mixed branches, timing errors or shifted shot coordinates can
   produce a misleading displacement. See [first breaks and geometry QC](guide/qc.md).
+- Look at the first-break picks with confidence 0 and an earlier onset: the library does not
+  choose between the two. It misses an arrival less than about 40 ms before a stronger one
+  or near the noise, and the search was tried on synthetic traces only. See
+  [first breaks](guide/qc.md#first-breaks).
 - Keep synthetic traces in memory with `synth`; use parseSEG to save them.
 
 ## What an error or status means

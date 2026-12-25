@@ -784,7 +784,21 @@ processSEG's QC modules score this automatically (experimental for land data):
   them), one without picks from the rows in place. A plan is shareable, one `Workspace`
   per thread. Picks for the overlay are `picks[row].timeMs`. On a 2000-trace shot, picking
   guided by the refraction takes 1.0–5.2 ms on one thread, 2.9–16 ms with the band-pass
-  (bench/README).
+  (bench/README, measured without the search for earlier onsets of the next entry).
+- `plan.pickInto(samples, meta, picks, earlier, ws)`, and `pool.pickInto(plan, samples, meta,
+  picks, earlier)`: pass a second array of `meta.len` picks to get the onset before a pick on a
+  later, stronger arrival. Where `earlier[row].col >= 0` the pick has confidence 0: show it as
+  "cannot judge: earlier onset at X ms" with `earlier[row].timeMs`, and offer that onset beside
+  the pick. Neither is known to be the first break, and nothing chooses between them. The
+  forms without `earlier` give the same picks and confidences.
+  **The default changes results:** `FirstBreakParams.earlierDb` is 10, so some picks that had a
+  confidence now have 0, and `fitShot`, `fitBreakLine`, `trimmedModel`, the break rule and
+  `noiseQc` leave them out. Times, columns and `snrDb` do not change. `earlierDb = Inf` gives
+  the confidences of 0.23.0. The search adds up to about 20 % to the picking time without a
+  search window; in a guided one nothing measurable when the picks are on the guide, and up to
+  36 % (0.1 ms) with a burst behind every arrival (400 traces of 2000 samples at 2 ms, one
+  thread, -d:release, a loaded machine). What it misses is in
+  [First breaks](guide/qc.md#first-breaks).
 - `fitShot([samples,] meta, picks, params, fit)` (`qc/shotfit`), per shot (a `meta.sub`
   of its rows): a two-segment (crossover) L1 fit or an offset-binned one on the confident
   picks; residuals minus the neighbours' median along the spread (a laterally varying

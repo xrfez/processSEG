@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- A first-break pick on a later, stronger arrival is no longer certain. When an earlier onset
+  with an SNR of `FirstBreakParams.earlierDb` (10 dB) or more stands before the pick in the
+  search window, the pick keeps its time, column and `snrDb` and gets confidence 0. This is on
+  by default and changes the confidence of some picks, right ones behind a burst of noise
+  included; `earlierDb: Inf` switches it off and gives the picks of 0.23.0.
+- `pickInto` and `pick`, and `ProcessPool.pickInto`, have forms with `earlier`, which return
+  that onset as a pick. `checkPick` has one that checks its length too.
+- `confidence(params, snrDb)` maps an SNR to a pick's confidence.
+- The search adds up to about 20 % to the picking time without a search window, and 0 to 36 %
+  in a guided one (400 traces of 2000 samples). Tried on synthetic traces only.
 - `measureSweepMatch` measures the delay, RMS difference, polarity and phase of a recorded
   sweep against its reference. Its outcome keeps input that cannot be judged
   (`smCannotJudge`) apart from a search without a usable peak (`smNoClearMatch`), and

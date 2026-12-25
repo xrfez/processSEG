@@ -82,7 +82,8 @@ A `FirstBreakPlan` picks every live row: an optional minimum-phase band-pass
 `pmEnergyRatio`, `pmCoppens`), in a fixed search window (`searchStartMs`, `searchEndMs`)
 or one guided by a linear moveout (`guideVelocity`, `guideT0Ms`, `beforeMs`,
 `afterMs`). Each pick has a time (on the meta's time axis), the block's column it is on
-and a confidence from 0 to 1, mapped from the SNR around the pick (`lowDb` .. `highDb`).
+and a confidence from 0 to 1, mapped from the SNR around the pick (`lowDb` .. `highDb`), and
+0 when an earlier onset stands before it (below).
 The input samples are not changed: the workspace holds the filtered copy.
 
 ```nim
@@ -108,6 +109,10 @@ for i in 0 ..< keys.len:
     let tau = (float64(j) * dtMs - truth[i]) / 1000
     let onset = if tau >= 0: sin(2 * PI * 30 * tau) * exp(-tau * 1000 / 30) else: 0.0
     samples[i, j] = float32(onset + rng.gauss(0, 0.02))
+for j in 0 ..< ns:                      # on trace 30, a burst 20 times stronger, 60 ms later
+  let tau = (float64(j) * dtMs - truth[30] - 60) / 1000
+  if tau >= 0:
+    samples[30, j] += float32(20 * sin(2 * PI * 30 * tau) * exp(-tau * 1000 / 30))
 keys[20].status = tsDead
 let meta = initChunkMeta(rowsOf(keys, numSamples), dtMs)
 
@@ -117,12 +122,17 @@ let plan = initFirstBreakPlan(float32, params, dtMs, ns)
 var ws = initWorkspace()
 ws.reserve(plan.workspaceSize)
 var picks = newSeq[FirstBreakPick](meta.len) # once per chunk, reused
-plan.pickInto(samples, meta, picks, ws)
+var earlier = newSeq[FirstBreakPick](meta.len)
+plan.pickInto(samples, meta, picks, earlier, ws)
 for r in 0 ..< meta.len:
   if r == 20:
     doAssert picks[r].timeMs.isNaN and picks[r].confidence == 0 # not live: noPick()
+  elif r == 30:                         # the pick is on the burst: doubtful
+    doAssert picks[r].timeMs > truth[r] + 50 and picks[r].confidence == 0
+    doAssert abs(earlier[r].timeMs - truth[r]) < 5 and earlier[r].confidence > 0.9
   else:
     doAssert abs(picks[r].timeMs - truth[r]) < 3 and picks[r].confidence > 0.9
+    doAssert earlier[r].col == -1       # nothing before the pick: noPick()
 ```
 
 The overlay is `picks[row].timeMs` (or `.col` over the block). For one trace,
@@ -136,6 +146,34 @@ zeros to data is never the break. A pick with no energy at all in its noise wind
 end of a dropout) has a NaN `snrDb` and confidence 0. A noise-free synthetic, whose break
 is that very step, is therefore not picked on it: add noise to synthetics, as the
 examples here do.
+
+**A pick behind an earlier onset.** A picker prefers a strong arrival to a weak one before
+it. So the plan runs its picker once more, on the samples of the search window that end
+`windowMs` before the pick. When it finds an onset there whose SNR is `earlierDb` (10 dB) or
+more, the pick keeps its time, column and `snrDb`, and its confidence is 0. That says "cannot
+judge", not "wrong": the earlier onset may be the first break, or a burst of noise before a
+right pick. `earlier[row]` is that onset, a pick with its own `snrDb` and confidence, and
+`noPick()` where there is none, so `picks[row].confidence == 0 and earlier[row].col >= 0` is a
+doubtful pick. `pickInto` without `earlier` gives the same picks with the same confidences.
+`params.confidence(snrDb)` is the mapping from SNR to confidence, for the value a doubtful pick
+would have. `earlierDb = Inf` turns the search off.
+
+It was tried on synthetic traces only (a 30 Hz arrival, a burst 20 times stronger after it,
+default windows), and it misses:
+
+- a burst too close to the arrival: 30 ms after it none was found, at 40 ms most without a
+  band-pass and as few as 3 in 100 with one, at 50 ms all (the limit is `windowMs` plus half
+  of `snrWindowMs`). The pick on such a burst is still confident;
+- an arrival within 30 ms of the search window's start (half of both windows), or before it;
+- an arrival near the noise: with a noise of a tenth of its amplitude all were found, with a
+  fifth few without a band-pass, with a third next to none;
+- with a band-pass and no search window, an arrival before a burst about 100 times stronger or
+  more;
+- a third arrival: `earlier` holds one onset, so of three arrivals of rising strength it need
+  not be the first.
+
+A right pick can lose its confidence to noise that looks like an onset: none of 100 lone
+arrivals in a noise of 0.03 without a band-pass, up to 12 with 8–60 Hz and no search window.
 
 **The band-pass delays picks, by more at a lower SNR.** The filter is causal, so the
 break grows out of the noise over the filter's rise time, and a picker finds it where
@@ -166,8 +204,8 @@ row's search window (`decodeWindow(searchColumns, plan.requiredMargin, traceLen)
 the same picks as the whole traces, bit for bit, so picks do not move as the view pans.
 A plan without a window, and `pmCoppens` (whose ratio is cumulative from the trace's
 start), read whole traces: their `requiredMargin` is `plan.samples`, and their picks do
-change with the block's first sample. `pool.pickInto(plan, samples, meta, picks)` picks
-the rows on a `ProcessPool`'s workers, with the same results.
+change with the block's first sample. `pool.pickInto(plan, samples, meta, picks)`, or with
+`earlier` after `picks`, picks the rows on a `ProcessPool`'s workers, with the same results.
 
 ## A refraction fit per shot
 
