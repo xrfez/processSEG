@@ -98,7 +98,8 @@
 ## differences: the noise is the larger of the mean energy of the
 ## `snrWindowMs` before the guard gap and that of all the searched samples
 ## before the gap; the noise and the signal window each hold at least half of
-## `snrWindowMs`, else there is no onset; and the stabilization comes from the
+## `snrWindowMs` (with a band-pass, either cut, the noise window holds all of
+## it), else there is no onset; and the stabilization comes from the
 ## searched samples. `earlierDb = Inf` skips the search.
 ##
 ## What it does not find, tried on synthetic traces only (a 30 Hz arrival, a
@@ -106,8 +107,10 @@
 ##
 ## - an arrival closer to the pick than `windowMs` plus half of `snrWindowMs`:
 ##   none at 30 ms, most at 40 ms (fewer band-passed), all at 50 ms;
-## - one nearer the search window's start than half of `windowMs` plus half of
-##   `snrWindowMs`;
+## - one nearer the search's start (that of the search window, else the first
+##   non-zero sample) than half of `windowMs` plus half of `snrWindowMs`
+##   (30 ms), with a band-pass plus all of `snrWindowMs` (50 ms; band-passed,
+##   some are found from 36 ms on);
 ## - one near the noise: all with a noise of a tenth of its amplitude, few
 ##   with a fifth unless band-passed, next to none with a third;
 ## - with a band-pass and no search window, one before a burst 100 times
@@ -116,9 +119,11 @@
 ##   prefers of the first two.
 ##
 ## Noise before a right pick can pass for an onset and take the pick's
-## confidence: on none of 100 lone arrivals in a noise of 0.03 without a
-## band-pass, on up to 12 with 8–60 Hz and no search window. So can the noise
-## that returns after a dropout, with `pmCoppens`.
+## confidence: on none of 200 lone arrivals in a noise of 0.03 without a
+## band-pass, on up to 3 with 8–60 Hz and no search window, each time on an
+## onset about 50 ms after the trace's start (none in a fixed or guided
+## window that opens 50 ms or more before the arrival). So can the noise that
+## returns after a dropout, with `pmCoppens`.
 ##
 ## **Zeros.** The zeros before a row's first and after its last non-zero
 ## sample (a recording delay, padding, a mute) are not data: a row is
@@ -477,6 +482,9 @@ proc earlierOnset[T](plan: FirstBreakPlan[T], p, a: ptr UncheckedArray[float64],
   let n = col - plan.w - s.lo
   let gap = plan.w div 2 # guard gap, as the pick's own
   let half = (plan.snr + 1) div 2 # the least a noise or signal window holds
+  # Band-passed noise is correlated: half a window of it is one or two
+  # independent values, too few for a noise level.
+  let quiet = if plan.filtered: plan.snr else: half # the least before the gap
   if n >= 2 * half + gap:
     let q = cast[ptr UncheckedArray[float64]](addr p[s.lo])
     template meanEnergy(a0, b0: int): float64 = (q[b0] - q[a0]) / float64(b0 - a0)
@@ -486,7 +494,7 @@ proc earlierOnset[T](plan: FirstBreakPlan[T], p, a: ptr UncheckedArray[float64],
       plan.params.stabilization * mean * float64(plan.w), eps)
     let gapEnd = c - gap # negative when no attribute is positive (c = -1)
     let signalEnd = min(n, c + plan.snr)
-    if gapEnd >= half and signalEnd - c >= half:
+    if gapEnd >= quiet and signalEnd - c >= half:
       # The noise just before the onset, or all of it when that is louder:
       # a lull before a noise peak does not make the peak an onset. No
       # energy at all just before it is a dropout, no noise level.

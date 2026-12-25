@@ -17,8 +17,11 @@
   from one arrival branch. Mixed branches, timing errors or shifted shot coordinates can
   produce a misleading displacement. See [first breaks and geometry QC](guide/qc.md).
 - Look at the first-break picks with confidence 0 and an earlier onset: the library does not
-  choose between the two. It misses an arrival less than about 40 ms before a stronger one
-  or near the noise, and the search was tried on synthetic traces only. See
+  choose between the two. It misses an arrival less than about 40 ms before a stronger one,
+  near the noise, or within 30 ms of the start of the search (50 ms with a band-pass). With
+  a band-pass and no search window, noise near that start takes the confidence of a few
+  right picks (up to 3 of 200 synthetic ones). The search was tried on synthetic traces
+  only. See
   [first breaks](guide/qc.md#first-breaks).
 - Keep synthetic traces in memory with `synth`; use parseSEG to save them.
 

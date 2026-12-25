@@ -7,6 +7,10 @@
   search window, the pick keeps its time, column and `snrDb` and gets confidence 0. This is on
   by default and changes the confidence of some picks, right ones behind a burst of noise
   included; `earlierDb: Inf` switches it off and gives the picks of 0.23.0.
+- That onset is not looked for within 30 ms of the start of the search (50 ms with a
+  band-pass). On lone synthetic arrivals in a noise of 0.03 it took the confidence of none of
+  200 without a band-pass, and of up to 3 of 200 with 8–60 Hz and no search window, each time
+  to noise about 50 ms after the trace's start.
 - `pickInto` and `pick`, and `ProcessPool.pickInto`, have forms with `earlier`, which return
   that onset as a pick. `checkPick` has one that checks its length too.
 - `confidence(params, snrDb)` maps an SNR to a pick's confidence.

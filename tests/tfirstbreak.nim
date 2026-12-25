@@ -16,7 +16,9 @@
 ## trace's start: `a_pick_behind_an_earlier_onset_is_doubtful`. NaN and -Inf
 ## accepted, or a NaN SNR mapped: `earlier_level_and_confidence`. The length of
 ## `earlier` not checked, or a row without a pick given the last row's onset:
-## `every_form_returns_the_same_earlier_onsets`.
+## `every_form_returns_the_same_earlier_onsets`. Half a noise window enough
+## with a band-pass, or a whole one asked without:
+## `a_band_passed_onset_needs_a_whole_noise_window`.
 
 import std/[algorithm, assertions, math, os]
 import processSEG
@@ -639,6 +641,32 @@ proc main*() =
           doAssert abs(sums.confidence - want.confidence) < 1e-6, at & $sums
           inc cell
     doAssert doubtful > 200, $doubtful
+
+  block a_band_passed_onset_needs_a_whole_noise_window:
+    # Half a window of band-passed noise is one or two independent values, so
+    # at the start of the search noise read as an onset (24, 6 and 12 of these
+    # lone arrivals lost their confidence). The arrival before a burst is found
+    # as often as with half a window.
+    var ws = initWorkspace()
+    for (m, least) in [(pmStaLta, 116), (pmEnergyRatio, 200), (pmCoppens, 200)]:
+      let plan = initFirstBreakPlan(float32, windowed(m, 0, true), dt, 1000)
+      ws.reserve(plan.workspaceSize)
+      var lost, found = 0
+      for seed in 1'i64 .. 200:
+        var earlier: FirstBreakPick
+        discard plan.pick(twoArrivals(seed, 0, noise = 0.03), earlier, ws)
+        if earlier.col >= 0: inc lost
+        discard plan.pick(twoArrivals(seed, 20, noise = 0.03), earlier, ws)
+        if earlier.col >= 0 and abs(earlier.timeMs - 400) <= 30: inc found
+      doAssert lost <= 4 and found >= least, $m & ": " & $lost & " lost, " & $found & " found"
+      # Without a band-pass half a window of noise still does: an arrival
+      # 36 ms after the search's start is offered.
+      let raw = initFirstBreakPlan(float32, FirstBreakParams(pickMethod: m,
+        searchStartMs: 364), dt, 1000)
+      ws.reserve(raw.workspaceSize)
+      var earlier: FirstBreakPick
+      discard raw.pick(twoArrivals(1, 20, noise = 0.03), earlier, ws)
+      doAssert earlier.col >= 0 and abs(earlier.timeMs - 400) <= 30, $m & ": " & $earlier
 
   block no_earlier_onset_from_outside_the_window:
     # The window opens after the arrival, or so close before it that no noise
