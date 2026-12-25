@@ -1,5 +1,5 @@
 ## Velocity analysis of one gather: how well each trial velocity flattens it
-## at each time (`semblanceInto`).
+## at each time (`semblanceInto`), and where one does best (`semblancePeaks`).
 ##
 ## ```nim
 ## var velocities: seq[float64]
@@ -10,6 +10,9 @@
 ## var panel = newSeq[float32](velocities.len * axis.count) # [velocities, times]
 ## let used = semblanceInto(samples, meta, velocities, axis, windowMs = 40,
 ##   initNmoParams(maxStretch = 0.5), panel, ws)
+## let best = semblancePeaks(panel, velocities, axis, minValue = 0.3,
+##   minDistanceMs = 40, maxPeaks = 20)
+## for p in best.peaks: echo p.timeMs, " ms ", p.velocity, " m/s ", p.value
 ## ```
 ##
 ## **Semblance.** The gather is NMO corrected with one RMS velocity, constant
@@ -45,6 +48,8 @@
 ## stretches a wavelet more on the far traces, so a window longer than the
 ## wavelet's middle lobe (about 12 ms at 30 Hz) lowers the best value and
 ## flattens its top: the maximum then lies up to half a window from the event.
+## When the event's velocity lies between two trials, the maximum can also be
+## on a side lobe of the wavelet. A smaller `maxStretch` helps against both.
 ##
 ## **NaN** means the semblance cannot be judged: no time in the window has two
 ## traces, or those that do have no energy (or one beyond the float64 range).
@@ -52,7 +57,7 @@
 ## Cost: about one NMO (`nmoSlothInto`) of the gather per trial velocity,
 ## whatever the window.
 
-import std/math
+import std/[algorithm, math]
 import parseSEG
 import ../core/[rows, types, workspace]
 import ../stack/[nmo, stack]
@@ -69,6 +74,18 @@ type
     ## `k` in `0 ..< count`, zero-offset times in ms.
     startMs*, intervalMs*: float64
     count*: int
+
+  SemblancePeak* = object
+    ## A local maximum of a semblance panel: zero-offset time in ms, RMS
+    ## velocity, and the semblance there.
+    timeMs*, velocity*, value*: float64
+
+  SemblancePeaks* = object
+    ## What `semblancePeaks` finds.
+    peaks*: seq[SemblancePeak] ## From the largest value down.
+    atEdge*: int
+      ## Maxima left out because they lie on the first or last trial velocity:
+      ## above 0, try velocities further out.
 
   FineAxis = object
     # The columns NMO fills: the output axis at the gather's interval, with
@@ -103,6 +120,11 @@ proc checkVelocities(velocities: openArray[float64]) =
   for i, v in velocities:
     if not (v > 0) or slothOf(v).classify != fcNormal:
       badSemblance("trial velocity " & $i & " must be finite and positive, got " & $v)
+
+proc checkPanel(len, velocities, times: int, name: string) =
+  if len div velocities != times or len mod velocities != 0:
+    badSemblance(name & " holds " & $len & " values, the panel " & $velocities &
+      " velocities of " & $times & " times")
 
 proc fineAxis(axis: SemblanceAxis, dtMs, windowMs: float64): FineAxis =
   checkAxis(axis)
@@ -227,9 +249,7 @@ proc semblanceInto*[T: SampleType](b: RowBlock[T], meta: ChunkMeta,
   checkVelocities(velocities)
   let fine = fineAxis(axis, meta.dtMs, windowMs)
   let mute = initNmoParams(nmo.interp, nmo.maxStretch) # raises for a default `nmo`
-  if dst.len div velocities.len != axis.count or dst.len mod velocities.len != 0:
-    badSemblance("dst holds " & $dst.len & " values, the panel " & $velocities.len &
-      " velocities of " & $axis.count & " times")
+  checkPanel(dst.len, velocities.len, axis.count, "dst")
   if not ws.fits(sizeFor(T, b.len, fine)):
     badSemblance("the workspace holds " & $ws.capacity & "; reserve semblanceWorkspace first")
   let
@@ -307,3 +327,87 @@ proc semblanceInto*[T: SampleType](samples: Tensor[T], meta: ChunkMeta,
     dst: var openArray[float32], ws: var Workspace, stop: StopCheck = nil): int =
   ## `semblanceInto` on a row-major `[rows, samples]` tensor.
   semblanceInto(rowBlock(samples), meta, velocities, axis, windowMs, nmo, dst, ws, stop)
+
+# ------------------------------------------------------------------- peaks --
+
+func vertex(x, y: array[3, float64]): float64 {.raises: [].} =
+  # Where the parabola through three points is greatest: x rises or falls, y[1]
+  # is above y[0] and not below y[2], so that is between the outer two (at most
+  # half way to one of them).
+  let left = (x[1] - x[0]) * (y[1] - y[2])
+  let right = (x[2] - x[1]) * (y[1] - y[0])
+  x[1] - 0.5 * ((x[1] - x[0]) * left - (x[2] - x[1]) * right) / (left + right)
+
+proc semblancePeaks*(panel: openArray[float32], velocities: openArray[float64],
+    axis: SemblanceAxis, minValue, minDistanceMs: float64, maxPeaks: int): SemblancePeaks =
+  ## The local maxima of a `panel` from `semblanceInto` with the same
+  ## `velocities`, here strictly rising, and `axis`: cells of at least
+  ## `minValue` that none of their neighbours (up to 8) exceeds.
+  ##
+  ## Peaks come from the largest value down, at most `maxPeaks`; one less than
+  ## `minDistanceMs` from a larger peak is dropped, whatever its velocity (0
+  ## drops none). Velocity and time lie on parabolas through the neighbours, in
+  ## `1/V²` and in time, always between the two neighbours; `value` is the
+  ## cell's own. A NaN neighbour is no neighbour: that velocity or time is then
+  ## the cell's.
+  ##
+  ## A maximum on the first or last trial velocity is no peak, because the best
+  ## velocity may lie outside them: it is counted in `atEdge` instead, as is one
+  ## whose value continues unchanged to the last velocity. One on the first or
+  ## last time of the axis is a peak with that time, though its event may lie
+  ## outside the axis.
+  ##
+  ## Raises `ValueError` when a velocity is not finite and positive or they do
+  ## not rise, the axis is empty or not finite, `panel` does not hold
+  ## `velocities.len * axis.count` values, `minValue` is NaN, `minDistanceMs`
+  ## is not finite or negative, or `maxPeaks` is below 1.
+  checkVelocities(velocities)
+  for i in 1 ..< velocities.len:
+    if slothOf(velocities[i]) >= slothOf(velocities[i - 1]): # the peaks' parabolas need steps
+      badSemblance("the trial velocities must rise: " & $velocities[i - 1] & " is followed by " &
+        $velocities[i])
+  checkAxis(axis)
+  checkPanel(panel.len, velocities.len, axis.count, "panel")
+  if minValue.isNaN:
+    badSemblance("minValue must be a number")
+  if not (minDistanceMs >= 0 and minDistanceMs < Inf):
+    badSemblance("minDistanceMs must be finite and at least 0, got " & $minDistanceMs)
+  if maxPeaks < 1:
+    badSemblance("maxPeaks must be at least 1, got " & $maxPeaks)
+  let (rows, cols) = (velocities.len, axis.count)
+  template at(i, k: int): float32 = panel[i * cols + k]
+  # The vertex along one direction, when it has a number on both sides.
+  template refined(x, y: array[3, float64]): float64 =
+    (if y[0].isNaN or y[2].isNaN: x[1] else: vertex(x, y))
+  var found: seq[SemblancePeak]
+  for i in 0 ..< rows:
+    for k in 0 ..< cols:
+      let v = at(i, k)
+      if v >= minValue: # not NaN
+        var greatest = true
+        for ni in max(i - 1, 0) .. min(i + 1, rows - 1):
+          for nk in max(k - 1, 0) .. min(k + 1, cols - 1):
+            # Of equal neighbours the first is the maximum.
+            let w = at(ni, nk)
+            if w > v or (w == v and (ni, nk) < (i, k)): greatest = false
+        if greatest:
+          var last = i
+          while last < rows - 1 and at(last + 1, k) == v: inc last
+          if i == 0 or last == rows - 1:
+            inc result.atEdge
+          else:
+            var timeMs = axis.startMs + float64(k) * axis.intervalMs
+            if k > 0 and k < cols - 1:
+              timeMs = refined([timeMs - axis.intervalMs, timeMs, timeMs + axis.intervalMs],
+                [float64(at(i, k - 1)), float64(v), float64(at(i, k + 1))])
+            let sloth = refined(
+              [slothOf(velocities[i - 1]), slothOf(velocities[i]), slothOf(velocities[i + 1])],
+              [float64(at(i - 1, k)), float64(v), float64(at(i + 1, k))])
+            found.add SemblancePeak(timeMs: timeMs, velocity: 1 / sqrt(sloth), value: float64(v))
+  found.sort(func (a, b: SemblancePeak): int = cmp(b.value, a.value))
+  for peak in found:
+    if result.peaks.len < maxPeaks:
+      var apart = true
+      for kept in result.peaks:
+        if abs(kept.timeMs - peak.timeMs) < minDistanceMs: apart = false
+      if apart: result.peaks.add peak
