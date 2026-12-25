@@ -16,6 +16,7 @@ is a complete program. The documentation tests compile and run those examples.
 | Build velocity functions and fields; read VELF, HANDVEL or CSV picks | [velocity-and-stack.md](guide/velocity-and-stack.md) |
 | Draw moveout ticks over a gather; flatten first breaks (LMO) | [velocity-and-stack.md](guide/velocity-and-stack.md#moveout-overlays) |
 | Apply datum statics, NMO, bin and stack | [velocity-and-stack.md](guide/velocity-and-stack.md#nmo-and-stacking-by-hand) |
+| Find the velocity that flattens a gather (semblance and its peaks) | [velocity-and-stack.md](guide/velocity-and-stack.md#which-velocity-flattens-a-gather) |
 | Brute-stack a whole file and write the stack as SEG-Y | [velocity-and-stack.md](guide/velocity-and-stack.md#a-brute-stack-of-a-file) |
 | Check geometry from the keys, pick first breaks, find swapped receivers | [qc.md](guide/qc.md) |
 | Estimate a receiver position from first breaks | [Receiver position](guide/qc.md#estimating-a-receiver-position) |

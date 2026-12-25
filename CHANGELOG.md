@@ -37,6 +37,14 @@
   reports a NaN or infinite sample as `smNotFinite`: a damaged sample in samples as
   recorded, while calibrated samples may instead hold an `unresolved` row, filled with NaN.
 
+- `semblanceInto` fills a panel of trial velocities by times with the semblance of a gather
+  after NMO with each velocity: how well it flattens the gather, 0 to 1. Times where fewer
+  than two traces have a sample are NaN. `semblancePeaks` lists the panel's maxima as time,
+  velocity and value, and counts those on the first or last trial velocity apart. On a
+  synthetic 30 Hz reflection with 5 % noise, between trials 50 m/s apart, the largest peak was
+  within 0.31 % of the velocity and 1.8 ms of the time with a 10 ms window and a `maxStretch`
+  of 0.1, and within 1.6 % and 23 ms with 24 ms and 0.3. Tried on synthetic gathers only.
+
 ## 0.23.0
 
 - Built and tested with Nim 2.4.4 (2.4.0 or later is still enough) and against parseSEG

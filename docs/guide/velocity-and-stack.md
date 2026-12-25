@@ -1,8 +1,9 @@
 # Velocities, moveout, statics and stacking
 
 From velocity picks to a stacked section: velocity functions and fields, the formats they
-are read from, moveout overlays, datum statics, NMO, CMP binning and stacking, by hand
-with a `StackAccumulator` or for a whole file with `bruteStack`. Velocities are RMS
+are read from, moveout overlays, datum statics, NMO, the semblance of a gather over trial
+velocities, CMP binning and stacking, by hand with a `StackAccumulator` or for a whole file
+with `bruteStack`. Velocities are RMS
 velocities against two-way time, in distance units per second (the file's coordinate
 units); times are absolute ms on each trace's own axis (`t0Ms`).
 
@@ -411,6 +412,70 @@ doAssert offsets.len == 3
 let chosen = spreadByOffset(offsets, count = 2)
 doAssert offsets[chosen[0]] == 180 and offsets[chosen[1]] == 220
 ```
+
+## Which velocity flattens a gather
+
+`semblanceInto` corrects a recorded gather with each of a set of trial velocities and
+measures, at each time of an output axis, how alike the traces then are: the semblance, 1 for
+the same samples on every trace and about `1/N` for noise alone on `N` traces. The panel has
+one row per velocity and is NaN where fewer than two traces have a sample.
+`semblancePeaks` lists its maxima, from the largest value down.
+
+```nim
+import parseSEG, processSEG
+
+const dtMs = 2.0
+const ns = 800
+
+# 48 traces to 2400 m: reflections at 600 ms (1900 m/s) and 1000 ms (2310 m/s), and noise.
+var keys = newSeq[TraceKeys](48)
+var offsets = newSeq[float64](48)
+for i in 0 ..< 48:
+  offsets[i] = 50 * float64(i + 1)
+  keys[i] = initTraceKeys()
+  keys[i].offset = offsets[i]
+  keys[i].t0Ms = 0
+var numSamples = newSeq[int](48)
+for n in numSamples.mitems: n = ns
+var samples = zeros[float32](48, ns)
+for r in 0 ..< 48:
+  addNoise(toOpenArray(cast[ptr UncheckedArray[float32]](addr samples[r, 0]), 0, ns - 1),
+    0.05, seed = r + 1)
+samples.addHyperbola(offsets, dtMs, t0Ms = 600, velocity = 1900, freqHz = 30)
+samples.addHyperbola(offsets, dtMs, t0Ms = 1000, velocity = 2310, freqHz = 30)
+
+let meta = initChunkMeta(rowsOf(keys, numSamples), dtMs)
+var velocities: seq[float64]
+for i in 0 .. 50: velocities.add 1500 + 50 * float64(i)
+# From 300 ms on: above, the mute leaves so few traces that noise fits some velocity.
+let axis = SemblanceAxis(startMs: 300, intervalMs: dtMs, count: 550)
+var ws = initWorkspace()
+ws.reserve(semblanceWorkspace(float32, meta.len, dtMs, axis, windowMs = 10))
+var panel = newSeq[float32](velocities.len * axis.count)  # [velocities, times]
+let used = semblanceInto(samples, meta, velocities, axis, windowMs = 10,
+  initNmoParams(maxStretch = 0.1), panel, ws)
+doAssert used == 48
+
+let found = semblancePeaks(panel, velocities, axis, minValue = 0.9, minDistanceMs = 100,
+  maxPeaks = 2)
+doAssert found.peaks.len == 2
+for p in found.peaks:
+  let (t, v) = (if p.timeMs < 800: (600.0, 1900.0) else: (1000.0, 2310.0))
+  doAssert abs(p.timeMs - t) < 4 and abs(p.velocity / v - 1) < 0.01
+```
+
+- **The gather** goes in as recorded, not NMO corrected, and is not changed. Amplitudes should
+  vary little with offset: run a gain or a filter on it first when they do not.
+- **The mute** is the `maxStretch` of the `NmoParams`. What it removes is no trace at that
+  time, so early times have few traces, and two traces of noise can agree by chance and give
+  the largest peak of the panel. Start the axis below them.
+- **The window** gives the time its accuracy. One about as long as the middle lobe of the
+  wavelet (12 ms at 30 Hz) puts the maximum at the event; a longer one is less noisy and flat
+  on top, and its maximum may lie up to half a window from the event. Between two trial
+  velocities it can also lie on a side lobe; a smaller `maxStretch` helps against both.
+- **The edges:** a maximum on the first or last trial velocity is no peak, since a velocity
+  beyond may do better. `atEdge` counts those.
+- **To abandon a panel** pass `stop`, asked once per velocity (`Stopped` is then returned).
 
 ## A brute stack of a file
 

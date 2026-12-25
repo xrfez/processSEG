@@ -39,6 +39,8 @@
 ## - `processSEG/velocity/places`: scattered velocity places and interpolation weights;
 ## - `processSEG/velocity/formats`: VELF, HANDVEL and CSV velocity picks;
 ## - `processSEG/velocity/moveout`: LMO and NMO times for overlays (`Moveout`), LMO on samples;
+## - `processSEG/velocity/semblance`: how well trial velocities flatten a gather
+##   (`semblanceInto`), and the best of them (`semblancePeaks`);
 ## - `processSEG/statics/elevation`: datum statics from elevations (`DatumStatics`);
 ## - `processSEG/statics/weathering`: a station's static from its first-break delay, and the
 ##   uphole check of that delay (`weatheringStaticMs`, `stationStaticMs`, `upholeCheckMs`);
@@ -115,8 +117,8 @@ import processSEG/gain/[gain, curves, stats]
 import processSEG/[pipeline, adapters, batch, filescales]
 import processSEG/core/pool
 import processSEG/velocity/[model, formats, moveout]
-import processSEG/velocity/places
-export places
+import processSEG/velocity/[places, semblance]
+export places, semblance
 import processSEG/statics/[elevation, weathering]
 import processSEG/stack/[nmo, binning, stack]
 import processSEG/qc/[geometry, firstbreak, snr, shotfit, breakfit, breakrule, stationfit, fold, record]
