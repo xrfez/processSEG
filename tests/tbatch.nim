@@ -12,6 +12,8 @@
 ## or statics. Conflicting repeats fail the test with the duplicate check removed.
 ## Lifecycle tests failed without rolling back a first cancelled or refused batch
 ## and without resetting after finish. The write checks failed with public fields.
+## A held stack took the interval of a file whose reader did not open when the
+## interval was set before the open; not setting it at all lost it on success.
 ## Removing batch metadata from `=dup` or bypassing shifts fails their tests.
 
 import std/[assertions, math, options, os, random, strutils]
@@ -352,6 +354,20 @@ proc main*() =
           [TraceCorrection(shiftSamples: 1), TraceCorrection()], stop)
       doAssert acc.bins == 1 and acc.tracesAt(0) == 1, "cancel discarded a completed chunk"
       doAssert acc.sumAt(0, 5) == 2 and acc.sumAt(0, 6) == 0
+    # A held stack with no header interval keeps none when the reader does
+    # not open; a cancelled or successful call records the file's.
+    var held = initStackAccumulator[float32](1, 16, dt)
+    doAssert held.add(0, [0'f32, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    doAssertRaises ValueError:
+      held.bruteStackInto(closed, [0], bins, vel, opts)
+    doAssert held.intervalUs == 0, "a failed open changed the held interval"
+    doAssert held.tracesAt(0) == 1 and held.sumAt(0, 3) == 1 and held.skipped == 0
+    var cancelled = held
+    doAssertRaises SegCancelledError:
+      cancelled.bruteStackInto(f, [1, 2], bins, vel, opts, progress = stop)
+    doAssert cancelled.intervalUs == 2000, "a cancelled call lost the file's interval"
+    held.bruteStackInto(f, [1], bins, vel, opts)
+    doAssert held.intervalUs == 2000, "a successful call lost the file's interval"
     f.close()
     longer.close()
 

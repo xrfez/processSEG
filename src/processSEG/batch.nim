@@ -494,8 +494,6 @@ proc runStack[T](acc: var StackAccumulator[T], f: SeismicFile, sel: TraceSel,
   # of workers. (An accumulator per worker, merged at the end, held
   # `workers + 1` stacks and was slower with 8 workers than with 1 on a
   # stack of 40 000 bins: 846 against 583 ms, 5.7 against 1.3 GB.)
-  privateAccess(StackAccumulator[T])
-  acc.intervalUs = intervalUs
   let total = int64(sel.len)
   var done = 0'i64
   block run:
@@ -512,6 +510,9 @@ proc runStack[T](acc: var StackAccumulator[T], f: SeismicFile, sel: TraceSel,
           workers = opts.workers, maxRingBytes = opts.maxRingBytes,
           uniform = true, transform = correctChunk[T], user = addr job)
     defer: p.close()
+    # Only now: a reader that does not open leaves a held stack as it was.
+    privateAccess(StackAccumulator[T])
+    acc.intervalUs = intervalUs
     var c: PrefetchChunk[T]
     while p.nextInto(c) and not job.anyFailed.load:
       acc.failed += c.failed

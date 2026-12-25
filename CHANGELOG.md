@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Built and tested against parseSEG 0.30.0 (the lock moved from 0.29.0).
+- `bruteStackInto` no longer changes an accumulator's `intervalUs` when the file's reader
+  does not open.
 - `fitBreakLine` returns the `trimmed` first-break model and a one- or two-segment fit.
 - `fillGaps` returns the interpolated `times` and the number of positions `filled`.
 - `lowOutlierLimit` computes a lower cutoff from the median and median absolute deviation
