@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.24.0
 
+- Built and tested with Nim 2.4.4 and against parseSEG 0.31.0 (the lock moved from 0.30.0).
 - A first-break pick on a later, stronger arrival is no longer certain. When an earlier onset
   with an SNR of `FirstBreakParams.earlierDb` (10 dB) or more stands before the pick in the
   search window, the pick keeps its time, column and `snrDb` and gets confidence 0. This is on
