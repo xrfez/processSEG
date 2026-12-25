@@ -18,11 +18,12 @@
   at 4 ms), and of a few in 200 band-passed, with or without a search window.
 - `pickInto` and `pick`, and `ProcessPool.pickInto`, have forms with `earlier`, which return
   that onset as a pick. `checkPick` has one that checks its length too.
-- `chooseByLine` gives each such doubtful pick the one of its two times that the record's
+- `chooseByLine` gives such doubtful picks the one of their two times that the record's
   first-break line supports, with the confidence of that time's SNR, and leaves the other in
-  `earlier`. Where neither time is near a trusted line the pick stays at confidence 0. It is
-  wrong, with confidence, when noise before the breaks lines up across the traces as tightly as
-  the breaks do. Tried on synthetic records only.
+  `earlier`. It returns a `LineChoice`. Where two good lines disagree the verdict is
+  `lvCompeting` and nothing changes, unless the caller passes `prefer`. It can be wrong, with
+  confidence, when noise before the breaks lines up across the traces and only its line is
+  good. Tried on synthetic records only.
 - `confidence(params, snrDb)` maps an SNR to a pick's confidence.
 - The search adds up to about 20 % to the picking time without a search window, and up to 36 %
   in a guided one (400 traces of 2000 samples). Tried on synthetic traces only.

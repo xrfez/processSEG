@@ -121,7 +121,8 @@
 ## - one near the noise: all with a noise of a tenth of its amplitude, few
 ##   with a fifth unless band-passed, next to none with a third;
 ## - one with a strong event in the noise just before it, inside the search
-##   window or before it: the event counts as noise and hides the arrival;
+##   window or before it: the event counts as noise and hides the arrival (an
+##   event inside the window may itself be returned as the earlier onset);
 ## - with a band-pass and no search window, one before a burst 100 times
 ##   stronger or more, whose pull on the trace's linear trend hides it;
 ## - more than one: of three arrivals of rising strength, the one the picker

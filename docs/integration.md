@@ -825,19 +825,23 @@ processSEG's QC modules score this automatically (experimental for land data):
   2000 samples at 2 ms, one thread, -d:release, a loaded machine).
   What it misses is in
   [First breaks](guide/qc.md#first-breaks).
-- `chooseByLine(meta, picks, earlier, mask, plan.params)` (`qc/breakline`): call it on each
-  record after every `pickInto` with `earlier` (the unguided pass and the guided one), before
-  `fitBreakLine`, `fitShot` and `applyRule`, with the mask `fitBreakLine` gets. It gives a
-  doubtful pick the one of its two times that lies on the record's line, with that time's
-  confidence, puts the other in `earlier[row]`, and returns the number of traces chosen. Show a
-  chosen pick as any other, with the time in `earlier[row]` as the one not chosen: it is the
-  later one when `earlier[row].timeMs > picks[row].timeMs`. A pick that still has confidence 0
-  and an `earlier[row].col >= 0` stays "cannot judge", with both times. To tell the user which
-  traces were chosen, note the doubtful rows before the call. It can choose wrongly, with
-  confidence, when noise before the breaks lines up across the traces
-  ([First breaks](guide/qc.md#first-breaks)). It costs two calls of `fitBreakLine`, 7 to 13 ms on a
-  record of 120 traces (one thread, -d:release, a loaded machine), and under 1 µs without a
-  doubtful trace.
+- `chooseByLine(meta, picks, earlier, mask, plan.params, prefer)` (`qc/breakline`): call it on
+  each record after every `pickInto` with `earlier` (the unguided pass and the guided one),
+  before `fitBreakLine`, `fitShot` and `applyRule`, with the mask `fitBreakLine` gets. It
+  returns a `LineChoice`: the `verdict`, the number of traces `chosen`, and both lines
+  (`later`, `earlier`: `model`, `kept`, `used`, `sigmaMs`). Show a chosen pick as any other,
+  with the time in `earlier[row]` as the one not chosen: it is the later one when
+  `earlier[row].timeMs > picks[row].timeMs`. A pick that still has confidence 0 and an
+  `earlier[row].col >= 0` stays "cannot judge", with both times.
+  On `lvCompeting` nothing has changed: show "two lines compete" for the record, draw
+  `later.model` and `earlier.model` with their `used` and `sigmaMs`, and offer "take the later"
+  and "take the earlier". Call again on the same arrays with `prefer = plLater` or `plEarlier`
+  (the default is `plNone`); the verdict stays `lvCompeting`. The choice is the user's, for this
+  record and this picking pass: do not carry it to another record.
+  To tell the user which traces were chosen, note the doubtful rows before the call. It can
+  choose wrongly, with confidence ([First breaks](guide/qc.md#first-breaks)). It costs two
+  calls of `fitBreakLine`, 7 to 13 ms on a record of 120 traces (one thread, -d:release, a
+  loaded machine), and under 1 µs without a doubtful trace.
 - `fitShot([samples,] meta, picks, params, fit)` (`qc/shotfit`), per shot (a `meta.sub`
   of its rows): a two-segment (crossover) L1 fit or an offset-binned one on the confident
   picks; residuals minus the neighbours' median along the spread (a laterally varying

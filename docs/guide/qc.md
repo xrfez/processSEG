@@ -187,11 +187,7 @@ default windows), and it misses:
   fifth few without a band-pass, with a third next to none;
 - an arrival with a strong event in the noise just before it: the event counts as noise and
   hides the arrival. An event inside the search window may itself be returned as the earlier
-  onset, and the pick is then doubtful. With an event 5 times the arrival, 20 to 40 ms before
-  it, in a guided window, STA/LTA returned it on none of 200 traces and the energy ratio on
-  all (29 to 109 with an 8–60 Hz band-pass). Coppens returned it on all, but on none without
-  a band-pass when it stood 10 ms after the window's start. The arrival was returned on none.
-  Where nothing is returned, and with an event before the window, the pick on the later burst
+  onset, and the pick is then doubtful. Where nothing is returned, and with an event before the window, the pick on the later burst
   stays certain;
 - with a band-pass and no search window, an arrival before a burst about 100 times stronger or
   more;
@@ -202,41 +198,34 @@ A right pick can lose its confidence to noise that looks like an onset: none of 
 arrivals in a noise of 0.03 without a band-pass (at 2 ms; one or two at 4 ms), a few in 200
 band-passed, with or without a search window.
 
-**Choosing by the record's line.** One trace cannot tell a first break before a burst from
-noise before a right pick, and the traces of a record together often can.
-`chooseByLine(meta, picks, earlier, mask, params)` fits two lines with `fitBreakLine`
-([below](#a-trimmed-model-of-the-picks)): one with every doubtful trace on its later time, one
-with every doubtful trace on its earlier time. It takes the earlier line when it is trusted and
-its robust sigma is at most 1.5 times the later line's (or 3 ms, if that is more), else the
-later line if it is trusted. Each doubtful trace then gets the time nearer that line, if it is
-within the trim's `max(12 ms, 3 σ)`, with the confidence of its own SNR, and `earlier[row]`
-holds the other time. The result is the number of traces chosen. No pick moves to a time the
-picker did not find, and no trace that is not doubtful changes. Call it on one record, after
-each `pickInto` and before `fitBreakLine`.
+**Choosing by the record's line.** `chooseByLine(meta, picks, earlier, mask, params)` fits a
+line with the doubtful traces on their later times and one with them on their earlier times,
+and gives each its time on the line it takes ([the rule](../api.md)). Call it on one record,
+after each `pickInto` with `earlier` and before `fitBreakLine`. Its `verdict` is one of four:
 
-What stays doubtful, with confidence 0 and both times: a trace with neither time near the line,
-one without an offset, one the mask leaves out, and every one when no line is trusted (fewer
-than ten confident picks, or picks that are not on a line). When only the earlier line is
-trusted, it is taken with a sigma of at most 3 ms.
+- `lvNoDoubt`: no doubtful trace;
+- `lvNoLine`: no line to go by. Judge the doubtful traces by eye;
+- `lvLater` or `lvEarlier`: that line was taken. Check a record where many picks moved;
+- `lvCompeting`: two good lines disagree and nothing changed. Look at the record; the user may
+  call again with `prefer = plLater` or `plEarlier`. The library takes neither by itself.
 
-On 20 synthetic records of 120 traces per case (noise 0.05, no band-pass), the confident picks
-on a wrong arrival and on the right one, in %, and the median error of the line at the far trace:
+20 synthetic records of 120 traces per case (2 ms, no band-pass), confident picks wrong / right
+in %, and the line's median error at the far trace:
 
-| record | SNR alone | after `chooseByLine` |
-|---|---|---|
-| a burst 60 ms after the break on 60 % of the traces | 61.6 / 38.4, 61 ms | 0 / 100, 1.9 ms |
-| on the far half | 50 / 50, 61 ms | 0 / 100, 1.9 ms |
-| on all | 100 / 0, 61 ms | 0 / 100, 1.9 ms |
-| a weak refraction before a strong direct wave | 71.7 / 28.3, 551 ms | 3.2 / 96.7, 2.0 ms |
-| a noise burst 60 to 160 ms before the break on 30 % | 2.4 / 96.8, 1.9 ms | 2.4 / 96.8, 1.9 ms |
-| on 60 % | 5.3 / 93.0, 1.9 ms | 5.3 / 93.0, 1.9 ms |
-| on all | 8.7 / 88.8, 1.8 ms | 8.7 / 88.8, 1.8 ms |
+| a burst 60 ms after the break | SNR alone | `chooseByLine` | with `plEarlier` |
+|---|---|---|---|
+| on 20 and 40 % of the traces | 20 / 80, 40 / 60 | 0 / 100 | 0 / 100 |
+| on 60 % | 61 / 39, 61 ms | competing, 0 / 39 | 0 / 100, 2 ms |
+| on the far half | 50 / 50, 61 ms | competing, 0 / 50 | 0 / 100, 2 ms |
+| on all | 100 / 0, 61 ms | competing, 0 / 0 | 0 / 100, 2 ms |
+| the direct wave behind a weak refraction | 72 / 28, 551 ms | competing, 3 / 28 | 3 / 97, 2 ms |
+| noise before the breaks instead | 2 to 9 wrong | 2 to 9 wrong | up to 42 wrong |
 
-It is wrong, with confidence, when noise before the breaks lines up across the traces as tightly
-as the breaks do. Not every trace has to take part, since only the sigmas are compared: in
-records where every pick was right and every trace had an onset of noise before it, the noise
-won in 2 of 20 records when 20 % of those onsets were on one line, in 12 when 30 % were and in
-all when half were. Check the choice where many traces moved to their earlier onset.
+It can be wrong, with confidence, when the noise lines up and only its line is good (in these
+records at 1, 2 and 4 ms, band-passed and not, it added wrong picks only band-passed at 1 ms,
+up to 20 points), when the user prefers the noise's line, and with a first arrival near the
+noise (a tenth of it: up to 35 % wrong with a burst on all). A second call may judge traces
+the first left; where lines compete the result can depend on the order of the rows.
 
 **The band-pass delays picks, by more at a lower SNR.** The filter is causal, so the
 break grows out of the noise over the filter's rise time, and a picker finds it where
