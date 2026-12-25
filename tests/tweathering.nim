@@ -10,14 +10,17 @@
 ## - a delay of −0.2 ms: static +0.2·√(1600/3200) = 0.141421 ms at vReplacement = 2400, and
 ##   0.2·0.6·3/√8 = 0.127279 ms at vReplacement = 2000.
 ##
-## Seen fail: each condition of the three functions removed alone failed the block
-## `cannot_judge`; delays held to 0 and above, as depths are, failed `negative_delay`;
-## the term `- depth` removed from `stationStaticMs` failed `source_in_a_hole`;
-## `v1 / vReplacement` replaced by `v1 / v2` failed `replacement_velocity`, and
-## `base_changes_level` too.
+## Seen fail: each condition of the three functions removed alone, and `finiteOrNaN`
+## taken from each of them alone, failed the block `cannot_judge`; the module's `export`
+## removed, this file no longer compiles (`datumStatics` is undeclared); delays held to 0
+## and above, as depths are, failed `negative_delay`; the term `- depth` removed from
+## `stationStaticMs` failed `source_in_a_hole`; `v1 / vReplacement` replaced by `v1 / v2`
+## failed `replacement_velocity`, and `base_changes_level` too.
 
 import std/[assertions, math]
-import processSEG
+# The datum comes from the module under test, as for a caller who imports it alone.
+import processSEG except DatumStatics, datumStatics, datumZ, vReplacement
+import processSEG/statics/weathering
 import utils/synth
 
 const
@@ -30,23 +33,32 @@ const
 func near(a, b: float64): bool = abs(a - b) <= 1e-9
 
 proc main*() =
-  let d = datumStatics(datumZ = 100, vReplacement = 2000)
+  let
+    d = datumStatics(datumZ = 100, vReplacement = 2000)
+    atV2 = datumStatics(datumZ = 100, vReplacement = V2)
+    slower = datumStatics(datumZ = 100, vReplacement = 500)
+
+  block the_datum_of_the_module:
+    doAssert d.datumZ == 100 and d.vReplacement == 2000
+    # Its datum elevation is not used without a move to it.
+    doAssert weatheringStaticMs(datumStatics(-7000, 2000), Full, V1, V2) ==
+      weatheringStaticMs(d, Full, V1, V2)
 
   block delay_to_static:
     doAssert abs(Full - 23.5702) < 1e-4
-    doAssert near(weatheringStaticMs(Full, V1, V2, V2), -50.0 / 3)
-    doAssert near(weatheringStaticMs(Full, V1, V2, V2),
+    doAssert near(weatheringStaticMs(atV2, Full, V1, V2), -50.0 / 3)
+    doAssert near(weatheringStaticMs(atV2, Full, V1, V2),
                   -Full * sqrt((V2 - V1) / (V2 + V1)))
-    doAssert weatheringStaticMs(0, V1, V2, 2000) == 0
+    doAssert weatheringStaticMs(d, 0, V1, V2) == 0
 
   block replacement_velocity:
-    doAssert near(weatheringStaticMs(Full, V1, V2, 2000), -15)
-    doAssert near(weatheringStaticMs(Half, V1, V2, 2000), -7.5)
+    doAssert near(weatheringStaticMs(d, Full, V1, V2), -15)
+    doAssert near(weatheringStaticMs(d, Half, V1, V2), -7.5)
     # A replacement slower than the weathering delays instead: −25 + 40 ms.
-    doAssert near(weatheringStaticMs(Full, V1, V2, 500), 15)
+    doAssert near(weatheringStaticMs(slower, Full, V1, V2), 15)
 
   block source_in_a_hole:
-    doAssert near(weatheringStaticMs(Half, V1, V2, V2), -25.0 / 3)
+    doAssert near(weatheringStaticMs(atV2, Half, V1, V2), -25.0 / 3)
     # Below the weathering there is no delay: only the move to the datum is left.
     doAssert near(stationStaticMs(d, 0, V1, V2, 150, depth = 30), -10)
 
@@ -59,6 +71,9 @@ proc main*() =
     doAssert near(stationStaticMs(d, Half, V1, V2, 150, depth = 10), -27.5)
     doAssert near(stationStaticMs(d, Half, V1, V2, 110, depth = 10), -7.5)
     doAssert near(stationStaticMs(d, Half, V1, V2, 100, depth = 10), -2.5)
+    # A depth of 0 is the surface.
+    doAssert stationStaticMs(d, Full, V1, V2, 150, depth = 0) ==
+      stationStaticMs(d, Full, V1, V2, 150)
 
   block base_changes_level:
     # Vertical times from a flat reflector at 0 m up through the refractor and the
@@ -69,7 +84,6 @@ proc main*() =
         stationStaticMs(d, z / 20 * Full, V1, V2, 150)
     # 10·(1/2000 − 1/2400)·1000 = 10/12 ms later, and nothing at v2.
     doAssert near(eventMs(d, 120) - eventMs(d, 130), 10.0 / 12)
-    let atV2 = datumStatics(datumZ = 100, vReplacement = V2)
     doAssert near(eventMs(atV2, 120) - eventMs(atV2, 130), 0)
 
   block no_delay_is_the_elevation_static:
@@ -83,8 +97,9 @@ proc main*() =
 
   block feet:
     const ft = 1 / 0.3048
-    doAssert near(weatheringStaticMs(Full, V1 * ft, V2 * ft, 2000 * ft), -15)
-    doAssert near(stationStaticMs(datumStatics(100 * ft, 2000 * ft), Half, V1 * ft,
+    let dFt = datumStatics(100 * ft, 2000 * ft)
+    doAssert near(weatheringStaticMs(dFt, Full, V1 * ft, V2 * ft), -15)
+    doAssert near(stationStaticMs(dFt, Half, V1 * ft,
                                   V2 * ft, 150 * ft, depth = 10 * ft), -27.5)
     doAssert near(upholeCheckMs(Half, Full, Uphole, V1 * ft, V2 * ft), 0)
 
@@ -99,8 +114,8 @@ proc main*() =
     doAssert upholeCheckMs(0, Full, 25 + 25.0 / 6, V1, V2) < 0
 
   block negative_delay:
-    doAssert near(weatheringStaticMs(-0.2, V1, V2, V2), 0.2 * sqrt(0.5))
-    doAssert near(weatheringStaticMs(-0.2, V1, V2, 2000), 0.36 / sqrt(8.0))
+    doAssert near(weatheringStaticMs(atV2, -0.2, V1, V2), 0.2 * sqrt(0.5))
+    doAssert near(weatheringStaticMs(d, -0.2, V1, V2), 0.36 / sqrt(8.0))
     doAssert near(stationStaticMs(d, -0.2, V1, V2, 80), 0.36 / sqrt(8.0) + 10)
     doAssert near(upholeCheckMs(-0.2, Half - 0.2, Uphole, V1, V2), 0)
     doAssert upholeCheckMs(-0.2, -0.2, 0, V1, V2) == 0
@@ -120,7 +135,7 @@ proc main*() =
     const notAmounts = [-1.0, Inf, NaN]
     const notVelocities = [0.0, -800.0, Inf, NaN]
     for x in notDelays:
-      doAssert weatheringStaticMs(x, V1, V2, 2000).isNaN, $x
+      doAssert weatheringStaticMs(d, x, V1, V2).isNaN, $x
       doAssert stationStaticMs(d, x, V1, V2, 150).isNaN, $x
       doAssert upholeCheckMs(x, Full, Uphole, V1, V2).isNaN, $x
       doAssert upholeCheckMs(Half, x, Uphole, V1, V2).isNaN, $x
@@ -128,19 +143,25 @@ proc main*() =
       doAssert stationStaticMs(d, Full, V1, V2, 150, depth = x).isNaN, $x
       doAssert upholeCheckMs(Half, Full, x, V1, V2).isNaN, $x
     for v in notVelocities:
-      doAssert weatheringStaticMs(Full, v, V2, 2000).isNaN, $v
-      doAssert weatheringStaticMs(Full, V1, v, 2000).isNaN, $v
-      doAssert weatheringStaticMs(Full, V1, V2, v).isNaN, $v
+      doAssert weatheringStaticMs(d, Full, v, V2).isNaN, $v
+      doAssert weatheringStaticMs(d, Full, V1, v).isNaN, $v
       doAssert upholeCheckMs(Half, Full, Uphole, v, V2).isNaN, $v
       doAssert upholeCheckMs(Half, Full, Uphole, V1, v).isNaN, $v
     # Weathering as fast as the refractor, or faster.
     for v1 in [V2, 3000.0]:
-      doAssert weatheringStaticMs(Full, v1, V2, 2000).isNaN, $v1
+      doAssert weatheringStaticMs(d, Full, v1, V2).isNaN, $v1
       doAssert upholeCheckMs(Half, Full, Uphole, v1, V2).isNaN, $v1
     for z in [Inf, -Inf, NaN]:
       doAssert stationStaticMs(d, Full, V1, V2, z).isNaN, $z
-    # Not from datumStatics: a replacement velocity of 0. Below the datum the two parts
-    # would both be +Inf, elsewhere they give NaN by themselves.
+    # Finite absurd values whose result is not finite.
+    let crawl = datumStatics(datumZ = 100, vReplacement = 1e-320)
+    doAssert weatheringStaticMs(crawl, Full, V1, V2).isNaN
+    doAssert stationStaticMs(crawl, Full, V1, V2, 150).isNaN
+    doAssert stationStaticMs(d, Full, V1, V2, 1e308).isNaN
+    doAssert stationStaticMs(d, Full, V1, V2, -1e308).isNaN
+    doAssert upholeCheckMs(-1e308, 1e308, Uphole, V1, V2).isNaN
+    # Not from datumStatics: a replacement velocity of 0.
+    doAssert weatheringStaticMs(DatumStatics(), Full, V1, V2).isNaN
     for z in [-150.0, 0, 150]:
       doAssert stationStaticMs(DatumStatics(), Full, V1, V2, z).isNaN, $z
 
