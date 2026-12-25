@@ -2,10 +2,6 @@
 
 ## Unreleased
 
-- `processSEG/statics/weathering` turns a station's first-break delay into its static
-  (`weatheringStaticMs`, `stationStaticMs`) and checks the delays at a shot hole against the
-  logged uphole time (`upholeCheckMs`). Exact for flat layers; tried on synthetic numbers
-  only.
 - A first-break pick on a later, stronger arrival is no longer certain. When an earlier onset
   with an SNR of `FirstBreakParams.earlierDb` (10 dB) or more stands before the pick in the
   search window, the pick keeps its time, column and `snrDb` and gets confidence 0. This is on
@@ -27,6 +23,10 @@
   round from `shiftSamples`). It is applied with the datum static as one interpolated shift,
   before the flow and NMO. A trace with a NaN static is skipped and counted; an infinite
   static raises `ValueError`.
+- `processSEG/statics/weathering` turns a station's first-break delay into its static
+  (`weatheringStaticMs`, `stationStaticMs`) and checks the delays at a shot hole against the
+  logged uphole time (`upholeCheckMs`). Exact for flat layers; tried on synthetic numbers
+  only.
 - `measureSweepMatch` measures the delay, RMS difference, polarity and phase of a recorded
   sweep against its reference. Its outcome keeps input that cannot be judged
   (`smCannotJudge`) apart from a search without a usable peak (`smNoClearMatch`), and

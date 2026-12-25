@@ -7,8 +7,11 @@
 ##   difference 12.5·√8/3 = 11.7851 ms; static −12.5 + 4.1667 = −8.3333 ms at
 ##   v0 = 2400 and −12.5 + 5 = −7.5 ms at v0 = 2000.
 ##
+## - a delay of −0.2 ms: static +0.2·√(1600/3200) = 0.141421 ms at v0 = 2400, and
+##   0.2·0.6·3/√8 = 0.127279 ms at v0 = 2000.
+##
 ## Seen fail: each condition of the three functions removed alone failed the block
-## `cannot_judge`; the term `- depth` removed from `stationStaticMs` failed
+## `cannot_judge`; delays held to 0 and above, as depths are, failed `negative_delay`; the term `- depth` removed from `stationStaticMs` failed
 ## `source_in_a_hole`; `v1 / v0` replaced by `v1 / v2` failed `replacement_velocity`.
 
 import std/[assertions, math]
@@ -34,14 +37,13 @@ proc main*() =
 
   block replacement_velocity:
     doAssert near(weatheringStaticMs(Full, V1, V2, 2000), -15)
-    doAssert near(weatheringStaticMs(Half, V1, V2, 2000, depth = 10), -7.5)
+    doAssert near(weatheringStaticMs(Half, V1, V2, 2000), -7.5)
     # A replacement slower than the weathering delays instead: −25 + 40 ms.
     doAssert near(weatheringStaticMs(Full, V1, V2, 500), 15)
 
   block source_in_a_hole:
-    doAssert near(weatheringStaticMs(Half, V1, V2, V2, depth = 10), -25.0 / 3)
-    # Below the weathering there is no delay and nothing to replace.
-    doAssert weatheringStaticMs(0, V1, V2, V2, depth = 30) == 0
+    doAssert near(weatheringStaticMs(Half, V1, V2, V2), -25.0 / 3)
+    # Below the weathering there is no delay: only the move to the datum is left.
     doAssert near(stationStaticMs(0, V1, V2, 150, 100, 2000, depth = 30), -10)
 
   block to_the_datum:
@@ -80,16 +82,34 @@ proc main*() =
     # A hole 10 m into the refractor: 20/800 + 10/2400 s up it.
     doAssert upholeCheckMs(0, Full, 25 + 25.0 / 6, V1, V2) < 0
 
+  block negative_delay:
+    doAssert near(weatheringStaticMs(-0.2, V1, V2, V2), 0.2 * sqrt(0.5))
+    doAssert near(weatheringStaticMs(-0.2, V1, V2, 2000), 0.36 / sqrt(8.0))
+    doAssert near(stationStaticMs(-0.2, V1, V2, 80, 100, 2000), 0.36 / sqrt(8.0) + 10)
+    doAssert near(upholeCheckMs(-0.2, Half - 0.2, Uphole, V1, V2), 0)
+    doAssert upholeCheckMs(-0.2, -0.2, 0, V1, V2) == 0
+
+  block constant_between_sources_and_receivers:
+    func source(c: float64): float64 =
+      stationStaticMs(Half + c, V1, V2, 150, 100, 2000, depth = 10)
+    func receiver(c: float64): float64 =
+      stationStaticMs(Full - c, V1, V2, 80, 100, 2000)
+    for c in [0.7, -3.0, 40.0]: # 40 makes the receiver's delay negative
+      doAssert near(source(c) + receiver(c), source(0) + receiver(0)), $c
+      doAssert abs(source(c) - source(0)) > 0.1, $c
+      doAssert near(upholeCheckMs(Half + c, Full - c, Uphole, V1, V2), -2 * c), $c
+
   block cannot_judge:
+    const notDelays = [Inf, -Inf, NaN]
     const notAmounts = [-1.0, Inf, NaN]
     const notVelocities = [0.0, -800.0, Inf, NaN]
-    for x in notAmounts:
+    for x in notDelays:
       doAssert weatheringStaticMs(x, V1, V2, 2000).isNaN, $x
-      doAssert weatheringStaticMs(Full, V1, V2, 2000, depth = x).isNaN, $x
       doAssert stationStaticMs(x, V1, V2, 150, 100, 2000).isNaN, $x
-      doAssert stationStaticMs(Full, V1, V2, 150, 100, 2000, depth = x).isNaN, $x
       doAssert upholeCheckMs(x, Full, Uphole, V1, V2).isNaN, $x
       doAssert upholeCheckMs(Half, x, Uphole, V1, V2).isNaN, $x
+    for x in notAmounts:
+      doAssert stationStaticMs(Full, V1, V2, 150, 100, 2000, depth = x).isNaN, $x
       doAssert upholeCheckMs(Half, Full, x, V1, V2).isNaN, $x
     for v in notVelocities:
       doAssert weatheringStaticMs(Full, v, V2, 2000).isNaN, $v

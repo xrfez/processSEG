@@ -14,11 +14,22 @@
 ##
 ## The formulas are exact for flat layers and were tried on synthetic numbers only.
 ##
+## **Delays solved from first breaks** are known only up to a constant in each connected
+## part of a survey: c can be added to every source delay and taken from every receiver
+## delay. A trace's static, its source's plus its receiver's with the same `v1`, `v2`
+## and `v0`, does not depend on c; one station's static alone does.
+##
+## **Negative delays** are taken as they are: with that constant and picking noise a sound
+## station can have one, and the formulas are linear in the delay.
+##
 ## **NaN.** A NaN argument gives NaN, and so does a case that cannot be judged: `v1`
-## not below `v2`, a velocity not positive and finite, and a delay, uphole time or
-## depth that is negative or infinite, or an infinite elevation or datum.
+## not below `v2`, a velocity not positive and finite, an uphole time or depth that is
+## negative or infinite, or an infinite delay, elevation or datum.
 
 import std/math
+
+func isFinite(x: float64): bool {.inline, raises: [].} =
+  abs(x) < Inf
 
 func isAmount(x: float64): bool {.inline, raises: [].} =
   x >= 0 and x < Inf
@@ -34,16 +45,12 @@ func cosCritical(v1, v2: float64): float64 {.inline, raises: [].} =
   let r = v1 / v2
   sqrt((1 - r) * (1 + r))
 
-func weatheringStaticMs*(termMs, v1, v2, v0: float64;
-    depth = 0.0): float64 {.raises: [].} =
+func weatheringStaticMs*(termMs, v1, v2, v0: float64): float64 {.raises: [].} =
   ## The static in ms that replaces the weathering left under a station by the same
   ## thickness at `v0`: `termMs` is the station's delay. With `v0 == v2` it is
-  ## `−termMs·√((v2 − v1)/(v2 + v1))`.
-  ##
-  ## `depth` is that of a source in a hole (0 on the surface). The delay of a buried
-  ## source comes only from the layer under it, so `depth` is checked but does not
-  ## change the value. A source below the weathering has a delay of 0.
-  if isLayer(v1, v2) and isVelocity(v0) and isAmount(termMs) and isAmount(depth):
+  ## `−termMs·√((v2 − v1)/(v2 + v1))`. The delay of a source in a hole comes only from
+  ## the layer under it, so no depth is needed.
+  if isLayer(v1, v2) and isVelocity(v0) and isFinite(termMs):
     termMs * (v1 / v0 - 1) / cosCritical(v1, v2)
   else:
     NaN
@@ -52,11 +59,10 @@ func stationStaticMs*(termMs, v1, v2, elevation, datumZ, v0: float64;
     depth = 0.0): float64 {.raises: [].} =
   ## `weatheringStaticMs` plus the move of the station from its own level,
   ## `elevation - depth`, to the datum `datumZ` at `v0`. `elevation` is the surface
-  ## at the station. With `termMs == 0` it is the datum static of
-  ## `statics/elevation` for one station.
-  if abs(elevation) < Inf and abs(datumZ) < Inf:
-    weatheringStaticMs(termMs, v1, v2, v0, depth) -
-      (elevation - depth - datumZ) * 1000 / v0
+  ## at the station and `depth` that of a source in a hole (0 on the surface). With
+  ## `termMs == 0` it is the datum static of `statics/elevation` for one station.
+  if isFinite(elevation) and isFinite(datumZ) and isAmount(depth):
+    weatheringStaticMs(termMs, v1, v2, v0) - (elevation - depth - datumZ) * 1000 / v0
   else:
     NaN
 
@@ -64,11 +70,15 @@ func upholeCheckMs*(sourceTermMs, receiverTermMs, upholeMs, v1,
     v2: float64): float64 {.raises: [].} =
   ## The delay of a receiver at a shot hole less that of the source in it, less what
   ## the logged uphole time predicts, `upholeMs·√(1 − v1²/v2²)`, in ms: 0 when the
-  ## delays and the uphole time agree. It only measures; nothing is corrected.
+  ## measured delays and the uphole time agree. It only measures; nothing is corrected.
+  ##
+  ## Delays solved from first breaks shift the value by the same amount for every hole
+  ## of a connected part, so compare the holes with each other (one that stands out),
+  ## not with 0.
   ##
   ## The prediction holds for a hole that ends inside the weathering. A deeper one
-  ## also times some refractor rock, and gives a negative value.
-  if isLayer(v1, v2) and isAmount(sourceTermMs) and isAmount(receiverTermMs) and
+  ## also times some refractor rock, which lowers the value.
+  if isLayer(v1, v2) and isFinite(sourceTermMs) and isFinite(receiverTermMs) and
       isAmount(upholeMs):
     receiverTermMs - sourceTermMs - upholeMs * cosCritical(v1, v2)
   else:

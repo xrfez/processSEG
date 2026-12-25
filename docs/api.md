@@ -9486,12 +9486,10 @@ The datum form on a `[rows, cols]` tensor, in place.
 ### `weatheringStaticMs`
 
 ```nim fragment
-func weatheringStaticMs(termMs, v1, v2, v0: float64; depth = 0.0): float64
+func weatheringStaticMs(termMs, v1, v2, v0: float64): float64
 ```
 
-The static in ms that replaces the weathering left under a station by the same thickness at `v0`: `termMs` is the station's delay. With `v0 == v2` it is `−termMs·√((v2 − v1)/(v2 + v1))`.
-
-`depth` is that of a source in a hole (0 on the surface). The delay of a buried source comes only from the layer under it, so `depth` is checked but does not change the value. A source below the weathering has a delay of 0.
+The static in ms that replaces the weathering left under a station by the same thickness at `v0`: `termMs` is the station's delay. With `v0 == v2` it is `−termMs·√((v2 − v1)/(v2 + v1))`. The delay of a source in a hole comes only from the layer under it, so no depth is needed.
 
 Raises nothing.
 
@@ -9501,7 +9499,7 @@ Raises nothing.
 func stationStaticMs(termMs, v1, v2, elevation, datumZ, v0: float64; depth = 0.0): float64
 ```
 
-`weatheringStaticMs` plus the move of the station from its own level, `elevation - depth`, to the datum `datumZ` at `v0`. `elevation` is the surface at the station. With `termMs == 0` it is the datum static of `statics/elevation` for one station.
+`weatheringStaticMs` plus the move of the station from its own level, `elevation - depth`, to the datum `datumZ` at `v0`. `elevation` is the surface at the station and `depth` that of a source in a hole (0 on the surface). With `termMs == 0` it is the datum static of `statics/elevation` for one station.
 
 Raises nothing.
 
@@ -9511,9 +9509,11 @@ Raises nothing.
 func upholeCheckMs(sourceTermMs, receiverTermMs, upholeMs, v1, v2: float64): float64
 ```
 
-The delay of a receiver at a shot hole less that of the source in it, less what the logged uphole time predicts, `upholeMs·√(1 − v1²/v2²)`, in ms: 0 when the delays and the uphole time agree. It only measures; nothing is corrected.
+The delay of a receiver at a shot hole less that of the source in it, less what the logged uphole time predicts, `upholeMs·√(1 − v1²/v2²)`, in ms: 0 when the measured delays and the uphole time agree. It only measures; nothing is corrected.
 
-The prediction holds for a hole that ends inside the weathering. A deeper one also times some refractor rock, and gives a negative value.
+Delays solved from first breaks shift the value by the same amount for every hole of a connected part, so compare the holes with each other (one that stands out), not with 0.
+
+The prediction holds for a hole that ends inside the weathering. A deeper one also times some refractor rock, which lowers the value.
 
 Raises nothing.
 

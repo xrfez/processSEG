@@ -234,7 +234,14 @@ delay into the station's static: it replaces the weathering left under the stati
 same thickness at the replacement velocity `v0`, then moves the station from its own level
 (`elevation - depth`) to the datum at `v0`. `v1` is the weathering velocity and `v2` the
 refractor's. A trace's static is its source's plus its receiver's, in ms, added to every
-event as a datum static is. `weatheringStaticMs` is the first part alone.
+event as a datum static is. `weatheringStaticMs` is the first part alone. In a stack the sum
+goes into the trace's `TraceCorrection.staticMs`.
+
+Delays solved from first breaks are known only up to a constant in each connected part of a
+survey: it can be added to every source delay and taken from every receiver delay. A trace's
+static, the sum, is the same whatever the constant when both ends use the same `v1`, `v2` and
+`v0`; one station's static alone holds only up to it. A solved delay can also be slightly
+negative, and is taken as it is.
 
 Here the delays are those of 20 m of weathering: a receiver on the surface, and a source in
 a 10 m hole with 10 m of weathering left below it.
@@ -268,11 +275,13 @@ doAssert abs(upholeCheckMs(11.785113, 23.570226, upholeMs = 12.5, v1, v2)) < 1e-
 ```
 
 `upholeCheckMs` is the receiver's delay at the hole, less the source's, less what the uphole
-time predicts: 0 when they agree. It corrects nothing.
+time predicts: 0 when measured delays and the uphole time agree. It corrects nothing. On
+solved delays the constant shifts it by the same amount for every hole of a connected part,
+so compare the holes with each other (one that stands out), not with 0.
 
 A NaN argument gives a NaN static, and so does a case that cannot be judged: `v1` not below
-`v2`, a velocity that is not positive and finite, a negative or infinite delay, depth or
-uphole time, or an infinite elevation or datum. The formulas are exact for flat layers and
+`v2`, a velocity that is not positive and finite, a negative or infinite depth or uphole
+time, or an infinite delay, elevation or datum. The formulas are exact for flat layers and
 were tried on synthetic numbers only.
 
 ## NMO and stacking by hand
