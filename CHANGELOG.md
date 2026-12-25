@@ -16,6 +16,11 @@
 - `confidence(params, snrDb)` maps an SNR to a pick's confidence.
 - The search adds up to about 20 % to the picking time without a search window, and 0 to 36 %
   in a guided one (400 traces of 2000 samples). Tried on synthetic traces only.
+- `TraceCorrection.staticMs` gives each trace of `bruteStackInto` a static in ms, a fraction
+  of a sample included, added to the times of its events (positive: later, the other way
+  round from `shiftSamples`). It is applied with the datum static as one interpolated shift,
+  before the flow and NMO. A trace with a NaN static is skipped and counted; an infinite
+  static raises `ValueError`.
 - `measureSweepMatch` measures the delay, RMS difference, polarity and phase of a recorded
   sweep against its reference. Its outcome keeps input that cannot be judged
   (`smCannotJudge`) apart from a search without a usable peak (`smNoClearMatch`), and

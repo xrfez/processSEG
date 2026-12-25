@@ -904,8 +904,9 @@ echo res.rule, " ", res.reasons, " ", res.excluded, " not judged"
 the file through parseSEG's prefetcher (`uniform = true`); `traces` is a range or a list
 of trace indices (a map selection, one component, one channel set), the whole file when
 left out. On each chunk, the prefetcher's `transform` hook runs optional `bruteStackInto`
-corrections on the decoded samples, then optional datum statics
-(`opts.statics = some(datumStatics(datumZ, vReplacement))`), the pre-stack flow
+polarity and whole-sample corrections on the decoded samples, then optional statics (the
+corrections' `staticMs` and the datum statics of
+`opts.statics = some(datumStatics(datumZ, vReplacement))`, as one shift), the pre-stack flow
 (`opts.flow`, a `Pipeline` of mutes, filters and gain), and NMO with a stretch mute
 (`opts.nmo = initNmoParams(interp, maxStretch, taperMs)`) onto the stack's time axis. The
 calling thread takes the corrected chunks in file order and adds each live trace to its
@@ -977,13 +978,21 @@ lookup. The caller owns the corrections.
   with an interval when zero), interval or start time raises `ValueError` before any addition.
   Intervals agree by `sameInterval` and start times within 1e-9 of a sample.
 - Omit `corrections` or pass one `TraceCorrection` per range or list position. Keep the
-  array unchanged throughout the call. On the decode worker, before datum statics, the
+  array unchanged throughout the call. On the decode worker, before the statics, the
   flow and the NMO stretch mute, `polarity` keeps (+1, default) or reverses (−1) the sign.
   `shiftSamples` moves sample j to j − shiftSamples on the recorded time axis, so a
   positive shift moves events earlier. Samples shifted past either end of the recording
   are lost and exposed samples are zero. Repeated traces with equal corrections stack
-  once per occurrence. Conflicting corrections for a repeated trace, invalid polarities
-  and incorrect array lengths raise `ValueError` before any traces are added.
+  once per occurrence. Conflicting corrections for a repeated trace, invalid polarities,
+  infinite statics and incorrect array lengths raise `ValueError` before any traces are
+  added.
+- `TraceCorrection.staticMs` (default 0) is a static of the trace in ms, a fraction of a
+  sample included. It is added to the times: the sample at t moves to t + `staticMs`, so a
+  positive static moves events later, the other way round from `shiftSamples`. It is
+  applied after the polarity and the whole-sample shift and before the flow, together with
+  the datum static of `opts.statics` as one shift, interpolated by `opts.staticsInterp`.
+  A trace with a NaN static is not stacked and is counted in `skipped`. Two NaN statics
+  for a repeated trace agree. With `staticMs` 0 the stack keeps its bits.
 - Calls add in file order and selection order, bit for bit across worker counts.
   A per-panel flow still depends on chunk boundaries, including file boundaries.
   Progress restarts for each file. If a first call is cancelled or raises before stacking

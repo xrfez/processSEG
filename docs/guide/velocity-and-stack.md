@@ -339,7 +339,7 @@ doAssert offsets[chosen[0]] == 180 and offsets[chosen[1]] == 220
 
 `bruteStack` does all of this over a file: it reads through parseSEG's prefetcher
 (`uniform = true`) and, on each decode worker while the chunk is in cache, applies
-optional datum statics, the pre-stack flow (`opts.flow`, a `Pipeline`) and NMO onto the
+optional statics, the pre-stack flow (`opts.flow`, a `Pipeline`) and NMO onto the
 stack's time axis; the calling thread takes the corrected chunks in file order and stacks
 each trace into its bin. Velocities come from a function, or from a field read at each
 bin's location. `writeStack` saves the result as SEG-Y, one
@@ -418,6 +418,52 @@ f.close()
   flow depends on `opts.chunkTraces`).
 - `res.skipped` counts live traces outside every bin or with a NaN offset, `t0Ms` or
   static, no interval, non-finite samples, or fully stretch-muted.
+
+### Correct single traces before the stack
+
+`bruteStackInto` takes one `TraceCorrection` per selected trace: a polarity, a shift by
+whole samples, and a static in ms, for statics you worked out yourself (from elevations
+and first breaks, say). `staticMs` is **added** to the times, as a datum static is, so a
+positive one moves the events later; `shiftSamples` is the other way round. The polarity
+and the whole-sample shift come first, then the static, before the flow and NMO. With
+`opts.statics` both statics are added into one shift, so a trace is interpolated once, by
+`opts.staticsInterp`.
+
+```nim
+import parseSEG, processSEG
+
+block write:                            # 3 zero-offset traces, an event at 100 ms
+  var w = openSeismicWriter("statics.sgy", SegyOutputOptions())
+  var x = newSeq[float32](100)
+  x[50] = 1
+  for i in 0 ..< 3:
+    var k = initTraceKeys()
+    k.ensemble = float64(i + 1)
+    k.offset = 0
+    k.t0Ms = 0
+    k.intervalUs = 2000
+    k.status = tsLive
+    w.writeTrace(k, x)
+  discard w.close()
+
+var f = openSeismic("statics.sgy", keys = true)
+let bins = cdpBinning(firstCdp = 1, count = 3)
+let corrections = [
+  TraceCorrection(staticMs: 3.5),       # 3.5 ms later
+  TraceCorrection(polarity: -1, shiftSamples: 2), # reversed, 2 samples earlier
+  TraceCorrection(staticMs: NaN)]       # no static known: not stacked
+var acc: StackAccumulator[float32]
+acc.bruteStackInto(f, 0 ..< f.len, bins, constantVelocity(2000),
+  corrections = corrections)
+let res = acc.finishBruteStack(bins)
+doAssert res.data[0, 51] == 0.25 and res.data[0, 52] == 0.75 # centred at 103.5 ms
+doAssert res.data[1, 48] == -1
+doAssert res.stacked == 2 and res.skipped == 1
+f.close()
+```
+
+A trace with a NaN static is skipped and counted in `res.skipped`; an infinite one raises
+`ValueError` before any trace is read. A static of 0 changes nothing.
 - `res.binTraces[bin]` is the number of traces stacked into each bin (a fold map), and
   `res.cmpX[bin]`, `res.cmpY[bin]` their mean midpoint: with `cdpBinning` or
   `inlineCrosslineBinning` that is where the bin lies on a map, and what `stackKeys` and

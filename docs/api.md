@@ -271,7 +271,8 @@ BruteStackOptions = object
                   ## factors depend on the chunking: prefer `perTrace` here.
   statics*: Option[DatumStatics] ## Datum statics, applied before the flow:
                                  ## `some(datumStatics(...))`; `none`: no statics.
-  staticsInterp*: ShiftInterp ## Interpolation of the statics shifts.
+  staticsInterp*: ShiftInterp ## Interpolation of the statics shifts, datum
+                              ## statics and `TraceCorrection.staticMs`.
   nmo*: NmoParams            ## NMO interpolation and stretch mute.
   norm*: FoldNorm            ## Normalization of the stack.
   samples*: int              ## Stack samples; 0: the longest input trace's.
@@ -294,9 +295,16 @@ TraceCorrection = object
   polarity*: int = 1         ## +1 keeps the sign, -1 reverses it.
   shiftSamples*: int ## Whole samples, positive earlier, negative later, zero unchanged.
                      ## Samples shifted off the trace are lost. Gaps fill with zeros.
+                     ## The sign is the other way round from `staticMs`.
+  staticMs*: float64 = 0.0 ## The time in ms added to every event: the sample at t
+                           ## moves to t + `staticMs`, so positive is later, the
+                           ## other way round from `shiftSamples`. Added to the
+                           ## trace's datum static, if any, into one shift by
+                           ## `BruteStackOptions.staticsInterp`. NaN: the trace is
+                           ## skipped.
 ```
 
-One entry per selected trace. Applied on the recorded time axis before datum statics, the pre-stack flow and NMO with its stretch mute.
+One entry per selected trace. Polarity and whole-sample shift are applied first, on the recorded time axis, then the static, before the pre-stack flow and NMO with its stretch mute.
 
 ### `StackResult`
 
@@ -354,7 +362,7 @@ proc bruteStackInto[T](acc: var StackAccumulator[T]; f: SeismicFile;
                        progress: Progress = nil)
 ```
 
-Adds the selected traces in list order. A default accumulator takes its shape from the first call. Keep the same binning for all calls. An empty `corrections` leaves traces unchanged. Otherwise pass one `TraceCorrection` per list position and keep the array unchanged until the call returns. Repeats with equal corrections count once per occurrence. Progress counts selected positions in this call, including repeats. Raises `ValueError` as `bruteStack`, also before adding for conflicting corrections to a repeated trace, bad polarity or correction count, or a different bin count, sample count, interval or start. If a first call is cancelled or raises before stacking a trace, a default accumulator stays unshaped. Otherwise cancellation or an error after reading starts keeps completed chunks. Discard the accumulator or start from a copy made before the call. Choose the normalization once at `finishBruteStack` (`opts.norm` is unused here).
+Adds the selected traces in list order. A default accumulator takes its shape from the first call. Keep the same binning for all calls. An empty `corrections` leaves traces unchanged. Otherwise pass one `TraceCorrection` per list position and keep the array unchanged until the call returns. Repeats with equal corrections count once per occurrence. Progress counts selected positions in this call, including repeats. Raises `ValueError` as `bruteStack`, also before adding for conflicting corrections to a repeated trace (two NaN statics agree), bad polarity, an infinite static, a bad correction count, or a different bin count, sample count, interval or start. If a first call is cancelled or raises before stacking a trace, a default accumulator stays unshaped. Otherwise cancellation or an error after reading starts keeps completed chunks. Discard the accumulator or start from a copy made before the call. Choose the normalization once at `finishBruteStack` (`opts.norm` is unused here).
 
 ### `bruteStackInto`
 
