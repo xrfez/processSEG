@@ -231,17 +231,28 @@ samples.applyStatics(meta, d)           # the datum form: no statics buffer
 A station's first-break delay, its time term, is the extra time a head wave spends in the
 slow surface layer under it. `stationStaticMs` (`processSEG/statics/weathering`) turns one
 delay into the station's static: it replaces the weathering left under the station by the
-same thickness at the replacement velocity `v0`, then moves the station from its own level
-(`elevation - depth`) to the datum at `v0`. `v1` is the weathering velocity and `v2` the
-refractor's. A trace's static is its source's plus its receiver's, in ms, added to every
-event as a datum static is. `weatheringStaticMs` is the first part alone. In a stack the sum
-goes into the trace's `TraceCorrection.staticMs`.
+same thickness at the replacement velocity, then moves the station from its own level
+(`elevation - depth`) to the datum at that velocity. Datum and replacement velocity are a
+`DatumStatics`; `v1` is the weathering velocity and `v2` the refractor's. A trace's static
+is its source's plus its receiver's, in ms, added to every event as a datum static is.
+`weatheringStaticMs` is the first part alone. A source below the weathering has a measured
+delay of 0, so its static is only the move from its own level to the datum.
+
+There are two ways into the stack. Do not mix them: the datum would be counted twice, and
+nothing reports it.
+
+- `stationStaticMs` for both ends, their sum in the trace's `TraceCorrection.staticMs`, and
+  `opts.statics` left at `none`: the sum holds the datum already. This is the way for
+  sources in holes.
+- `weatheringStaticMs` for both ends, their sum in `TraceCorrection.staticMs`, and
+  `opts.statics` set, with the same replacement velocity. This is right only for sources on
+  the surface, since the datum static of the stack does not know the depth of a hole.
 
 Delays solved from first breaks are known only up to a constant in each connected part of a
 survey: it can be added to every source delay and taken from every receiver delay. A trace's
 static, the sum, is the same whatever the constant when both ends use the same `v1`, `v2` and
-`v0`; one station's static alone holds only up to it. A solved delay can also be slightly
-negative, and is taken as it is.
+replacement velocity; one station's static alone holds only up to it. A solved delay can also
+be slightly negative, and is taken as it is.
 
 Here the delays are those of 20 m of weathering: a receiver on the surface, and a source in
 a 10 m hole with 10 m of weathering left below it.
@@ -252,10 +263,9 @@ import parseSEG, processSEG
 const
   v1 = 800.0  # m/s
   v2 = 2400.0
-  v0 = 2000.0
-let source = stationStaticMs(11.785113, v1, v2, elevation = 150, datumZ = 100, v0,
-                             depth = 10)
-let receiver = stationStaticMs(23.570226, v1, v2, elevation = 120, datumZ = 100, v0)
+let d = datumStatics(datumZ = 100, vReplacement = 2000)
+let source = stationStaticMs(d, 11.785113, v1, v2, elevation = 150, depth = 10)
+let receiver = stationStaticMs(d, 23.570226, v1, v2, elevation = 120)
 doAssert abs(source - -27.5) < 1e-5   # -7.5 ms of weathering, -20 ms to the datum
 doAssert abs(receiver - -25.0) < 1e-5 # -15 ms of weathering, -10 ms to the datum
 
@@ -281,8 +291,12 @@ so compare the holes with each other (one that stands out), not with 0.
 
 A NaN argument gives a NaN static, and so does a case that cannot be judged: `v1` not below
 `v2`, a velocity that is not positive and finite, a negative or infinite depth or uphole
-time, or an infinite delay, elevation or datum. The formulas are exact for flat layers and
-were tried on synthetic numbers only.
+time, an infinite delay or elevation, or a `DatumStatics` that was not built with
+`datumStatics`. The formulas are exact for flat layers and were tried on synthetic numbers
+only. Where the base of the weathering changes level, that change times
+`1/vReplacement - 1/v2` is left in the event times at each end, added where the base is
+lower: 10 m leave 0.83 ms at the 2000 and 2400 m/s above. With the replacement velocity
+equal to `v2` nothing is left.
 
 ## NMO and stacking by hand
 
@@ -500,7 +514,8 @@ and first breaks, say). `staticMs` is **added** to the times, as a datum static 
 positive one moves the events later; `shiftSamples` is the other way round. The polarity
 and the whole-sample shift come first, then the static, before the flow and NMO. With
 `opts.statics` both statics are added into one shift, so a trace is interpolated once, by
-`opts.staticsInterp`.
+`opts.staticsInterp`. Leave `opts.statics` at `none` when `staticMs` holds the datum already,
+as a sum of `stationStaticMs` does ([Weathering statics](#weathering-statics)).
 
 ```nim
 import parseSEG, processSEG

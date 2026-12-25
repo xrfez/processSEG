@@ -200,18 +200,31 @@ All of it arrives through `TraceKeys`; processSEG never reads header bytes itsel
   them, as distances (never negative).
 - **Statics:** datum elevations, uphole times and the statics already applied are not in
   the keys. `traceStatics(f, traces)` reads them on demand, for elevation statics.
-- **Weathering statics:** `stationStaticMs` (`processSEG/statics/weathering`) takes one
-  station's first-break delay in ms, the weathering and refractor velocities, its surface
-  elevation, the datum, the replacement velocity and, for a source in a hole, the hole
-  depth. All lengths are in one unit (metres or feet) and all velocities in that unit per
-  second. Pass `depth = 0` on the surface: parseSEG's unknown depth is NaN, which gives a
-  NaN static. The caller adds the source's and the receiver's value into the trace's static
-  in ms: `TraceCorrection.staticMs` in a stack, or `applyStatics` on samples. Delays solved
-  from first breaks are known only up to a constant in each connected part of a survey,
-  added to every source and taken from every receiver: the trace's sum does not depend on it
-  (with the same velocities at both ends), one station's static does, and `upholeCheckMs`
-  is shifted alike for every hole of a part, so compare holes with each other, not with 0.
-  Exact for flat layers; tried on synthetic numbers only.
+- **Weathering statics:** `stationStaticMs` (`processSEG/statics/weathering`) takes the
+  datum and the replacement velocity as a `DatumStatics` (`datumStatics`), one station's
+  first-break delay in ms, the weathering and refractor velocities, its surface elevation
+  and, for a source in a hole, the hole depth. All lengths are in one unit (metres
+  or feet) and all velocities in that unit per second. Pass `depth = 0` on the surface:
+  parseSEG's unknown depth is NaN, which gives a NaN static. A source below the weathering
+  has a measured delay of 0: its static is only the move from its own level to the datum.
+  The caller adds the source's and the receiver's value into the trace's static in ms. There
+  are two ways into the stack; mixed, they count the datum twice, and nothing reports it:
+  - `stationStaticMs` for both ends, their sum in `TraceCorrection.staticMs`, and
+    `opts.statics` left at `none`: the sum holds the datum already. This is the way for
+    sources in holes. The same sum goes into `applyStatics` on samples, without the datum
+    form beside it.
+  - `weatheringStaticMs` for both ends, their sum in `TraceCorrection.staticMs`, and
+    `opts.statics` set, with the same replacement velocity. This is right only for sources
+    on the surface, since the datum static of the stack does not know a hole's depth.
+
+  Delays solved from first breaks are known only up to a constant in each connected part of
+  a survey, added to every source and taken from every receiver: the trace's sum does not
+  depend on it (with the same velocities at both ends), one station's static does, and
+  `upholeCheckMs` is shifted alike for every hole of a part, so compare holes with each
+  other, not with 0.
+  Exact for flat layers; tried on synthetic numbers only. Where the base of the weathering
+  changes level, that change times `1/vReplacement - 1/v2` is left in the event times at
+  each end; with the replacement velocity equal to the refractor's nothing is left.
 - **Changes:** `applySurvey` and `HeaderEditor` writes refresh the stored keys and bump
   `keysRevision(f)`. Anything derived from keys (moveout ticks, bins) records the revision
   it was made from and is recomputed when it changes.
@@ -1004,6 +1017,7 @@ lookup. The caller owns the corrections.
   positive static moves events later, the other way round from `shiftSamples`. It is
   applied after the polarity and the whole-sample shift and before the flow, together with
   the datum static of `opts.statics` as one shift, interpolated by `opts.staticsInterp`.
+  A sum of `stationStaticMs` holds the datum already: leave `opts.statics` at `none` then.
   A trace with a NaN static is not stacked and is counted in `skipped`. Two NaN statics
   for a repeated trace agree. With `staticMs` 0 the stack keeps its bits.
 - Calls add in file order and selection order, bit for bit across worker counts.

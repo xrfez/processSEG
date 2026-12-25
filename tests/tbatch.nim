@@ -20,6 +20,8 @@
 ## static, and with each of these removed: the NaN skip, the refusal of an
 ## infinite static (in ms, in samples), the static or the two NaN in the check of
 ## repeats, the reset of the statics buffer, and the bound on that buffer's size.
+## The two ways of weathering statics into the stack part when `stationStaticMs` loses its
+## move to the datum, or `weatheringStaticMs` takes the refractor's velocity as replacement.
 
 import std/[assertions, math, options, os, random, sequtils, strutils]
 import processSEG
@@ -394,6 +396,55 @@ proc main*() =
     let both = stackWith(f, bins, opts = initBruteStackOptions(), false, edits)
     doAssert both.atSamples(0) == nothing, "the static went before the shift"
     doAssert both.atSamples(1) == @[(49, -0.25'f32), (50, -0.75'f32)]
+    f.close()
+
+  block weathering_two_ways:
+    # Surface stations over weathering of 800 m/s on 2400 m/s, datum 100 m, replacement
+    # 2000 m/s: 20 m of weathering is -15 ms, 10 m above the datum -5 ms.
+    const
+      v1 = 800.0
+      v2 = 2400.0
+      delayPerM = 1000 * sqrt(8.0) / v2
+      stations = [ # source elevation and weathering, the receiver's, the static in ms
+        (110.0, 20.0, 120.0, 40.0, -60.0),
+        (100.0, 20.0, 80.0, 20.0, -20.0),
+        (90.0, 0.0, 98.0, 40.0, -24.0)]
+    let d = datumStatics(datumZ = 100, vReplacement = 2000)
+    var f = spikes("weathering", stations.len)
+    var withDatum, alone: seq[TraceCorrection]
+    for t, (srcZ, srcThick, rcvZ, rcvThick, _) in stations:
+      f.mindex.keys[t].srcZ = srcZ
+      f.mindex.keys[t].rcvZ = rcvZ
+      let srcTerm = srcThick * delayPerM
+      let rcvTerm = rcvThick * delayPerM
+      withDatum.add TraceCorrection(staticMs: stationStaticMs(d, srcTerm, v1, v2, srcZ) +
+        stationStaticMs(d, rcvTerm, v1, v2, rcvZ))
+      alone.add TraceCorrection(
+        staticMs: weatheringStaticMs(srcTerm, v1, v2, d.vReplacement) +
+          weatheringStaticMs(rcvTerm, v1, v2, d.vReplacement))
+    proc eventMs(res: StackResult[float32], bin: int): float64 =
+      ## The centroid of the bin's samples: the place of a spike shared by neighbours.
+      var sum = 0.0
+      for (j, x) in res.atSamples(bin):
+        result += float64(j) * res.dtMs * float64(x)
+        sum += float64(x)
+      result /= sum
+    let bins = cdpBinning(1, stations.len)
+    var opts = initBruteStackOptions()
+    for listed in [false, true]:
+      opts.statics = none(DatumStatics)
+      let one = stackWith(f, bins, opts, listed, withDatum)
+      opts.statics = some(d)
+      let two = stackWith(f, bins, opts, listed, alone)
+      let mixed = stackWith(f, bins, opts, listed, withDatum)
+      doAssert one.stacked == stations.len and two.stacked == stations.len
+      for bin, (srcZ, _, rcvZ, _, staticMs) in stations:
+        let want = 100 + staticMs # the spike is at 100 ms
+        doAssert abs(one.eventMs(bin) - want) < 1e-6, $bin & ": " & $one.eventMs(bin)
+        doAssert abs(two.eventMs(bin) - want) < 1e-6, $bin & ": " & $two.eventMs(bin)
+        # Mixed, the datum counts twice.
+        let datumMs = (200 - srcZ - rcvZ) / 2
+        doAssert abs(mixed.eventMs(bin) - want - datumMs) < 1e-6, $bin
     f.close()
 
   block trace_statics_of_zero:

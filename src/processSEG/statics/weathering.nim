@@ -7,26 +7,31 @@
 ## in the layer has z − h above the refractor: z = h + t/√(1/v1² − 1/v2²), and t/√(…) is left
 ## under it. Its uphole time h/v1 is the receiver's t less the source's, divided by cos ic.
 ##
-## `v1` is the weathering velocity, `v2` the refractor's and `v0` the replacement
-## velocity, all in one length unit per second; elevations, datum and depth are in
-## that unit, and times in ms. A static is the time **added** to every event of a
+## `v1` is the weathering velocity, `v2` the refractor's and `vReplacement` the
+## replacement velocity, all in one length unit per second; elevations, datum and depth
+## are in that unit, and times in ms. A static is the time **added** to every event of a
 ## trace (the sign of `statics/elevation`), so a slow layer gives a negative one.
 ##
-## The formulas are exact for flat layers and were tried on synthetic numbers only.
+## The formulas are exact for flat layers and were tried on synthetic numbers only. Where
+## the base of the weathering changes level, that change times `1/vReplacement − 1/v2` is
+## left in the event times at each end, added where the base is lower; with
+## `vReplacement == v2` nothing is left.
 ##
 ## **Delays solved from first breaks** are known only up to a constant in each connected
 ## part of a survey: c can be added to every source delay and taken from every receiver
 ## delay. A trace's static, its source's plus its receiver's with the same `v1`, `v2`
-## and `v0`, does not depend on c; one station's static alone does.
+## and `vReplacement`, does not depend on c; one station's static alone does.
 ##
 ## **Negative delays** are taken as they are: with that constant and picking noise a sound
 ## station can have one, and the formulas are linear in the delay.
 ##
 ## **NaN.** A NaN argument gives NaN, and so does a case that cannot be judged: `v1`
 ## not below `v2`, a velocity not positive and finite, an uphole time or depth that is
-## negative or infinite, or an infinite delay, elevation or datum.
+## negative or infinite, an infinite delay or elevation, or a `DatumStatics` that was
+## not built with `datumStatics`.
 
 import std/math
+import elevation
 
 func isFinite(x: float64): bool {.inline, raises: [].} =
   abs(x) < Inf
@@ -45,24 +50,39 @@ func cosCritical(v1, v2: float64): float64 {.inline, raises: [].} =
   let r = v1 / v2
   sqrt((1 - r) * (1 + r))
 
-func weatheringStaticMs*(termMs, v1, v2, v0: float64): float64 {.raises: [].} =
+func weatheringStaticMs*(termMs, v1, v2, vReplacement: float64): float64 {.raises: [].} =
   ## The static in ms that replaces the weathering left under a station by the same
-  ## thickness at `v0`: `termMs` is the station's delay. With `v0 == v2` it is
-  ## `−termMs·√((v2 − v1)/(v2 + v1))`. The delay of a source in a hole comes only from
-  ## the layer under it, so no depth is needed.
-  if isLayer(v1, v2) and isVelocity(v0) and isFinite(termMs):
-    termMs * (v1 / v0 - 1) / cosCritical(v1, v2)
+  ## thickness at `vReplacement`: `termMs` is the station's delay. With
+  ## `vReplacement == v2` it is `−termMs·√((v2 − v1)/(v2 + v1))`. The delay of a source in
+  ## a hole comes only from the layer under it, so no depth is needed.
+  ##
+  ## It holds no move to a datum: see `stationStaticMs` for the two ways into a stack.
+  if isLayer(v1, v2) and isVelocity(vReplacement) and isFinite(termMs):
+    termMs * (v1 / vReplacement - 1) / cosCritical(v1, v2)
   else:
     NaN
 
-func stationStaticMs*(termMs, v1, v2, elevation, datumZ, v0: float64;
+func stationStaticMs*(d: DatumStatics; termMs, v1, v2, elevation: float64;
     depth = 0.0): float64 {.raises: [].} =
-  ## `weatheringStaticMs` plus the move of the station from its own level,
-  ## `elevation - depth`, to the datum `datumZ` at `v0`. `elevation` is the surface
-  ## at the station and `depth` that of a source in a hole (0 on the surface). With
-  ## `termMs == 0` it is the datum static of `statics/elevation` for one station.
-  if isFinite(elevation) and isFinite(datumZ) and isAmount(depth):
-    weatheringStaticMs(termMs, v1, v2, v0) - (elevation - depth - datumZ) * 1000 / v0
+  ## `weatheringStaticMs` at the replacement velocity of `d`, plus the move of the
+  ## station from its own level, `elevation - depth`, to the datum of `d` at that
+  ## velocity. `elevation` is the surface at the station and `depth` that of a source in
+  ## a hole (0 on the surface). With `termMs == 0` it is the datum static of
+  ## `statics/elevation` for one station. A source below the weathering has a measured
+  ## delay of 0, so its static is only the move from its own level to the datum.
+  ##
+  ## There are two ways into a stack (`bruteStackInto`). Do not mix them: the datum would
+  ## be counted twice, and nothing reports it.
+  ## - `stationStaticMs` for both ends, their sum in `TraceCorrection.staticMs`, and
+  ##   `BruteStackOptions.statics` left at `none`: the sum holds the datum already. This
+  ##   is the way for sources in holes.
+  ## - `weatheringStaticMs` for both ends, their sum in `TraceCorrection.staticMs`, and
+  ##   `BruteStackOptions.statics` set, with the same replacement velocity. This is right
+  ##   only for sources on the surface, since the datum static of the stack does not know
+  ##   the depth of a hole.
+  if isFinite(elevation) and isAmount(depth):
+    weatheringStaticMs(termMs, v1, v2, d.vReplacement) -
+      (elevation - depth - d.datumZ) * 1000 / d.vReplacement
   else:
     NaN
 
