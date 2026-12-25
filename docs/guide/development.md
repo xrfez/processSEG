@@ -90,4 +90,3 @@ Linux and Windows are the supported platforms.
 - **[parseSEG](https://github.com/xrfez/parseSEG)**: SEG-Y / SEG-D reading, writing and indexing.
 - **[nimlangserver](https://github.com/nim-lang/langserver)**: Official Nim Language Server with MCP support.
 - **[planetis-m/skills](https://github.com/planetis-m/skills)**: Nim development skills maintained by [planetis-m](https://github.com/planetis-m).
-- **[setup-nim-action](https://github.com/jiro4989/setup-nim-action)**: Nim GitHub Actions runner by [jiro4989](https://github.com/jiro4989).

@@ -34,5 +34,8 @@ Run these commands in a Unix shell (WSL on Windows).
 
 The image is built and tested on x86-64; it has not been tried on arm64.
 
-Set `--build-arg NIM_VERSION=2.4.0` to build with a different Nim version. Not included: zig (the
-`zig*` build tasks need it) and clang's compiler-rt (`nim fuzz` needs it).
+To build with a different Nim version, give `--build-arg` for `NIM_VERSION`, for the SHA-256 of
+that version's archive (`NIM_SHA256_LINUX_X64`, on arm64 `NIM_SHA256_LINUX_ARM64`) and for
+`NIM_NIGHTLY`, the release of the Nim project's build archive on GitHub that is used when
+nim-lang.org fails; the Dockerfile says where to find them. Not included: zig (the `zig*` build
+tasks need it) and clang's compiler-rt (`nim fuzz` needs it).

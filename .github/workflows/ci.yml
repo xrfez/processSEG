@@ -14,6 +14,13 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  NIM_VERSION: '2.4.4'
+  NIM_NIGHTLY: 2026-12-14-version-2-4-fb70e19b9ad56e973408e95ddbf90eced9c41ce9
+  NIM_SHA256_LINUX_X64: 8b6b8f7c633d2dd90051dbf22ab3b7cbac24a59d33dcf9a6426dceac2ac4ecd2
+  NIM_SHA256_LINUX_ARM64: b951de829180147c75f53cc253b0e10129a538d986de26d11096412612df879b
+  NIM_SHA256_WINDOWS_X64: 72e44ea4d7e8f93211aa5e4e3f339eda1404f0d557691cf1934aac89e99909ea
+
 jobs:
   linux:
     if: ${{ !github.event.repository.private }}   # free on public repositories only
@@ -22,10 +29,27 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # `get` succeeds only with a whole file of the right checksum, so nothing else is unpacked: a
+      # failure at nim-lang.org goes on to GitHub, one there ends the job. A download slower than
+      # 100 kB/s for 30 s is given up, so three tries at a place that stalls take about two minutes.
       - name: Set up Nim
-        uses: jiro4989/setup-nim-action@v2
-        with:
-          nim-version: '2.4.4' # the build uses its bundled atlas
+        run: |
+          a=linux_x64 f="$RUNNER_TEMP/nim.tar.xz"
+          get() {
+            for try in 1 2 3; do
+              if curl -fsSL --connect-timeout 20 --speed-limit 100000 --speed-time 30 --max-time 300 -o "$f" "$1"; then
+                echo "$NIM_SHA256_LINUX_X64  $f" | sha256sum --check --strict - && return 0
+                echo "::warning::wrong checksum: $1"
+                return 1
+              fi
+              sleep 5
+            done
+            return 1
+          }
+          get "https://nim-lang.org/download/nim-${NIM_VERSION}-${a}.tar.xz" ||
+            get "https://github.com/nim-lang/nightlies/releases/download/${NIM_NIGHTLY}/nim-${NIM_VERSION}-${a}.tar.xz"
+          mkdir -p "$RUNNER_TEMP/nim" && tar -xJf "$f" -C "$RUNNER_TEMP/nim" --no-same-owner --strip-components=1
+          echo "$RUNNER_TEMP/nim/bin" >> "$GITHUB_PATH"
 
       - name: Fetch dependencies (Atlas)
         run: atlas rep atlas.lock
@@ -91,10 +115,28 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # As in the job `linux`; the C compiler is the runner's own MinGW. Windows' own tar unpacks the
+      # .zip: Git Bash's cannot, and it has no `unzip` any more.
       - name: Set up Nim
-        uses: jiro4989/setup-nim-action@v2
-        with:
-          nim-version: '2.4.4' # the build uses its bundled atlas
+        shell: bash
+        run: |
+          dir=$(cygpath -u "$RUNNER_TEMP")
+          f="$dir/nim.zip"
+          get() {
+            for try in 1 2 3; do
+              if curl -fsSL --connect-timeout 20 --speed-limit 100000 --speed-time 30 --max-time 300 -o "$f" "$1"; then
+                echo "$NIM_SHA256_WINDOWS_X64 *$f" | sha256sum --check --strict - && return 0
+                echo "::warning::wrong checksum: $1"
+                return 1
+              fi
+              sleep 5
+            done
+            return 1
+          }
+          get "https://nim-lang.org/download/nim-${NIM_VERSION}_x64.zip" ||
+            get "https://github.com/nim-lang/nightlies/releases/download/${NIM_NIGHTLY}/nim-${NIM_VERSION}-windows_x64.zip"
+          "$(cygpath -S)/tar.exe" -xf "$(cygpath -w "$f")" -C "$(cygpath -w "$dir")"
+          cygpath -w "$dir/nim-${NIM_VERSION}/bin" >> "$GITHUB_PATH"
 
       - name: Fetch dependencies (Atlas)
         run: atlas rep atlas.lock
