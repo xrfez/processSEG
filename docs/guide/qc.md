@@ -83,7 +83,9 @@ A `FirstBreakPlan` picks every live row: an optional minimum-phase band-pass
 or one guided by a linear moveout (`guideVelocity`, `guideT0Ms`, `beforeMs`,
 `afterMs`). Each pick has a time (on the meta's time axis), the block's column it is on
 and a confidence from 0 to 1, mapped from the SNR around the pick (`lowDb` .. `highDb`), and
-0 when an earlier onset stands before it (below).
+0 when an earlier onset stands before it (below). A guided window has to open one and a half
+`windowMs` before the arrival for every picker to find that onset, so `beforeMs` needs that
+much plus the guide's error.
 The input samples are not changed: the workspace holds the filtered copy.
 
 ```nim
@@ -164,10 +166,13 @@ default windows), and it misses:
 - a burst too close to the arrival: 30 ms after it none was found, at 40 ms most without a
   band-pass and as few as 3 in 100 with one, at 50 ms all (the limit is `windowMs` plus half
   of `snrWindowMs`). The pick on such a burst is still confident;
-- an arrival near the start of the search (the search window's start, else the trace's first
-  non-zero sample), or before it: within 30 ms without a band-pass, within 50 ms with one,
-  which needs a whole `snrWindowMs` of noise before the onset (band-passed, some are found
-  from 36 ms on);
+- an arrival near the trace's first non-zero sample: within 30 ms without a band-pass, within
+  50 ms with one, which needs a whole `snrWindowMs` of noise before the onset (band-passed,
+  some are found from 36 ms on);
+- an arrival too near the search window's start for the picker to pick it there: it has to lie
+  about 30 ms (STA/LTA), 20 ms (Coppens) or 10 ms (energy ratio) after that start, so with the
+  default windows a guide may be about 20 ms late. The noise before the onset may lie before
+  the window, and no onset does;
 - an arrival near the noise: with a noise of a tenth of its amplitude all were found, with a
   fifth few without a band-pass, with a third next to none;
 - with a band-pass and no search window, an arrival before a burst about 100 times stronger or
@@ -176,9 +181,8 @@ default windows), and it misses:
   not be the first.
 
 A right pick can lose its confidence to noise that looks like an onset: none of 200 lone
-arrivals in a noise of 0.03 without a band-pass, up to 3 with 8–60 Hz and no search window.
-Those onsets are not spread over the trace: each is about 50 ms after its start. A fixed or
-guided window that opened 50 ms or more before the arrival had none.
+arrivals in a noise of 0.03 without a band-pass, a few in 200 band-passed, with or without a
+search window.
 
 **The band-pass delays picks, by more at a lower SNR.** The filter is causal, so the
 break grows out of the noise over the filter's rise time, and a picker finds it where

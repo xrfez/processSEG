@@ -7,14 +7,16 @@
   search window, the pick keeps its time, column and `snrDb` and gets confidence 0. This is on
   by default and changes the confidence of some picks, right ones behind a burst of noise
   included; `earlierDb: Inf` switches it off and gives the picks of 0.23.0.
-- That onset is not looked for within 30 ms of the start of the search (50 ms with a
-  band-pass). On lone synthetic arrivals in a noise of 0.03 it took the confidence of none of
-  200 without a band-pass, and of up to 3 of 200 with 8–60 Hz and no search window, each time
-  to noise about 50 ms after the trace's start.
+- That onset lies in the search window; its noise may come from before the window, never from
+  before the first non-zero sample. It is not found within 30 ms of that sample (50 ms with a
+  band-pass), and in a window it has to lie about 30 ms (STA/LTA), 20 ms (Coppens) or 10 ms
+  (energy ratio) after the window's start: with the default windows a guide may be about 20 ms
+  late. On lone synthetic arrivals in a noise of 0.03 it took the confidence of none of 200
+  without a band-pass, and of a few in 200 band-passed, with or without a search window.
 - `pickInto` and `pick`, and `ProcessPool.pickInto`, have forms with `earlier`, which return
   that onset as a pick. `checkPick` has one that checks its length too.
 - `confidence(params, snrDb)` maps an SNR to a pick's confidence.
-- The search adds up to about 20 % to the picking time without a search window, and 0 to 36 %
+- The search adds up to about 20 % to the picking time without a search window, and up to 36 %
   in a guided one (400 traces of 2000 samples). Tried on synthetic traces only.
 - `TraceCorrection.staticMs` gives each trace of `bruteStackInto` a static in ms, a fraction
   of a sample included, added to the times of its events (positive: later, the other way

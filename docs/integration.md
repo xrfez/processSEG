@@ -795,9 +795,10 @@ processSEG's QC modules score this automatically (experimental for land data):
   confidence now have 0, and `fitShot`, `fitBreakLine`, `trimmedModel`, the break rule and
   `noiseQc` leave them out. Times, columns and `snrDb` do not change. `earlierDb = Inf` gives
   the confidences of 0.23.0. The search adds up to about 20 % to the picking time without a
-  search window; in a guided one nothing measurable when the picks are on the guide, and up to
-  36 % (0.1 ms) with a burst behind every arrival (400 traces of 2000 samples at 2 ms, one
-  thread, -d:release, a loaded machine). What it misses is in
+  search window; in a guided one up to about 12 % more instructions on lone arrivals with the
+  picks on the guide, and up to 36 % (0.1 ms) with a burst behind every arrival (400 traces of
+  2000 samples at 2 ms, one thread, -d:release, a loaded machine).
+  What it misses is in
   [First breaks](guide/qc.md#first-breaks).
 - `fitShot([samples,] meta, picks, params, fit)` (`qc/shotfit`), per shot (a `meta.sub`
   of its rows): a two-segment (crossover) L1 fit or an offset-binned one on the confident
