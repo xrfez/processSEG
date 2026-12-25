@@ -11057,12 +11057,21 @@ A local maximum of a semblance panel: zero-offset time in ms, RMS velocity, and 
 
 ```nim fragment
 SemblancePeaks = object
-  peaks*: seq[SemblancePeak] ## From the largest value down.
-  atEdge*: int ## Maxima left out because they lie on the first or last trial velocity:
-               ## above 0, try velocities further out.
+  peaks*: seq[SemblancePeak] ## Maxima inside the trial velocities.
+  edges*: seq[SemblancePeak] ## Maxima on the first or last trial velocity, where the best velocity
+                             ## may lie outside: try velocities beyond that end. Empty: the range was
+                             ## wide enough.
 ```
 
-What `semblancePeaks` finds.
+What `semblancePeaks` finds, each list from the largest value down.
+
+### `DefaultSemblanceMinTraces`
+
+```nim fragment
+DefaultSemblanceMinTraces = 8
+```
+
+The `minTraces` of `semblanceInto` unless the caller says otherwise.
 
 ### `semblanceWorkspace`
 
@@ -11080,14 +11089,19 @@ proc semblanceInto[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
                                   velocities: openArray[float64];
                                   axis: SemblanceAxis; windowMs: float64;
                                   nmo: NmoParams; dst: var openArray[float32];
-                                  ws: var Workspace; stop: StopCheck = nil): int
+                                  ws: var Workspace; stop: StopCheck = nil;
+                                  minTraces = DefaultSemblanceMinTraces): int
 ```
 
 The semblance of the gather `b`, as recorded (not NMO corrected), for each trial RMS velocity (in offset units per second, in any order) and each time of `axis`, into `dst[i * axis.count + k]`: 0 to 1, NaN where it cannot be judged. Changes no sample of `b`.
 
+With `siCubic` a trace has a sample one column inside each end of its `liveSpan` only, since the interpolation reads that far: at zero offset too, where the value read is a recorded sample itself.
+
+A value is NaN unless every time of its window, from time 0 on, has at least `minTraces` traces (2 or more): a few traces can agree by chance. A larger number leaves fewer noise maxima and more NaN at early times.
+
 Returns the number of rows used. Left out are rows that are not live, have an offset or `t0Ms` that is not finite, or a live sample that is not finite, or are all zero. The sign of an offset is ignored. `stop` (nil: never) is asked once per velocity, before it; true abandons the job and returns `Stopped`, and `dst` is then unspecified.
 
-Raises `ValueError` when `b` does not match `meta`; a velocity or `windowMs` is not finite and positive; the axis is empty, not finite, or its interval no whole number of `meta.dtMs`; the axis and its window span more than 2²⁴ samples; `nmo` is a default; `dst` does not hold `velocities.len * axis.count` values; or `ws` is smaller than `semblanceWorkspace`. Allocates nothing.
+Raises `ValueError` when `b` does not match `meta`; a velocity or `windowMs` is not finite and positive; the axis is empty, not finite, or its interval no whole number of `meta.dtMs`; the axis and its window span more than 2²⁴ samples; `minTraces` is below 2; `nmo` is a default; `dst` does not hold `velocities.len * axis.count` values; or `ws` is smaller than `semblanceWorkspace`. Allocates nothing.
 
 ### `semblanceInto`
 
@@ -11096,7 +11110,8 @@ proc semblanceInto[T: SampleType](samples: Tensor[T]; meta: ChunkMeta;
                                   velocities: openArray[float64];
                                   axis: SemblanceAxis; windowMs: float64;
                                   nmo: NmoParams; dst: var openArray[float32];
-                                  ws: var Workspace; stop: StopCheck = nil): int
+                                  ws: var Workspace; stop: StopCheck = nil;
+                                  minTraces = DefaultSemblanceMinTraces): int
 ```
 
 `semblanceInto` on a row-major `[rows, samples]` tensor.
@@ -11109,15 +11124,13 @@ proc semblancePeaks(panel: openArray[float32]; velocities: openArray[float64];
                     maxPeaks: int): SemblancePeaks
 ```
 
-The local maxima of a `panel` from `semblanceInto` with the same `velocities`, here strictly rising, and `axis`: cells of at least `minValue` that none of their neighbours (up to 8) exceeds.
+The local maxima of a `panel` from `semblanceInto` with the same `velocities`, here strictly rising, and `axis`: cells of at least `minValue` that none of their neighbours (up to 8) exceeds. Equal cells that touch are one maximum, and none when one of them touches a larger value.
 
-Peaks come from the largest value down, at most `maxPeaks`; one less than `minDistanceMs` from a larger peak is dropped, whatever its velocity (0 drops none). Velocity and time lie on parabolas through the neighbours, in `1/V²` and in time, always between the two neighbours; `value` is the cell's own. A NaN neighbour is no neighbour: that velocity or time is then the cell's.
-
-A maximum on the first or last trial velocity is no peak, because the best velocity may lie outside them: it is counted in `atEdge` instead, as is one whose value continues unchanged to the last velocity. One on the first or last time of the axis is a peak with that time, though its event may lie outside the axis.
+Maxima are taken from the largest value down, equal values by velocity index, then time, at most `maxPeaks` of them in both lists together; one less than `minDistanceMs` from a larger one taken is dropped, whatever its velocity (0 drops none). Those on the first or last trial velocity go to `edges`, with the time, velocity and value of the cell. The others go to `peaks`, where velocity and time lie on parabolas through the neighbours, in `1/V²` and in time, always between the two neighbours; `value` is the cell's own. A NaN neighbour is no neighbour: that velocity or time is then the cell's. One on the first or last time of the axis is listed with that time, though its event may lie outside the axis.
 
 Raises `ValueError` when a velocity is not finite and positive or they do not rise, the axis is empty or not finite, `panel` does not hold `velocities.len * axis.count` values, `minValue` is NaN, `minDistanceMs` is not finite or negative, or `maxPeaks` is below 1.
 
-Raises ValueError.
+Raises ValueError, KeyError.
 
 ## processSEG/vibroseis/correlate
 

@@ -121,20 +121,22 @@ proc peaks() =
   let axis = SemblanceAxis(startMs: 0, intervalMs: dt, count: 900)
 
   block one_event:
-    # On a trial velocity without noise, and between two trials and two
-    # times, where some noise keeps the wavelet's faint tails from fitting
-    # as well as its middle and a strict mute keeps the stretch small.
-    for (v, t, level, mute) in [(2000.0, 1000.0, 0.0, 0.3), (2027, 1001, 0.05, 0.1),
-        (2175, 1000.6, 0.05, 0.1)]:
+    # What the pages promise: 12 reflections between two trial velocities.
+    const events = [(800.6, 1827.0), (850.0, 2175.0), (900.4, 2525.0), (951.0, 3075.0),
+      (1001.0, 2027.0), (1050.5, 2375.0), (1100.0, 2925.0), (1151.3, 1925.0),
+      (1200.7, 2625.0), (1250.2, 3275.0), (1300.9, 2225.0), (1400.0, 2775.0)]
+    let late = SemblanceAxis(startMs: 700, intervalMs: dt, count: 400)
+    for (t, v) in events:
       var g = cmpGather[float32](0, spread(48, 50, 2400), 1000, dt)
       g.addHyperbola(t, v, freqHz = 30)
-      g.noise(level)
-      let late = SemblanceAxis(startMs: 700, intervalMs: dt, count: 300)
-      let panel = g.panelOf(velocities, late, 10, initNmoParams(maxStretch = mute))
-      let best = semblancePeaks(panel, velocities, late, 0.5, 100, 10).peaks[0]
-      doAssert abs(best.velocity / v - 1) < 0.01, $best
-      doAssert abs(best.timeMs - t) < dt, $best
-      doAssert best.value > 0.98 and best.value <= 1, $best
+      g.noise(0.05)
+      for (windowMs, stretch, timeMs, part) in [(10.0, 0.05, 4.0, 0.008),
+          (8.0, 0.05, 4.0, 0.008), (20.0, 0.1, 10.0, 0.006), (24.0, 0.1, 10.0, 0.006)]:
+        let panel = g.panelOf(velocities, late, windowMs, initNmoParams(maxStretch = stretch))
+        let best = semblancePeaks(panel, velocities, late, 0.5, 40, 1).peaks[0]
+        doAssert abs(best.timeMs - t) <= timeMs, $(t, v, windowMs) & ": " & $best
+        doAssert abs(best.velocity / v - 1) <= part, $(t, v, windowMs) & ": " & $best
+        doAssert best.value > 0.97 and best.value <= 1, $best
 
   block two_events_that_cross:
     # 800 ms at 1800 m/s and 1000 ms at 2600 m/s cross at 1500 m.
@@ -624,7 +626,12 @@ proc main*() =
     proc run(vs: openArray[float64], at: SemblanceAxis, windowMs = 40.0, p = keepAll): int =
       semblanceInto(g.data, meta, vs, at, windowMs, p, panel, ws)
     doAssert run([2000.0], axis) == 48
-    for v in [0.0, -2000, NaN, Inf, 1e-200, 1e200]: refused("trial velocity 0"): run([v], axis)
+    for v in [0.0, -2000, NaN, Inf]:
+      refused("trial velocity 0 must be finite and positive"): run([v], axis)
+    for v in [1e-200, 1e200]:
+      refused("trial velocity 0 is out of range: 1/V²"): run([v], axis)
+    refused("minTraces must be at least 2"):
+      semblanceInto(g.data, meta, [2000.0], axis, 40, keepAll, panel, ws, minTraces = 1)
     refused("at least one trial velocity"): run([], axis)
     for w in [0.0, -1, NaN, Inf]: refused("windowMs must be"): run([2000.0], axis, w)
     for s in [NaN, Inf, -Inf]:
@@ -635,6 +642,14 @@ proc main*() =
       refused("whole number of sample intervals"):
         run([2000.0], SemblanceAxis(intervalMs: s, count: 900))
     refused("at least one time"): run([2000.0], SemblanceAxis(intervalMs: dt))
+    # One time has no interval.
+    var one = newSeq[float32](1)
+    for s in [3.0, 0, -1, NaN, Inf]:
+      let single = SemblanceAxis(startMs: 1000, intervalMs: s, count: 1)
+      doAssert semblanceInto(g.data, meta, [2000.0], single, 40, keepAll, one, ws) == 48
+      doAssert one[0] > 0.9
+      let found = semblancePeaks(one, [2000.0], single, 0.3, 40, 1)
+      doAssert found.edges.len == 1 and found.edges[0].timeMs == 1000, $found
     refused("the most is"): run([2000.0], SemblanceAxis(intervalMs: dt, count: int.high))
     refused("the most is"): run([2000.0], axis, 1e12)
     refused("the most is"): semblanceWorkspace(float32, 48, dt, axis, 1e12)

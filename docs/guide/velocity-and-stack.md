@@ -418,8 +418,9 @@ doAssert offsets[chosen[0]] == 180 and offsets[chosen[1]] == 220
 `semblanceInto` corrects a recorded gather with each of a set of trial velocities and
 measures, at each time of an output axis, how alike the traces then are: the semblance, 1 for
 the same samples on every trace and about `1/N` for noise alone on `N` traces. The panel has
-one row per velocity and is NaN where fewer than two traces have a sample.
-`semblancePeaks` lists its maxima, from the largest value down.
+one row per velocity and is NaN unless every time of the window, from time 0 on, has at least
+`minTraces` traces (8 unless you say otherwise). `semblancePeaks` lists its maxima, from the
+largest value down.
 
 ```nim
 import parseSEG, processSEG
@@ -447,34 +448,40 @@ samples.addHyperbola(offsets, dtMs, t0Ms = 1000, velocity = 2310, freqHz = 30)
 let meta = initChunkMeta(rowsOf(keys, numSamples), dtMs)
 var velocities: seq[float64]
 for i in 0 .. 50: velocities.add 1500 + 50 * float64(i)
-# From 300 ms on: above, the mute leaves so few traces that noise fits some velocity.
-let axis = SemblanceAxis(startMs: 300, intervalMs: dtMs, count: 550)
+let axis = SemblanceAxis(startMs: 0, intervalMs: dtMs, count: 700)
 var ws = initWorkspace()
-ws.reserve(semblanceWorkspace(float32, meta.len, dtMs, axis, windowMs = 10))
+ws.reserve(semblanceWorkspace(float32, meta.len, dtMs, axis, windowMs = 24))
 var panel = newSeq[float32](velocities.len * axis.count)  # [velocities, times]
-let used = semblanceInto(samples, meta, velocities, axis, windowMs = 10,
+let used = semblanceInto(samples, meta, velocities, axis, windowMs = 24,
   initNmoParams(maxStretch = 0.1), panel, ws)
 doAssert used == 48
 
 let found = semblancePeaks(panel, velocities, axis, minValue = 0.9, minDistanceMs = 100,
   maxPeaks = 2)
+doAssert found.edges.len == 0  # the trial velocities were wide enough
 doAssert found.peaks.len == 2
 for p in found.peaks:
   let (t, v) = (if p.timeMs < 800: (600.0, 1900.0) else: (1000.0, 2310.0))
-  doAssert abs(p.timeMs - t) < 4 and abs(p.velocity / v - 1) < 0.01
+  doAssert abs(p.timeMs - t) <= 10 and abs(p.velocity / v - 1) < 0.01
 ```
 
 - **The gather** goes in as recorded, not NMO corrected, and is not changed. Amplitudes should
   vary little with offset: run a gain or a filter on it first when they do not.
 - **The mute** is the `maxStretch` of the `NmoParams`. What it removes is no trace at that
-  time, so early times have few traces, and two traces of noise can agree by chance and give
-  the largest peak of the panel. Start the axis below them.
-- **The window** gives the time its accuracy. One about as long as the middle lobe of the
-  wavelet (12 ms at 30 Hz) puts the maximum at the event; a longer one is less noisy and flat
-  on top, and its maximum may lie up to half a window from the event. Between two trial
-  velocities it can also lie on a side lobe; a smaller `maxStretch` helps against both.
-- **The edges:** a maximum on the first or last trial velocity is no peak, since a velocity
-  beyond may do better. `atEdge` counts those.
+  time, so early times have few traces, and a few traces of noise can agree by chance.
+  `minTraces` leaves those times NaN: more of it means fewer noise maxima and more NaN early,
+  and a gather with fewer traces than that is NaN everywhere.
+- **The window and the mute set how near the largest value is.** Between two trial velocities
+  it can sit on a side lobe of the wavelet: at 30 Hz with 5 % noise, about 15 ms and 1 to 2 %
+  from the event. Two settings did better on 12 synthetic reflections between trials 50 m/s
+  apart (48 traces to 2400 m):
+  - for the time: a window of 10 ms or less and `maxStretch` 0.05, within 4 ms and 0.8 %. A
+    trace of offset `x` then has a sample only from `t₀ = 3.1 x / V` on, so shallow times
+    may be NaN;
+  - for the velocity: a window of 20 to 24 ms and `maxStretch` 0.1, within 0.6 % and 10 ms.
+- **The edges:** a maximum on the first or last trial velocity is listed in `edges`, not in
+  `peaks`, with the time and value of its cell: the best velocity may lie beyond that end, so
+  try velocities there. An empty `edges` means the range was wide enough.
 - **To abandon a panel** pass `stop`, asked once per velocity (`Stopped` is then returned).
 
 ## A brute stack of a file

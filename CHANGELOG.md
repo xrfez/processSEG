@@ -38,12 +38,14 @@
   recorded, while calibrated samples may instead hold an `unresolved` row, filled with NaN.
 
 - `semblanceInto` fills a panel of trial velocities by times with the semblance of a gather
-  after NMO with each velocity: how well it flattens the gather, 0 to 1. Times where fewer
-  than two traces have a sample are NaN. `semblancePeaks` lists the panel's maxima as time,
-  velocity and value, and counts those on the first or last trial velocity apart. On a
-  synthetic 30 Hz reflection with 5 % noise, between trials 50 m/s apart, the largest peak was
-  within 0.31 % of the velocity and 1.8 ms of the time with a 10 ms window and a `maxStretch`
-  of 0.1, and within 1.6 % and 23 ms with 24 ms and 0.3. Tried on synthetic gathers only.
+  after NMO with each velocity: how well it flattens the gather, 0 to 1. A value is NaN unless
+  every time of its window, from time 0 on, has at least `minTraces` traces (8 unless given).
+  `semblancePeaks` lists the panel's maxima as time, velocity and value, those on the first or
+  last trial velocity apart in `edges`. On a synthetic 30 Hz reflection with 5 % noise,
+  between trials 50 m/s apart, the largest value can sit on a side lobe about 15 ms and 1 to
+  2 % from the event. On 12 such reflections, a window of 10 ms or less with `maxStretch` 0.05
+  stayed within 4 ms and 0.8 % (for the time), one of 20 to 24 ms with 0.1 within 0.6 % and
+  10 ms (for the velocity). Tried on synthetic gathers only.
 
 ## 0.23.0
 

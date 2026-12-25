@@ -6,10 +6,10 @@
 ## for i in 0 .. 50: velocities.add 1500 + 50 * float64(i)
 ## let axis = SemblanceAxis(startMs: 0, intervalMs: 4 * meta.dtMs, count: 750)
 ## var ws = initWorkspace()
-## ws.reserve(semblanceWorkspace(float32, meta.len, meta.dtMs, axis, windowMs = 40))
+## ws.reserve(semblanceWorkspace(float32, meta.len, meta.dtMs, axis, windowMs = 24))
 ## var panel = newSeq[float32](velocities.len * axis.count) # [velocities, times]
-## let used = semblanceInto(samples, meta, velocities, axis, windowMs = 40,
-##   initNmoParams(maxStretch = 0.5), panel, ws)
+## let used = semblanceInto(samples, meta, velocities, axis, windowMs = 24,
+##   initNmoParams(maxStretch = 0.1), panel, ws) # "for the velocity", below
 ## let best = semblancePeaks(panel, velocities, axis, minValue = 0.3,
 ##   minDistanceMs = 40, maxPeaks = 20)
 ## for p in best.peaks: echo p.timeMs, " ms ", p.velocity, " m/s ", p.value
@@ -44,15 +44,25 @@
 ## **The window** holds the samples within `windowMs / 2` of the output time,
 ## at the gather's interval: always an odd number, one for a `windowMs` below
 ## two intervals. It reaches past the ends of the output axis where there is
-## data, so a value does not depend on where the axis starts or ends. NMO
-## stretches a wavelet more on the far traces, so a window longer than the
-## wavelet's middle lobe (about 12 ms at 30 Hz) lowers the best value and
-## flattens its top: the maximum then lies up to half a window from the event.
-## When the event's velocity lies between two trials, the maximum can also be
-## on a side lobe of the wavelet. A smaller `maxStretch` helps against both.
+## data, so a value does not depend on where the axis starts or ends.
 ##
-## **NaN** means the semblance cannot be judged: no time in the window has two
-## traces, or those that do have no energy (or one beyond the float64 range).
+## **How near the largest value is.** NMO stretches a wavelet more on the far
+## traces, and between two trial velocities the largest value can sit on a
+## side lobe: at 30 Hz with 5 % noise about 15 ms and 1 to 2 % from the event.
+## Two settings did better, on 12 reflections between trials 50 m/s apart (48
+## traces to 2400 m):
+##
+## - for the time: a window of 10 ms or less, `maxStretch` 0.05: within 4 ms
+##   and 0.8 %;
+## - for the velocity: a window of 20 to 24 ms, `maxStretch` 0.1: within 0.6 %
+##   and 10 ms.
+##
+## A strict mute also leaves early times to few traces, which are then NaN: at
+## 0.05 a trace of offset `x` has a sample only from `t₀ = 3.1 x / V` on.
+##
+## **NaN** means the semblance cannot be judged: a time of the window, from
+## time 0 on, has fewer than `minTraces` traces, or the window has no energy
+## (or one beyond the float64 range).
 ##
 ## Cost: about one NMO (`nmoSlothInto`) of the gather per trial velocity,
 ## whatever the window.
@@ -109,10 +119,10 @@ proc badSemblance(msg: string) {.noinline, noreturn.} =
 proc checkAxis(axis: SemblanceAxis) =
   if axis.startMs.classify in {fcNan, fcInf, fcNegInf}:
     badSemblance("the axis' startMs must be finite, got " & $axis.startMs)
-  if axis.intervalMs.classify != fcNormal or axis.intervalMs < 0:
-    badSemblance("the axis' intervalMs must be finite and positive, got " & $axis.intervalMs)
   if axis.count < 1:
     badSemblance("the axis needs at least one time, got " & $axis.count)
+  if axis.count > 1 and (axis.intervalMs.classify != fcNormal or axis.intervalMs < 0):
+    badSemblance("the axis' intervalMs must be finite and positive, got " & $axis.intervalMs)
 
 func slothOf(velocity: float64): float64 {.inline, raises: [].} =
   1 / (velocity * velocity)
@@ -121,8 +131,11 @@ proc checkVelocities(velocities: openArray[float64]) =
   if velocities.len == 0:
     badSemblance("at least one trial velocity is needed")
   for i, v in velocities:
-    if not (v > 0) or slothOf(v).classify != fcNormal:
+    if not (v > 0 and v < Inf):
       badSemblance("trial velocity " & $i & " must be finite and positive, got " & $v)
+    if slothOf(v).classify != fcNormal:
+      badSemblance("trial velocity " & $i & " is out of range: 1/V² of " & $v &
+        " is no normal float64")
 
 proc checkPanel(len, velocities, times: int, name: string) =
   if len div velocities != times or len mod velocities != 0:
@@ -133,8 +146,9 @@ proc fineAxis(axis: SemblanceAxis, dtMs, windowMs: float64): FineAxis =
   checkAxis(axis)
   if windowMs.classify != fcNormal or windowMs < 0:
     badSemblance("windowMs must be finite and positive, got " & $windowMs)
-  let step = round(axis.intervalMs / dtMs)
-  if step < 1 or not sameInterval(axis.intervalMs, step * dtMs):
+  # One time has no interval.
+  let step = if axis.count == 1: 1.0 else: round(axis.intervalMs / dtMs)
+  if axis.count > 1 and (step < 1 or not sameInterval(axis.intervalMs, step * dtMs)):
     badSemblance("the axis' intervalMs must be a whole number of sample intervals (" & $dtMs &
       " ms), got " & $axis.intervalMs)
   let half = floor(windowMs / dtMs / 2 + colSlack)
@@ -361,8 +375,8 @@ func vertex(x, y: array[3, float64]): float64 {.raises: [].} =
 
 type Maximum = object
   value: float32
-  i, k: int      # velocity and time of its cell
-  edge: bool     # on the first or last trial velocity
+  i, k: int  # velocity and time of its cell
+  edge: bool # on the first or last trial velocity
 
 proc maxima(panel: openArray[float32], rows, cols: int, minValue: float64): seq[Maximum] =
   # One for each plateau (equal cells that touch, mostly a single one) of at
