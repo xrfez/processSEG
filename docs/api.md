@@ -141,7 +141,7 @@ Raises nothing.
 
 ```nim fragment
 LeapTable = object
-  entries*: seq[LeapSecond]
+  entries*: seq[LeapSecond]  ## The offsets, oldest first.
   checkedTo*: LeapDate       ## Through the end of this UTC date the list is complete.
 ```
 
@@ -151,7 +151,7 @@ Leap seconds in date order, and the last date the list is known complete.
 
 ```nim fragment
 LeapSecond = object
-  year*, month*, day*: int
+  year*, month*, day*: int   ## The UTC date the offset starts.
   gpsMinusUtc*: int          ## GPS − UTC from 00:00:00 UTC of `year`-`month`-`day`.
 ```
 
@@ -161,7 +161,7 @@ The UTC date a GPS−UTC offset starts, and that offset in whole seconds.
 
 ```nim fragment
 LeapDate = object
-  year*, month*, day*: int
+  year*, month*, day*: int   ## Month and day count from 1.
 ```
 
 A UTC calendar date (proleptic Gregorian).
