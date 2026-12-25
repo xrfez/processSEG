@@ -2,7 +2,21 @@
 ## Coppens on noisy synthetic shots, picks within a tolerance, confidence
 ## against SNR, the LMO-guided and fixed search windows, the band-pass, a
 ## window block, no-pick cases and errors; the example SEG-D record
-## (skipped when absent).
+## (skipped when absent); the earlier onset that takes a pick's confidence.
+##
+## Fail-first (earlier onset), each broken alone, then restored:
+## the confidence not set to 0: `a_pick_behind_an_earlier_onset_is_doubtful`
+## (confidence 1.0 on the burst), as on the library before the search.
+## Searched from the trace's start: `no_earlier_onset_from_outside_the_window`.
+## The noise or the signal window of any length: `a_lone_arrival_keeps_its_confidence`
+## and `no_earlier_onset_from_outside_the_window`. No energy taken as a noise
+## level, or only the noise just before the onset measured:
+## `a_lull_and_a_dropout_are_no_noise_level`. Any SNR taken for an onset:
+## `a_lone_arrival_keeps_its_confidence`. Coppens' cumulative energy read from the
+## trace's start: `a_pick_behind_an_earlier_onset_is_doubtful`. NaN and -Inf
+## accepted, or a NaN SNR mapped: `earlier_level_and_confidence`. The length of
+## `earlier` not checked, or a row without a pick given the last row's onset:
+## `every_form_returns_the_same_earlier_onsets`.
 
 import std/[algorithm, assertions, math, os]
 import processSEG
@@ -492,5 +506,252 @@ proc main*() =
     let plan = initFirstBreakPlan(float32, guided, dt, cols)
     var short = newSeq[FirstBreakPick](1)
     doAssertRaises(ValueError): pool.pickInto(plan, g.data, meta, short)
+
+  func sameBits(a, b: FirstBreakPick): bool =
+    # Equal bit for bit, NaNs included.
+    template eq(x, y: float64): bool = cast[uint64](x) == cast[uint64](y)
+    eq(a.timeMs, b.timeMs) and a.col == b.col and eq(a.snrDb, b.snrDb) and
+      eq(a.confidence, b.confidence)
+
+  proc windowed(m: PickMethod, window: int, bandPass: bool): FirstBreakParams =
+    # No search window (0), a fixed one (1), one guided at offset 800 (2).
+    result = FirstBreakParams(pickMethod: m)
+    case window
+    of 0: discard
+    of 1: (result.searchStartMs, result.searchEndMs) = (300.0, 600.0)
+    else: result.guideVelocity = vel # 350 .. 500 ms
+    if bandPass: (result.lowCutHz, result.highCutHz) = (8.0, 60.0)
+
+  proc twoArrivals(seed: int64, burst: float64, noise = 0.05, burstMs = 460.0): seq[float32] =
+    # An arrival of amplitude 1 at 400 ms and a burst after it.
+    result = newSeq[float32](1000)
+    result.addOnset(dt, 400, 30)
+    if burst > 0: result.addOnset(dt, burstMs, 30, amp = burst)
+    result.addNoise(noise, seed)
+
+  block a_pick_behind_an_earlier_onset_is_doubtful:
+    # The burst takes the pick, which was certain (confidence 1.00). Now it is
+    # doubtful, and the arrival's own pick is returned beside it.
+    var ws = initWorkspace()
+    for m in PickMethod:
+      for window in 0 .. 2:
+        for bandPass in [false, true]:
+          let plan = initFirstBreakPlan(float32, windowed(m, window, bandPass), dt, 1000)
+          ws.reserve(plan.workspaceSize)
+          # A whole trace is detrended before its band-pass: a burst of 100
+          # and more tilts it enough to hide the arrival.
+          let loud = if not bandPass: 5000.0 elif window == 0: 50.0 else: 200.0
+          for burst in [20.0, loud]:
+            for seed in 1'i64 .. 8:
+              let at = $m & " window " & $window & " band-pass " & $bandPass & " burst " &
+                $burst & " seed " & $seed & ": "
+              let own = plan.pick(twoArrivals(seed, 0), ws, 800)
+              var earlier: FirstBreakPick
+              let p = plan.pick(twoArrivals(seed, burst), earlier, ws, 800)
+              doAssert p.timeMs > 430 and p.snrDb > 20, at & $p
+              doAssert p.confidence == 0, at & $p
+              doAssert earlier.col >= 0 and abs(earlier.col - own.col) <= 2, at & $earlier &
+                " vs " & $own
+              doAssert earlier.timeMs == float64(earlier.col) * dt
+              doAssert earlier.confidence == plan.params.confidence(earlier.snrDb)
+
+  block a_lone_arrival_keeps_its_confidence:
+    var ws = initWorkspace()
+    for m in PickMethod:
+      for window in 0 .. 2:
+        let plan = initFirstBreakPlan(float32, windowed(m, window, false), dt, 1000)
+        ws.reserve(plan.workspaceSize)
+        for seed in 1'i64 .. 40:
+          var earlier: FirstBreakPick
+          let p = plan.pick(twoArrivals(seed, 0, noise = 0.03), earlier, ws, 800)
+          doAssert earlier.col == -1 and p.confidence > 0.9,
+            $m & " window " & $window & " seed " & $seed & ": " & $p & " " & $earlier
+
+  # Traces of whole numbers (exact energies), 60 per cell: noise of three
+  # levels, an arrival at column 200 and none or a stronger one at 230.
+  proc seededTrace(seed, noise, late: int): seq[float64] =
+    result = newSeq[float64](500)
+    var state = uint32(seed) * 2654435761'u32 + 12345'u32
+    for j in 0 ..< result.len:
+      state = state * 1664525'u32 + 1013904223'u32
+      result[j] = float64(int(state shr 16) mod (2 * noise + 1) - noise)
+      for (at, amp) in [(200, 200), (230, late)]:
+        let k = j - at
+        if k >= 0 and k < 60:
+          result[j] += float64((if k div 8 mod 2 == 0: amp else: -amp) div (1 + k div 8))
+
+  # Per picker, window and band-pass, from the library before `earlierDb`:
+  # the sums of column, SNR and confidence, each times the trace's number.
+  const before: array[18, tuple[col: int, snrDb, confidence: float64]] = [
+    (383859, 45035.964445723, 1596.968245726),
+    (365707, 52523.027401564, 1695.948421472),
+    (383859, 44991.337581424, 1596.967833320),
+    (383368, 51896.296572129, 1682.214524222),
+    (383859, 44957.317786548, 1596.967485943),
+    (383368, 51859.509991752, 1682.219708989),
+    (394650, 43460.505507018, 1525.457736084),
+    (398547, 45758.460763632, 1535.739280730),
+    (394650, 43455.108681796, 1525.457328690),
+    (398547, 45752.161924919, 1535.763354627),
+    (394650, 43450.064405458, 1525.456937854),
+    (398547, 45708.963973801, 1535.507886376),
+    (398307, 40967.323661079, 1499.448335379),
+    (375628, 41922.931148485, 1466.745738779),
+    (398307, 40967.323661079, 1499.448335379),
+    (401260, 42510.285452998, 1508.699617673),
+    (398307, 40967.323661079, 1499.448335379),
+    (401260, 42510.285452998, 1508.699617673)]
+
+  block the_search_changes_nothing_but_the_confidence:
+    var cell, doubtful = 0
+    var ws = initWorkspace()
+    for m in PickMethod:
+      for window in 0 .. 2:
+        for bandPass in [false, true]:
+          var p = windowed(m, window, bandPass)
+          let on = initFirstBreakPlan(float64, p, dt, 500)
+          p.earlierDb = Inf
+          let off = initFirstBreakPlan(float64, p, dt, 500)
+          ws.reserve(on.workspaceSize)
+          let at = $m & " window " & $window & " band-pass " & $bandPass & ": "
+          var sums: typeof(before[0])
+          for i in 1 .. 60:
+            let x = seededTrace(i, [4, 20, 70][(i - 1) mod 3], [0, 400, 4000, 1000][(i - 1) mod 4])
+            var earlier: FirstBreakPick
+            let was = off.pick(x, earlier, ws, 800)
+            doAssert earlier.col == -1, at & $earlier # Inf looks for nothing
+            doAssert sameBits(was, off.pick(x, ws, 800))
+            sums.col += i * was.col
+            if not was.snrDb.isNaN: sums.snrDb += float64(i) * was.snrDb
+            sums.confidence += float64(i) * was.confidence
+            var now = on.pick(x, earlier, ws, 800)
+            doAssert sameBits(now, on.pick(x, ws, 800))
+            if earlier.col >= 0:
+              inc doubtful
+              doAssert earlier.snrDb >= 10 and earlier.col <= now.col - 10, at & $earlier
+              doAssert now.confidence == 0, at & $now
+              now.confidence = p.confidence(now.snrDb)
+            doAssert sameBits(now, was), at & $now & " vs " & $was
+          # The last bits of the sums depend on the compiler's rounding.
+          let want = before[cell]
+          doAssert sums.col == want.col, at & $sums
+          doAssert abs(sums.snrDb - want.snrDb) < 1e-6, at & $sums
+          doAssert abs(sums.confidence - want.confidence) < 1e-6, at & $sums
+          inc cell
+    doAssert doubtful > 200, $doubtful
+
+  block no_earlier_onset_from_outside_the_window:
+    # The window opens after the arrival, or so close before it that no noise
+    # window fits; or the burst comes too soon after it for a signal window.
+    var ws = initWorkspace()
+    for m in PickMethod:
+      for (startMs, burstMs, least) in [(430.0, 520.0, 430.0), (384.0, 460.0, Inf),
+          (NaN, 436.0, Inf)]:
+        let plan = initFirstBreakPlan(float32, FirstBreakParams(pickMethod: m,
+          searchStartMs: startMs), dt, 1000)
+        ws.reserve(plan.workspaceSize)
+        for seed in 1'i64 .. 20:
+          var earlier: FirstBreakPick
+          discard plan.pick(twoArrivals(seed, 20, burstMs = burstMs), earlier, ws)
+          doAssert earlier.col == -1 or earlier.timeMs >= least,
+            $m & " from " & $startMs & " seed " & $seed & ": " & $earlier
+    # A pick within a window of the trace's start leaves nothing to search
+    # (a prefix sum read before its start is an AddressSanitizer error).
+    let plan = initFirstBreakPlan(float32, FirstBreakParams(windowMs: 60), dt, 1000)
+    ws.reserve(plan.workspaceSize)
+    for seed in 1'i64 .. 20:
+      var x = newSeq[float32](1000)
+      x.addNoise(0.05, seed)
+      x.addOnset(dt, 34, 30, amp = 20)
+      var earlier: FirstBreakPick
+      let p = plan.pick(x, earlier, ws)
+      doAssert p.col in 15 .. 25 and earlier.col == -1, $p & " " & $earlier
+
+  block a_lull_and_a_dropout_are_no_noise_level:
+    # Even noise with a quiet stretch (0.1 of it) or zeros (after 10 samples
+    # of data) up to 340 ms, then a burst at 460 ms: the noise's return is no
+    # onset. (Behind zeros only a burst this strong takes the pick; Coppens
+    # can place an onset a few samples into the noise that follows them.)
+    var ws = initWorkspace()
+    for m in PickMethod:
+      let plan = initFirstBreakPlan(float32, FirstBreakParams(pickMethod: m), dt, 1000)
+      ws.reserve(plan.workspaceSize)
+      for (first, level, burst) in [(125, 0.1'f32, 100.0), (10, 0'f32, 1e5)]:
+        if m == pmCoppens and level == 0: continue
+        for seed in 1'i64 .. 20:
+          var x = newSeq[float32](1000)
+          x.addNoise(1, seed)
+          for j in first ..< 170: x[j] *= level
+          x.addOnset(dt, 460, 30, amp = burst)
+          var earlier: FirstBreakPick
+          let p = plan.pick(x, earlier, ws)
+          doAssert p.timeMs > 430 and earlier.col == -1 and p.confidence > 0.9,
+            $m & " level " & $level & " seed " & $seed & ": " & $p & " " & $earlier
+
+  block earlier_level_and_confidence:
+    for bad in [NaN, -Inf]:
+      doAssertRaises(ValueError):
+        discard initFirstBreakPlan(float32, FirstBreakParams(earlierDb: bad), dt, cols)
+    for level in [-3.0, 0.0, 40.0, Inf]:
+      discard initFirstBreakPlan(float32, FirstBreakParams(earlierDb: level), dt, cols)
+    let p = FirstBreakParams(lowDb: 5, highDb: 15)
+    for (snr, want) in [(NaN, 0.0), (-Inf, 0.0), (5.0, 0.0), (10.0, 0.5), (15.0, 1.0),
+        (Inf, 1.0)]:
+      doAssert p.confidence(snr) == want, $snr
+
+  block every_form_returns_the_same_earlier_onsets:
+    # Block, tensor, one trace and pool, on rows with and without an earlier
+    # onset, dead, failed, NaN, all-zero and short ones; what was in the
+    # arrays before does not stay.
+    var g = shotGather[float32](0, endOn(61, 0.5, 780), 1000, dt)
+    for r in 0 ..< g.len:
+      let x = twoArrivals(r, [20.0, 20.0, 0.0][r mod 3])
+      for j in 0 ..< x.len: g.data[r, j] = x[j]
+    g.keys[1].status = tsDead
+    g.keys[7].offset = NaN
+    g.keys[10].t0Ms = NaN
+    g.data[13, 210] = NaN
+    for j in 0 ..< 1000: g.data[16, j] = 0
+    g.setLive(19, 1)
+    g.setLive(22, 210)
+    let failed = @[4]
+    let meta = initChunkMeta(g.rows, dt, failed = failed)
+    let junk = FirstBreakPick(timeMs: 1, col: 1, snrDb: 1, confidence: 1)
+    for m in PickMethod:
+      for window in 0 .. 2:
+        for bandPass in [false, true]:
+          let at = $m & " window " & $window & " band-pass " & $bandPass & " row "
+          let plan = initFirstBreakPlan(float32, windowed(m, window, bandPass), dt, 1000)
+          var ws = initWorkspace()
+          ws.reserve(plan.workspaceSize)
+          var plain, picks, earlier = newSeq[FirstBreakPick](g.len)
+          for r in 0 ..< g.len: (picks[r], earlier[r]) = (junk, junk)
+          plan.pickInto(g.data, meta, plain, ws)
+          plan.pickInto(rowBlock(g.data), meta, picks, earlier, ws)
+          var offered = 0
+          for r in 0 ..< g.len:
+            doAssert sameBits(picks[r], plain[r]), at & $r
+            if earlier[r].col >= 0: inc offered
+            if r in [1, 4, 13, 16, 19]: doAssert earlier[r].col == -1 and picks[r].col == -1
+            if not bandPass and meta.isLive(r): # one trace filters another way
+              var one: FirstBreakPick
+              var x = newSeq[float32](g.liveCols(r))
+              for j in 0 ..< x.len: x[j] = g.data[r, j]
+              let p = plan.pick(x, one, ws, g.keys[r].offset, g.keys[r].t0Ms)
+              doAssert sameBits(p, picks[r]) and sameBits(one, earlier[r]), at & $r
+          doAssert offered >= 10, at & $offered
+          if window == 0: doAssert earlier[10].col >= 0 and earlier[10].timeMs.isNaN
+          var gotPicks, got = newSeq[FirstBreakPick](g.len)
+          plan.pickInto(g.data, meta, gotPicks, got, ws)
+          for r in 0 ..< g.len:
+            doAssert sameBits(got[r], earlier[r]) and sameBits(gotPicks[r], picks[r]), at & $r
+          doAssert allocsIn(plan.pickInto(g.data, meta, gotPicks, got, ws)) == 0
+    let plan = initFirstBreakPlan(float32, FirstBreakParams(), dt, 1000)
+    var ws = initWorkspace()
+    ws.reserve(plan.workspaceSize)
+    var picks = newSeq[FirstBreakPick](g.len)
+    var short = newSeq[FirstBreakPick](g.len - 1)
+    doAssertRaises(ValueError): plan.pickInto(g.data, meta, picks, short, ws)
+    doAssertRaises(ValueError): plan.pickInto(g.data, meta, short, picks, ws)
 
 when isMainModule: main()

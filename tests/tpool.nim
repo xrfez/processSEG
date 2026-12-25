@@ -28,6 +28,10 @@
 ## kept 34 (float32, 1 worker) instead of the serial count.
 ## `amp` zeroed before the interval check: `pool_spectrum_errors` saw
 ## `amp[0] == 0` instead of 1.5.
+##
+## Fail-first (first breaks with earlier onsets), then restored: the length of
+## `earlier` not checked on the caller's thread, and `earlier` passed on when it
+## was not given: `pool_picks_with_earlier_onsets` (no `ValueError`; a crash).
 
 import std/[assertions, math]
 import processSEG
@@ -681,5 +685,48 @@ proc main*() =
     let nAlloc = allocsIn:
       discard pool.averageAmplitudeInto(sp, g.data, meta, 0, got)
     doAssert nAlloc == 0, $nAlloc
+
+  block pool_picks_with_earlier_onsets:
+    # An arrival at 400 ms with a burst 20 times stronger 60 ms after it on
+    # two rows of three; more rows than one run of a worker.
+    var g = shotGather[float32](0, endOn(130, 5, 700), 600, 2)
+    for r in 0 ..< g.len:
+      var x = newSeq[float32](600)
+      x.addOnset(2, 400, 30)
+      if r mod 3 > 0: x.addOnset(2, 460, 30, amp = 20)
+      x.addNoise(0.05, seed = r)
+      for j in 0 ..< x.len: g.data[r, j] = x[j]
+    g.keys[3].status = tsDead
+    g.setLive(5, 1)
+    let meta = initChunkMeta(g.rows, 2, failed = failed)
+    proc bits(p: FirstBreakPick): (uint64, int, uint64, uint64) =
+      (cast[uint64](p.timeMs), p.col, cast[uint64](p.snrDb), cast[uint64](p.confidence))
+    for m in PickMethod:
+      for lowCut in [0.0, 8.0]:
+        let plan = initFirstBreakPlan(float32, FirstBreakParams(pickMethod: m,
+          lowCutHz: lowCut), 2, 600)
+        var ws = initWorkspace()
+        ws.reserve(plan.workspaceSize)
+        var picks, earlier = newSeq[FirstBreakPick](g.len)
+        plan.pickInto(g.data, meta, picks, earlier, ws)
+        var offered = 0
+        for e in earlier:
+          if e.col >= 0: inc offered
+        doAssert offered > 70, $m & " " & $offered
+        for workers in [1, 3, 8]:
+          let at = $m & " low cut " & $lowCut & " workers " & $workers & " row "
+          var pool = newProcessPool(workers)
+          var plain, got, gotEarlier = newSeq[FirstBreakPick](g.len)
+          pool.pickInto(plan, g.data, meta, plain)
+          pool.pickInto(plan, g.data, meta, got, gotEarlier)
+          for r in 0 ..< g.len:
+            doAssert bits(plain[r]) == bits(picks[r]), at & $r
+            doAssert bits(got[r]) == bits(picks[r]), at & $r
+            doAssert bits(gotEarlier[r]) == bits(earlier[r]), at & $r
+          pool.pickInto(plan, rowBlock(g.data), meta, got, gotEarlier)
+          doAssert allocsIn(pool.pickInto(plan, rowBlock(g.data), meta, got, gotEarlier)) == 0
+          var short = newSeq[FirstBreakPick](g.len - 1)
+          doAssertRaises(ValueError): pool.pickInto(plan, g.data, meta, got, short)
+          doAssertRaises(ValueError): pool.pickInto(plan, g.data, meta, short, got)
 
 when isMainModule: main()

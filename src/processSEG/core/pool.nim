@@ -9,6 +9,7 @@
 ## pool.correlateInto(corr, raw, correlated, meta) # vibroseis correlation
 ## pool.traceAmplitudeInto(raw, meta, AmplitudeParams(), amps) # amplitude QC
 ## pool.pickInto(picker, raw, meta, picks)       # first breaks
+## pool.pickInto(picker, raw, meta, picks, earlier) # and the onsets before them
 ## pool.averageSpectrogramInto(sg, raw, meta, amp) # averaged spectrogram
 ## pool.fkAmplitudeInto(fk, raw, meta, 0, amp)   # f-k amplitude
 ## pool.averageAmplitudeInto(sp, raw, meta, firstCol, amp) # averaged spectrum
@@ -406,6 +407,7 @@ type
     src: RowBlock[T]
     meta: ChunkMeta
     dst: ptr UncheckedArray[FirstBreakPick]
+    earlier: ptr UncheckedArray[FirstBreakPick] # nil: not returned
     queue: RowQueue
 
 proc pickJob[T](ctx: pointer, worker: int, ws: var Workspace) {.nimcall,
@@ -414,10 +416,25 @@ proc pickJob[T](ctx: pointer, worker: int, ws: var Workspace) {.nimcall,
   try:
     ws.reserve(c.plan[].workspaceSize)
     c.queue.eachRun(span):
-      c.plan[].pickInto(c.src.sub(span), c.meta.sub(span),
-        c.dst.toOpenArray(span.a, span.b), ws)
+      if c.earlier == nil:
+        c.plan[].pickInto(c.src.sub(span), c.meta.sub(span),
+          c.dst.toOpenArray(span.a, span.b), ws)
+      else:
+        c.plan[].pickInto(c.src.sub(span), c.meta.sub(span),
+          c.dst.toOpenArray(span.a, span.b), c.earlier.toOpenArray(span.a, span.b), ws)
   except ValueError as e:
     raiseAssert "checked by pickInto: " & e.msg
+
+proc runPick[T](p: ProcessPool, plan: FirstBreakPlan[T], b: RowBlock[T],
+    meta: ChunkMeta, dst, earlier: ptr UncheckedArray[FirstBreakPick]) =
+  # Picks the rows of `b` (at least one), its arguments checked, on the workers.
+  var ctx = PickCtx[T](plan: addr plan, src: b, meta: meta, dst: dst, earlier: earlier)
+  # Runs of whole IIR batches: a run's band-pass then fills every lane
+  # (dead rows aside), where 8-row runs filled a third of them.
+  ctx.queue.reset(b.len, b.cols, sizeof(T), iirLanes)
+  acquire p.state.call
+  run(p.state, pickJob[T], addr ctx)
+  release p.state.call
 
 proc pickInto*[T: SampleType](p: ProcessPool, plan: FirstBreakPlan[T],
     b: RowBlock[T], meta: ChunkMeta, dst: var openArray[FirstBreakPick]) =
@@ -427,15 +444,20 @@ proc pickInto*[T: SampleType](p: ProcessPool, plan: FirstBreakPlan[T],
   ## on the caller's thread, before any work).
   doAssert p.state != nil, "a ProcessPool must come from newProcessPool"
   plan.checkPick(b, meta, dst.len)
-  if b.len == 0: return
-  var ctx = PickCtx[T](plan: addr plan, src: b, meta: meta,
-    dst: cast[ptr UncheckedArray[FirstBreakPick]](addr dst[0]))
-  # Runs of whole IIR batches: a run's band-pass then fills every lane
-  # (dead rows aside), where 8-row runs filled a third of them.
-  ctx.queue.reset(b.len, b.cols, sizeof(T), iirLanes)
-  acquire p.state.call
-  run(p.state, pickJob[T], addr ctx)
-  release p.state.call
+  if b.len > 0:
+    p.runPick(plan, b, meta, cast[ptr UncheckedArray[FirstBreakPick]](addr dst[0]), nil)
+
+proc pickInto*[T: SampleType](p: ProcessPool, plan: FirstBreakPlan[T],
+    b: RowBlock[T], meta: ChunkMeta, dst, earlier: var openArray[FirstBreakPick]) =
+  ## The same picks into `dst`, and into `earlier[row]` the onset before the
+  ## row's pick that takes its confidence, `noPick()` where there is none, as
+  ## the `FirstBreakPlan.pickInto` with `earlier` gives them. `dst` and
+  ## `earlier` must be two arrays.
+  doAssert p.state != nil, "a ProcessPool must come from newProcessPool"
+  plan.checkPick(b, meta, dst.len, earlier.len)
+  if b.len > 0:
+    p.runPick(plan, b, meta, cast[ptr UncheckedArray[FirstBreakPick]](addr dst[0]),
+      cast[ptr UncheckedArray[FirstBreakPick]](addr earlier[0]))
 
 proc pickInto*[T: SampleType](p: ProcessPool, plan: FirstBreakPlan[T],
     samples: Tensor[T], meta: ChunkMeta, dst: var openArray[FirstBreakPick]) =
@@ -445,6 +467,12 @@ proc pickInto*[T: SampleType](p: ProcessPool, plan: FirstBreakPlan[T],
   ## `checkPick`.
   meta.checkShape(samples)
   p.pickInto(plan, rowBlock(samples), meta, dst)
+
+proc pickInto*[T: SampleType](p: ProcessPool, plan: FirstBreakPlan[T],
+    samples: Tensor[T], meta: ChunkMeta, dst, earlier: var openArray[FirstBreakPick]) =
+  ## The pooled picks with their earlier onsets, on a tensor.
+  meta.checkShape(samples)
+  p.pickInto(plan, rowBlock(samples), meta, dst, earlier)
 
 # ---------------------------------------------------- averaged spectrogram --
 

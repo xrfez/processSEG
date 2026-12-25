@@ -1,6 +1,6 @@
 ## First-break picking: an optional minimum-phase band-pass, then one of three pickers
 ## on the trace energy, a search window (fixed, or guided by a linear
-## moveout), and a confidence per pick.
+## moveout), a confidence per pick, and the earlier onset a pick may have passed over.
 ##
 ## ```nim
 ## let params = FirstBreakParams(pickMethod: pmEnergyRatio, windowMs: 20,
@@ -11,6 +11,8 @@
 ## ws.reserve(plan.workspaceSize)
 ## var picks = newSeq[FirstBreakPick](meta.len)
 ## plan.pickInto(samples, meta, picks, ws)     # picks[row].timeMs, .confidence
+## var earlier = newSeq[FirstBreakPick](meta.len)
+## plan.pickInto(samples, meta, picks, earlier, ws) # and the onsets before the picks
 ## ```
 ##
 ## **Pickers** (on the energy `e = x²` of the filtered trace, with windows
@@ -81,9 +83,42 @@
 ## each mean energy plus `1e-6` of that of the samples read; a pick with
 ## nothing before the gap, or with no energy at all there, as after a
 ## dropout, has a NaN `snrDb` and confidence 0), and `confidence` maps it
-## linearly from `lowDb` (0) to `highDb` (1), clamped. The same measure
+## linearly from `lowDb` (0) to `highDb` (1), clamped (the func
+## `confidence`). The same measure
 ## serves every picker, so confidences compare across methods. Noise alone
 ## gives about 0 dB, a clear break well above `highDb`.
+##
+## **Earlier onset.** Every picker prefers a strong arrival to a weak one
+## before it, and the SNR at the strong one is high. So the same picker runs
+## once more, on the samples of the search window that end `windowMs` before
+## the pick. An onset it finds there with an SNR of `earlierDb` or more makes
+## the pick doubtful: the pick keeps its time, column and `snrDb`, and its
+## confidence is 0. The forms with `earlier` return that onset as a pick with
+## its own `snrDb` and confidence. Its SNR is the one above, with three
+## differences: the noise is the larger of the mean energy of the
+## `snrWindowMs` before the guard gap and that of all the searched samples
+## before the gap; the noise and the signal window each hold at least half of
+## `snrWindowMs`, else there is no onset; and the stabilization comes from the
+## searched samples. `earlierDb = Inf` skips the search.
+##
+## What it does not find, tried on synthetic traces only (a 30 Hz arrival, a
+## burst 20 times stronger after it, default windows):
+##
+## - an arrival closer to the pick than `windowMs` plus half of `snrWindowMs`:
+##   none at 30 ms, most at 40 ms (fewer band-passed), all at 50 ms;
+## - one nearer the search window's start than half of `windowMs` plus half of
+##   `snrWindowMs`;
+## - one near the noise: all with a noise of a tenth of its amplitude, few
+##   with a fifth unless band-passed, next to none with a third;
+## - with a band-pass and no search window, one before a burst 100 times
+##   stronger or more, whose pull on the trace's linear trend hides it;
+## - more than one: of three arrivals of rising strength, the one the picker
+##   prefers of the first two.
+##
+## Noise before a right pick can pass for an onset and take the pick's
+## confidence: on none of 100 lone arrivals in a noise of 0.03 without a
+## band-pass, on up to 12 with 8–60 Hz and no search window. So can the noise
+## that returns after a dropout, with `pmCoppens`.
 ##
 ## **Zeros.** The zeros before a row's first and after its last non-zero
 ## sample (a recording delay, padding, a mute) are not data: a row is
@@ -160,13 +195,14 @@ type
     snrWindowMs*: float64 = 40 ## Confidence windows.
     lowDb*: float64 = 6 ## SNR of confidence 0.
     highDb*: float64 = 20 ## SNR of confidence 1.
+    earlierDb*: float64 = 10 ## SNR from which an earlier onset makes a pick doubtful; Inf: off.
 
   FirstBreakPick* = object
     ## One trace's pick; as built, `FirstBreakPick()`, no pick.
     timeMs*: float64 = NaN ## Pick time (`t0Ms` based); NaN: no pick, or no `t0Ms`.
     col*: int = -1         ## The pick's column in the block; −1: no pick.
     snrDb*: float64 = NaN  ## Energy after / before the pick, in dB; NaN: none.
-    confidence*: float64   ## 0 .. 1 from `snrDb` (`lowDb` .. `highDb`); 0 without a pick.
+    confidence*: float64   ## 0 .. 1 from `snrDb`; 0 without a pick or behind an earlier onset.
 
   FirstBreakPlan*[T: SampleType] = object
     ## A compiled picker for traces of up to `samples` samples at `dtMs`.
@@ -182,6 +218,13 @@ type
 func noPick*(): FirstBreakPick {.inline, raises: [].} =
   ## Returns `FirstBreakPick()`: column −1, time and SNR NaN, and confidence 0.
   FirstBreakPick(timeMs: NaN, col: -1, snrDb: NaN, confidence: 0)
+
+func confidence*(params: FirstBreakParams, snrDb: float64): float64 {.raises: [].} =
+  ## Maps a pick's `snrDb` to its confidence: linear from `params.lowDb` (0) to
+  ## `params.highDb` (1), clamped; 0 for NaN. A pick behind an earlier onset has
+  ## confidence 0 whatever its `snrDb`: this gives what it would have without one.
+  if snrDb.isNaN: 0.0
+  else: clamp((snrDb - params.lowDb) / (params.highDb - params.lowDb), 0.0, 1.0)
 
 proc badParams(msg: string) {.noinline, noreturn.} =
   raise newException(ValueError, msg)
@@ -199,7 +242,7 @@ proc initFirstBreakPlan*(T: typedesc[SampleType], params: FirstBreakParams,
   ## `dtMs`. Supports fixed or LMO-guided search windows and optional
   ## minimum-phase filtering. Raises `ValueError` for windows that are not finite and
   ## positive, `ltaMs < windowMs`, a negative or NaN stabilization, `lowDb ≥
-  ## highDb`, a search window with `searchEndMs < searchStartMs`, a guide
+  ## highDb`, an `earlierDb` that is NaN or -Inf, a search window with `searchEndMs < searchStartMs`, a guide
   ## velocity that is not positive, negative or NaN guide margins, cuts or
   ## a slope the Butterworth design rejects at `dtMs` (`butterBandPass`;
   ## the slope a multiple of 6 dB/octave), `samples < 1`, or a `dtMs` that
@@ -214,6 +257,8 @@ proc initFirstBreakPlan*(T: typedesc[SampleType], params: FirstBreakParams,
     badParams("stabilization must be finite and ≥ 0, got " & $p.stabilization)
   if not (p.lowDb < p.highDb) or p.lowDb.classify == fcNegInf or p.highDb == Inf:
     badParams("need finite lowDb < highDb, got " & $p.lowDb & " and " & $p.highDb)
+  if not (p.earlierDb > -Inf):
+    badParams("earlierDb must be a level in dB, or Inf for no search, got " & $p.earlierDb)
   if p.searchEndMs < p.searchStartMs: badParams("searchEndMs < searchStartMs")
   if p.searchStartMs == Inf or p.searchEndMs.classify == fcNegInf:
     badParams("the search window is empty")
@@ -325,7 +370,8 @@ proc prefixEnergy[T](x: ptr UncheckedArray[T], n: int, p: ptr UncheckedArray[flo
 proc argmaxAttribute(m: PickMethod, p, a: ptr UncheckedArray[float64], n, lo, hi, w,
     lta: int, beta, eps: float64): int {.raises: [].} =
   # The column in lo ..< hi with the largest attribute; -1 when none is
-  # positive. `a` is n float64 of scratch (STA/LTA, Coppens), filled only
+  # positive. `p` may start inside a longer prefix sum (p[0] is then not 0):
+  # only differences of it are read. `a` is n float64 of scratch (STA/LTA, Coppens), filled only
   # where the rise reads it.
   result = -1
   var best = 0.0
@@ -374,7 +420,7 @@ proc argmaxAttribute(m: PickMethod, p, a: ptr UncheckedArray[float64], n, lo, hi
     # (in noise a tenth of the onset, 81 of 200 traces picked it).
     let i0 = max(lo, w)
     for i in i0 - 1 .. lastRead:
-      a[i] = energy(max(0, i + 1 - w), i + 1) / (p[i + 1] + beta + eps)
+      a[i] = energy(max(0, i + 1 - w), i + 1) / (energy(0, i + 1) + beta + eps)
     risePick(i0)
 
 {.pop.}
@@ -421,11 +467,44 @@ proc stretchOf[T](plan: FirstBreakPlan[T], src: ptr UncheckedArray[T], n: int,
   let b = if plan.whole: live.b + 1 else: min(live.b + 1, hi + plan.after)
   Stretch(first: a, len: b - a, lo: lo - a, hi: hi - a, originMs: origin)
 
-proc pickStretch[T](plan: FirstBreakPlan[T], x: ptr UncheckedArray[T], s: Stretch,
-    ws: var Workspace): FirstBreakPick {.raises: [].} =
-  # The pick on the stretch `s`, whose samples (band-passed, when the plan
-  # has a filter) are `x[0 ..< s.len]`.
+proc earlierOnset[T](plan: FirstBreakPlan[T], p, a: ptr UncheckedArray[float64],
+    s: Stretch, col: int): FirstBreakPick {.raises: [].} =
+  # The onset before the pick on column `col` of the stretch `s`, whose prefix
+  # energy is `p`: the same picker on the search window's samples that end a
+  # window before the pick. `noPick()` when it finds none, or one below
+  # `earlierDb`. Overwrites `a`.
   result = noPick()
+  let n = col - plan.w - s.lo
+  let gap = plan.w div 2 # guard gap, as the pick's own
+  let half = (plan.snr + 1) div 2 # the least a noise or signal window holds
+  if n >= 2 * half + gap:
+    let q = cast[ptr UncheckedArray[float64]](addr p[s.lo])
+    template meanEnergy(a0, b0: int): float64 = (q[b0] - q[a0]) / float64(b0 - a0)
+    let mean = meanEnergy(0, n)
+    let eps = 1e-6 * mean
+    let c = argmaxAttribute(plan.params.pickMethod, q, a, n, 0, n, plan.w, plan.lta,
+      plan.params.stabilization * mean * float64(plan.w), eps)
+    let gapEnd = c - gap # negative when no attribute is positive (c = -1)
+    let signalEnd = min(n, c + plan.snr)
+    if gapEnd >= half and signalEnd - c >= half:
+      # The noise just before the onset, or all of it when that is louder:
+      # a lull before a noise peak does not make the peak an onset. No
+      # energy at all just before it is a dropout, no noise level.
+      let near = meanEnergy(max(0, gapEnd - plan.snr), gapEnd)
+      if near > 0:
+        let snr = powerSnrDb(meanEnergy(c, signalEnd), max(near, meanEnergy(0, gapEnd)),
+          seRatio, floorDb = -Inf, stabilization = eps)
+        if snr >= plan.params.earlierDb:
+          let at = s.first + s.lo + c
+          result = FirstBreakPick(timeMs: s.originMs + float64(at) * plan.dtMs, col: at,
+            snrDb: snr, confidence: plan.params.confidence(snr))
+
+proc pickStretch[T](plan: FirstBreakPlan[T], x: ptr UncheckedArray[T], s: Stretch,
+    earlier: var FirstBreakPick, ws: var Workspace): FirstBreakPick {.raises: [].} =
+  # The pick on the stretch `s`, whose samples (band-passed, when the plan
+  # has a filter) are `x[0 ..< s.len]`, and the onset before it.
+  result = noPick()
+  earlier = noPick()
   let pr = plan.params
   let m = s.len
   let base = plan.energyBase
@@ -451,16 +530,23 @@ proc pickStretch[T](plan: FirstBreakPlan[T], x: ptr UncheckedArray[T], s: Stretc
       noise, seRatio, floorDb = -Inf, stabilization = eps)
     if not snr.isNaN:
       result.snrDb = snr
-      result.confidence = clamp((snr - pr.lowDb) / (pr.highDb - pr.lowDb), 0.0, 1.0)
+      result.confidence = pr.confidence(snr)
+  if pr.earlierDb < Inf:
+    earlier = plan.earlierOnset(p, a, s, col)
+    if earlier.col >= 0: result.confidence = 0
 
 proc pick*[T: SampleType](plan: FirstBreakPlan[T], x: openArray[T],
-    ws: var Workspace, offset = NaN, t0Ms = 0.0): FirstBreakPick {.raises: [].} =
+    earlier: var FirstBreakPick, ws: var Workspace, offset = NaN,
+    t0Ms = 0.0): FirstBreakPick {.raises: [].} =
   ## The pick on one trace `x` (its live samples, at most `plan.samples`;
   ## an `AssertionDefect` otherwise) whose sample 0 is at `t0Ms`, with
   ## source–receiver `offset` for a guided window. `ws` must hold
   ## `plan.workspaceSize`. Leaves `x` unchanged and ignores leading and
   ## trailing zeros. With a search window, STA/LTA and energy ratio evaluate
-  ## and filter only the window and its margins.
+  ## and filter only the window and its margins. `earlier` becomes the onset
+  ## before the pick that takes its confidence ("Earlier onset" in the module
+  ## documentation), `noPick()` where there is none.
+  earlier = noPick()
   doAssert x.len <= plan.samples, "a trace longer than the plan's samples"
   if x.len == 0: return noPick()
   let src = cast[ptr UncheckedArray[T]](addr x[0])
@@ -472,7 +558,13 @@ proc pick*[T: SampleType](plan: FirstBreakPlan[T], x: openArray[T],
     copyMem(c, y, s.len * sizeof(T))
     applyFilter(plan.filter, c.toOpenArray(0, s.len - 1), ws)
     y = c
-  plan.pickStretch(y, s, ws)
+  plan.pickStretch(y, s, earlier, ws)
+
+proc pick*[T: SampleType](plan: FirstBreakPlan[T], x: openArray[T],
+    ws: var Workspace, offset = NaN, t0Ms = 0.0): FirstBreakPick {.raises: [].} =
+  ## The same pick, with the same confidence, without returning the earlier onset.
+  var earlier = noPick()
+  plan.pick(x, earlier, ws, offset, t0Ms)
 
 proc checkPick*[T: SampleType](plan: FirstBreakPlan[T], b: RowBlock[T], meta: ChunkMeta,
     picks: int) =
@@ -491,26 +583,35 @@ proc checkPick*[T: SampleType](plan: FirstBreakPlan[T], b: RowBlock[T], meta: Ch
     raise newException(ValueError, "dst holds " & $picks & " picks, the meta " &
       $meta.len & " rows")
 
-proc pickInto*[T: SampleType](plan: FirstBreakPlan[T], b: RowBlock[T], meta: ChunkMeta,
-    dst: var openArray[FirstBreakPick], ws: var Workspace) =
-  ## The pick of every live row of `b` into `dst[row]` (each row to its live
-  ## length, on `meta`'s time axis; non-live rows get `noPick`). `ws` must
-  ## hold `plan.workspaceSize`. Leaves samples unchanged and applies the
-  ## same live-span and search-window rules as `pick`. Raises `ValueError`
-  ## as `checkPick`.
-  plan.checkPick(b, meta, dst.len)
+proc checkPick*[T: SampleType](plan: FirstBreakPlan[T], b: RowBlock[T], meta: ChunkMeta,
+    picks, earlier: int) =
+  ## The checks of the `pickInto` that returns earlier onsets: those above, and
+  ## `ValueError` when `earlier`, the length of that array, is not `meta.len`.
+  plan.checkPick(b, meta, picks)
+  if earlier != meta.len:
+    raise newException(ValueError, "earlier holds " & $earlier & " picks, the meta " &
+      $meta.len & " rows")
+
+proc pickRows[T](plan: FirstBreakPlan[T], b: RowBlock[T], meta: ChunkMeta,
+    dst, earlier: var openArray[FirstBreakPick], ws: var Workspace) =
+  # `pickInto` on checked arguments; an empty `earlier` is not written.
+  var onset = noPick()
+  template put(row: int, p, before: FirstBreakPick) =
+    dst[row] = p
+    if row < earlier.len: earlier[row] = before
   template stretchOfRow(row: int): Stretch =
     let k = meta.keys(row)
     plan.stretchOf(b.rowPtr(row), meta.liveSamples(row, b.cols), k.offset, k.t0Ms,
       float64(meta.firstSample))
   if not plan.filtered or b.cols == 0:
     for row in 0 ..< meta.len:
-      dst[row] = noPick()
+      put(row, noPick(), noPick())
       if meta.isLive(row):
         let s = stretchOfRow(row)
         if s.len > 0:
-          dst[row] = plan.pickStretch(cast[ptr UncheckedArray[T]](addr b.rowPtr(row)[s.first]),
-            s, ws)
+          let p = plan.pickStretch(cast[ptr UncheckedArray[T]](addr b.rowPtr(row)[s.first]),
+            s, onset, ws)
+          put(row, p, onset)
     return
   # Band-pass the stretches of `iirLanes` rows at a time, as one batch of
   # the IIR filter's lanes, in copies (each at the start of its lane's
@@ -530,10 +631,11 @@ proc pickInto*[T: SampleType](plan: FirstBreakPlan[T], b: RowBlock[T], meta: Chu
       let cb = rowBlock(c.toOpenArray(0, used * b.cols - 1), used, b.cols)
       applyFilter(plan.filter, cb, lanes.sub(0 ..< used), ws)
       for l in 0 ..< used:
-        dst[rowOf[l]] = plan.pickStretch(cb.rowPtr(l), stretches[l], ws)
+        let p = plan.pickStretch(cb.rowPtr(l), stretches[l], onset, ws)
+        put(rowOf[l], p, onset)
       used = 0
   for row in 0 ..< meta.len:
-    dst[row] = noPick()
+    put(row, noPick(), noPick())
     if meta.isLive(row):
       let s = stretchOfRow(row)
       if s.len > 0:
@@ -545,7 +647,32 @@ proc pickInto*[T: SampleType](plan: FirstBreakPlan[T], b: RowBlock[T], meta: Chu
         if used == iirLanes: flush()
   flush()
 
+proc pickInto*[T: SampleType](plan: FirstBreakPlan[T], b: RowBlock[T], meta: ChunkMeta,
+    dst: var openArray[FirstBreakPick], ws: var Workspace) =
+  ## The pick of every live row of `b` into `dst[row]` (each row to its live
+  ## length, on `meta`'s time axis; non-live rows get `noPick`). `ws` must
+  ## hold `plan.workspaceSize`. Leaves samples unchanged and applies the
+  ## same live-span and search-window rules as `pick`. Raises `ValueError`
+  ## as `checkPick`.
+  plan.checkPick(b, meta, dst.len)
+  var none: array[0, FirstBreakPick]
+  plan.pickRows(b, meta, dst, none, ws)
+
+proc pickInto*[T: SampleType](plan: FirstBreakPlan[T], b: RowBlock[T], meta: ChunkMeta,
+    dst, earlier: var openArray[FirstBreakPick], ws: var Workspace) =
+  ## The same picks into `dst`, and into `earlier[row]` the onset before the
+  ## row's pick that takes its confidence ("Earlier onset" in the module
+  ## documentation), `noPick()` where there is none. `dst` and `earlier` must
+  ## be two arrays. Raises `ValueError` as `checkPick`.
+  plan.checkPick(b, meta, dst.len, earlier.len)
+  plan.pickRows(b, meta, dst, earlier, ws)
+
 proc pickInto*[T: SampleType](plan: FirstBreakPlan[T], samples: Tensor[T],
     meta: ChunkMeta, dst: var openArray[FirstBreakPick], ws: var Workspace) =
   ## `pickInto` on a row-major `[rows, samples]` tensor.
   plan.pickInto(rowBlock(samples), meta, dst, ws)
+
+proc pickInto*[T: SampleType](plan: FirstBreakPlan[T], samples: Tensor[T],
+    meta: ChunkMeta, dst, earlier: var openArray[FirstBreakPick], ws: var Workspace) =
+  ## `pickInto` with the earlier onsets, on a row-major `[rows, samples]` tensor.
+  plan.pickInto(rowBlock(samples), meta, dst, earlier, ws)
