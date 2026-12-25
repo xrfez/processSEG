@@ -7,7 +7,8 @@
 ## floor, the phase gap omission and the signed peak selection; the reversal limit at
 ## −0.985 and the default search at 1500 ms. For `smNotFinite`: the reference's and the
 ## recorded trace's finiteness checks, and that check moved after the eight-sample or the
-## silent-input check.
+## silent-input check. The rows with one side alone at 1e-30 or 1e30 fail when the
+## smallest-product check takes one side's RMS twice, or amplitudes above 1e20 are refused.
 
 import std/[assertions, math, random, sequtils]
 import processSEG
@@ -329,6 +330,14 @@ proc main*() =
         let got = measureSweepMatch(scaled(a, factor), scaled(recorded, factor), interval, ws)
         doAssert got.outcome == smCannotJudge and got.envelopePeak.isNaN and
           got.delaySamples.isNaN, "amplitudes outside float32 at " & $factor & ": " & $got
+    let unscaled = measureSweepMatch(a, b, interval, ws)
+    for factor in [1e-30, 1e30]:
+      for (reference, recorded, side) in [(scaled(a, factor), b, "reference"),
+          (a, scaled(b, factor), "recorded trace")]:
+        let got = measureSweepMatch(reference, recorded, interval, ws)
+        doAssert got.outcome == smMeasured and
+          abs(got.delaySamples - unscaled.delaySamples) < 1e-3,
+          "only the " & side & " at " & $factor & ": " & $got
     # The factor that matches the recorded RMS to the reference's, around both its limits.
     let same = scaled(a, 1)
     for (reference, recorded, outcome) in [(1.25e-28, 1e10, smMeasured), (1.1e-28, 1e10,

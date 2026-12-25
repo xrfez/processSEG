@@ -32,18 +32,20 @@ type
       ## The search finished without a usable peak: another sweep, or a delay past the search.
     smSilent
       ## Zero amplitude on at least one side, or on one side of the aligned overlap;
-      ## the delay is then set.
+      ## only in the second case is the delay set.
     smTooLittleOverlap ## The measured delay leaves too few overlapping samples.
     smMeasured ## The aligned overlap was compared.
 
   SweepMatch* = object
     ## Delay and comparison measurements. Unavailable floating-point values are NaN.
-    outcome*: SweepMatchOutcome
+    outcome*: SweepMatchOutcome     ## Read first: it says which fields are set.
     delayMs*: float64 = NaN         ## Positive when the recorded sweep starts later.
     delaySamples*: float64 = NaN    ## The same delay in samples.
-    leftOut*: int                   ## Samples dropped because of the shift.
+    leftOut*: int
+      ## Samples dropped because of the shift; 0 unless the delay is set.
     differencePct*: float64 = NaN   ## RMS of the difference as a percentage of reference RMS.
-    reversed*: bool                 ## Whether `correlationPeak` is at or below `SweepReversedPeak`.
+    reversed*: bool
+      ## Whether `correlationPeak` is at or below `SweepReversedPeak`; false unless `smMeasured`.
     phaseDeg*: float64 = NaN
       ## Mean absolute unwrapped phase difference, in degrees. Noise can make it exceed
       ## 180, and it then says nothing about the sweep. NaN when no bin qualifies.
