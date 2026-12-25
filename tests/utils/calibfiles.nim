@@ -147,7 +147,7 @@ const segyCases* = [
   SegyCase(mantissa: 1024),
     # 6: a transduction constant without units, no value unit, N = 0: unknown
   SegyCase(mantissa: 5, exponent: -1, units: 6)]
-    # 7: no value unit, N = 0, transduction 0.5 m/s per count: already physical
+  # 7: no value unit, N = 0, transduction 0.5 m/s per count: already physical
 
 proc writeSegy*(path = segyPath()) =
   ## SEG-Y Rev 2.1, IEEE float, one trace per `segyCases` entry (100 samples

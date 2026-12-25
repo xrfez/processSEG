@@ -19,7 +19,15 @@ import utils/synth
 const
   # Kernel instance symbols (`<name>_u<n>__veckernels`) that must hold packed
   # instructions. The mutes are not here: their zero fill is a memset call
-  # whether or not GCC vectorizes, and their short taper calls `sin`.
+  # whether or not GCC vectorizes, and their short taper calls `sin`. Nor are
+  # the scalar loops beside the listed kernels:
+  # - filter: the unpack stores to eight rows, and a mixed batch packs row by
+  #   row with a stride;
+  # - stacking: GCC branches on a fold of 0 or 1 in `normalize`;
+  # - amplitude QC: the clip runs and the spike window's block sums are serial;
+  # - vibroseis record stacks: the diversity window powers are serial.
+  # In amplitude QC, `sumAndSquares` has eight accumulators per sum, and
+  # `extremes` (with the constant test) is integer reductions on the bits.
   kernels = ["sum64", "sumIndexed64", "demean", "detrend", "scale", "clip",
     "reversePolarity", "taperPads",
     # Calibration: a row times its factor into another buffer (in place it
@@ -29,9 +37,7 @@ const
       # scalar by design). The butterflies are inlined into the passes, the
       # split kernels into forwardImpl/inverseImpl.
     "pass2", "pass3", "pass4", "pass5", "forwardImpl", "inverseImpl",
-    # Filter: the gain multiply and the pack of a batch of rows of one
-    # length (its unpack stores to eight rows, and a mixed batch packs row by
-    # row with a stride: both scalar).
+    # Filter: the gain multiply and the pack of a batch of rows of one length.
     "gainRun", "packLanes",
     # Gain statistics: Σx² (eight accumulators), max |x| (integer max).
     "sumSq64", "maxAbs",
@@ -39,21 +45,15 @@ const
     "agcImpl",
     # Gain curves: the table multiply, on and off the grid.
     "mulTable", "mulTableLerp",
-    # Stacking: the sum and fold update, and the finite check before it
-    # (an OR of exponent-bit flags).
+    # Stacking: the sum and fold update, the finite check before it (ORs exponent-bit flags).
     "accumulate", "allFinite",
-    # The merge of two accumulators (another worker's share). Not
-    # `normalize`: GCC branches on a fold of 0 or 1 there.
+    # The merge of two accumulators (another worker's share).
     "mergeInto",
     # Statics shifts: the interior of a linear and a cubic interpolation.
     "lerpInto", "cubicInto",
-    # Amplitude QC: Σx and Σx² (eight accumulators each), the extremes and
-    # the constant test (integer reductions on the bits), the samples beyond
-    # the clip levels, the spike test over the interior. The clip runs and
-    # the spike window's block sums are serial.
+    # Amplitude QC: Σx and Σx², the extremes, samples beyond the clip levels, interior spikes.
     "sumAndSquares", "extremes", "countBeyond", "spikeCount",
-    # Vibroseis record stacks: vertical and diversity (the diversity window
-    # powers are serial).
+    # Vibroseis record stacks: vertical and diversity.
     "addVertical", "addWeighted"]
   # Non-generic kernels: their symbols carry their own module (and GCC clones
   # such as `.constprop.0` count too).

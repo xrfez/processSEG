@@ -9,7 +9,7 @@
 ##
 ## Seen to fail, one at a time: another `NIM_VERSION` in the Dockerfile; an added
 ## `apt-get install` line in ci.yml (also with CRLF line endings, a package on a continuation
-## line); "Nim 2.4.0" taken out of contrib/devcontainer/README.md; "contrib/devcontainer" taken
+## line); the Nim version taken out of contrib/devcontainer/README.md; "contrib/devcontainer" taken
 ## out of README.md; the `docker build` line taken out of ci.yml. The checks also failed with
 ## the old CI path filters, without the Git configuration, and with the container link pointing
 ## to its directory instead of its README.
