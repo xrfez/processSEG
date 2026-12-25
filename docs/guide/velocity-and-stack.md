@@ -226,6 +226,55 @@ doAssert samples[0, 200 - 7] > 0.4      # moved up by 15 ms (7.5 samples)
 samples.applyStatics(meta, d)           # the datum form: no statics buffer
 ```
 
+## Weathering statics
+
+A station's first-break delay, its time term, is the extra time a head wave spends in the
+slow surface layer under it. `stationStaticMs` (`processSEG/statics/weathering`) turns one
+delay into the station's static: it replaces the weathering left under the station by the
+same thickness at the replacement velocity `v0`, then moves the station from its own level
+(`elevation - depth`) to the datum at `v0`. `v1` is the weathering velocity and `v2` the
+refractor's. A trace's static is its source's plus its receiver's, in ms, added to every
+event as a datum static is. `weatheringStaticMs` is the first part alone.
+
+Here the delays are those of 20 m of weathering: a receiver on the surface, and a source in
+a 10 m hole with 10 m of weathering left below it.
+
+```nim
+import parseSEG, processSEG
+
+const
+  v1 = 800.0  # m/s
+  v2 = 2400.0
+  v0 = 2000.0
+let source = stationStaticMs(11.785113, v1, v2, elevation = 150, datumZ = 100, v0,
+                             depth = 10)
+let receiver = stationStaticMs(23.570226, v1, v2, elevation = 120, datumZ = 100, v0)
+doAssert abs(source - -27.5) < 1e-5   # -7.5 ms of weathering, -20 ms to the datum
+doAssert abs(receiver - -25.0) < 1e-5 # -15 ms of weathering, -10 ms to the datum
+
+# One trace from that source to that receiver.
+var keys = initTraceKeys()
+keys.t0Ms = 0
+keys.intervalUs = 500
+keys.status = tsLive
+let meta = initChunkMeta(rowsOf(@[keys], @[400]), dtMs = 0.5)
+var samples = zeros[float32](1, 400)
+samples[0, 200] = 1 # an event at 100 ms
+samples.applyStatics(meta, [source + receiver], siCubic)
+doAssert samples[0, 200 - 105] > 0.9 # 52.5 ms earlier
+
+# The logged uphole time of the 10 m hole checks the two delays against each other.
+doAssert abs(upholeCheckMs(11.785113, 23.570226, upholeMs = 12.5, v1, v2)) < 1e-5
+```
+
+`upholeCheckMs` is the receiver's delay at the hole, less the source's, less what the uphole
+time predicts: 0 when they agree. It corrects nothing.
+
+A NaN argument gives a NaN static, and so does a case that cannot be judged: `v1` not below
+`v2`, a velocity that is not positive and finite, a negative or infinite delay, depth or
+uphole time, or an infinite elevation or datum. The formulas are exact for flat layers and
+were tried on synthetic numbers only.
+
 ## NMO and stacking by hand
 
 `applyNmo` corrects each live row in place from its own `t0Ms`, with a `VelocityFunction`

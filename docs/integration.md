@@ -200,6 +200,13 @@ All of it arrives through `TraceKeys`; processSEG never reads header bytes itsel
   them, as distances (never negative).
 - **Statics:** datum elevations, uphole times and the statics already applied are not in
   the keys. `traceStatics(f, traces)` reads them on demand, for elevation statics.
+- **Weathering statics:** `stationStaticMs` (`processSEG/statics/weathering`) takes one
+  station's first-break delay in ms, the weathering and refractor velocities, its surface
+  elevation, the datum, the replacement velocity and, for a source in a hole, the hole
+  depth. All lengths are in one unit (metres or feet) and all velocities in that unit per
+  second. Pass `depth = 0` on the surface: parseSEG's unknown depth is NaN, which gives a
+  NaN static. The caller adds the source's and the receiver's value into the trace's static
+  in ms (`applyStatics`). Exact for flat layers; tried on synthetic numbers only.
 - **Changes:** `applySurvey` and `HeaderEditor` writes refresh the stored keys and bump
   `keysRevision(f)`. Anything derived from keys (moveout ticks, bins) records the revision
   it was made from and is recomputed when it changes.

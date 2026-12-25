@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `processSEG/statics/weathering` turns a station's first-break delay into its static
+  (`weatheringStaticMs`, `stationStaticMs`) and checks the delays at a shot hole against the
+  logged uphole time (`upholeCheckMs`). Exact for flat layers; tried on synthetic numbers
+  only.
 - A first-break pick on a later, stronger arrival is no longer certain. When an earlier onset
   with an SNR of `FirstBreakParams.earlierDb` (10 dB) or more stands before the pick in the
   search window, the pick keeps its time, column and `snrDb` and gets confidence 0. This is on

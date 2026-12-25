@@ -12,7 +12,7 @@
 ## `source_in_a_hole`; `v1 / v0` replaced by `v1 / v2` failed `replacement_velocity`.
 
 import std/[assertions, math]
-import processSEG, processSEG/statics/weathering
+import processSEG
 import utils/synth
 
 const

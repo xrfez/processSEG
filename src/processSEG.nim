@@ -40,6 +40,8 @@
 ## - `processSEG/velocity/formats`: VELF, HANDVEL and CSV velocity picks;
 ## - `processSEG/velocity/moveout`: LMO and NMO times for overlays (`Moveout`), LMO on samples;
 ## - `processSEG/statics/elevation`: datum statics from elevations (`DatumStatics`);
+## - `processSEG/statics/weathering`: a station's static from its first-break delay, and the
+##   uphole check of that delay (`weatheringStaticMs`, `stationStaticMs`, `upholeCheckMs`);
 ## - `processSEG/stack/nmo`: NMO correction with a stretch mute (`applyNmo`, `nmoInto`);
 ## - `processSEG/stack/binning`: CMP bins, 2D and 3D (`Binning`, `binsInto`);
 ## - `processSEG/stack/stack`: `StackAccumulator`, any order, per-sample fold;
@@ -115,7 +117,7 @@ import processSEG/core/pool
 import processSEG/velocity/[model, formats, moveout]
 import processSEG/velocity/places
 export places
-import processSEG/statics/elevation
+import processSEG/statics/[elevation, weathering]
 import processSEG/stack/[nmo, binning, stack]
 import processSEG/qc/[geometry, firstbreak, snr, shotfit, breakfit, breakrule, stationfit, fold, record]
 import processSEG/qc/[amplitude, breakline, exclusion, signalend]
@@ -128,7 +130,8 @@ import processSEG/synth
 export types, rows, workspace, basic, mute, plan, spectrum, hilbert, spectrogram, fk,
     timeshift, design,
     apply, iir, gain, curves, stats, pipeline, adapters, pool, shift, model,
-    formats, moveout, elevation, nmo, binning, stack, batch, geometry, firstbreak, snr,
+    formats, moveout, elevation, weathering,
+    nmo, binning, stack, batch, geometry, firstbreak, snr,
     shotfit, breakfit, breakline, breakrule, stationfit, filescales
 export taper, sweep, pilot, correlate, vstack, slice, measuregrid, patch, fold, record,
     amplitude, units,
