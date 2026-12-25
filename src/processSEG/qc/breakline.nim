@@ -1,4 +1,5 @@
 ## Fits a one- or two-segment line to a record's first-break picks.
+## Chooses between a doubtful pick and its earlier onset by that line.
 ## Interpolates missing times by position.
 
 import std/[math, tables]
@@ -9,6 +10,10 @@ const
   BendSigmaShare* = 1.1
     ## In `fitBreakLine`'s all-confident-pick support test, the two-segment
     ## residual sigma may be at most this share of the straight line's.
+  EarlierSigmaShare = 1.5
+    # `chooseByLine` takes the line of the earlier onsets when its sigma is at
+    # most this share of the later line's, or of `EarlierSigmaFloorMs`.
+  EarlierSigmaFloorMs = 2.0
 
 func keepsBend(offs, times, confidence: openArray[float64]; use: openArray[bool];
     fit: ShotFit; intercept, slope: float64): bool =
@@ -90,6 +95,80 @@ proc fitBreakLine*(meta: ChunkMeta; picks: openArray[FirstBreakPick];
   {.cast(gcsafe), cast(raises: [ValueError]).}:
     result.trimmed = trimmedModel(offs, times, confidence, fitMask)
   result.fit = last
+
+func isDoubtful(pick, onset: FirstBreakPick): bool {.inline.} =
+  # Two different times and no confidence: what `pickInto` gives a pick behind
+  # an earlier onset. False for a NaN time, so for `noPick()` in either.
+  pick.confidence == 0 and (pick.timeMs < onset.timeMs or onset.timeMs < pick.timeMs)
+
+proc chooseByLine*(meta: ChunkMeta; picks, earlier: var openArray[FirstBreakPick];
+    mask: openArray[bool]; params: FirstBreakParams): int {.gcsafe, raises: [ValueError].} =
+  ## Gives each doubtful pick the one of its two times that the record's line
+  ## supports, and returns the number of traces chosen. `picks` and `earlier`
+  ## are one record's, as the `pickInto` with `earlier` fills them, and must be
+  ## two arrays. `params` are the picker's (`plan.params`). `mask` is that of
+  ## `fitBreakLine`: leave dead and failed rows out of it.
+  ##
+  ## A trace is doubtful when `mask` marks it, its pick has confidence 0 and
+  ## `earlier` holds an onset at another time. No other trace is changed, and no
+  ## pick moves to a time the picker did not find.
+  ##
+  ## `fitBreakLine` fits two lines: one with every doubtful trace on its later
+  ## time, one with every doubtful trace on its earlier time, each with the
+  ## confidence its `snrDb` gives (`confidence(params, snrDb)`). The earlier
+  ## line is taken when it is trusted and its sigma is at most 1.5 times the
+  ## later line's, or 3 ms if that is more or the later line is not trusted.
+  ## Otherwise the later line is taken if it is trusted. Without a line nothing
+  ## changes and the result is 0.
+  ##
+  ## A doubtful trace gets the time nearer the line taken (the later of two
+  ## equally near), if it lies within `max(TrimFloorMs, TrimSigmas * sigma)` of
+  ## it, with the confidence of its own SNR. `earlier` gets the other one, which
+  ## after a choice of the earlier onset is the later pick. A trace with neither
+  ## time that near, or without an offset, stays doubtful.
+  ##
+  ## Wrong when noise before the breaks lines up across the traces as tightly
+  ## as the breaks do: the noise is then chosen, with confidence. The number of
+  ## picks on a line does not count, so noise on part of the traces can do it.
+  ##
+  ## Costs two calls of `fitBreakLine`, and none without a doubtful trace.
+  ## Raises `ValueError` unless all four inputs have the same row count.
+  let n = meta.len
+  if picks.len != n or earlier.len != n or mask.len != n:
+    raise newException(ValueError, "chooseByLine: " & $n & " rows, " & $picks.len &
+      " picks, " & $earlier.len & " earlier onsets, " & $mask.len & " mask entries")
+  result = 0
+  var doubtful: seq[int] = @[]
+  var (late, early) = (@picks, @picks)
+  for i in 0..<n:
+    if mask[i] and isDoubtful(picks[i], earlier[i]):
+      doubtful.add i
+      # By time, not by array: a trace chosen before may have them swapped.
+      if earlier[i].timeMs < picks[i].timeMs: early[i] = earlier[i]
+      else: late[i] = earlier[i]
+      late[i].confidence = confidence(params, late[i].snrDb)
+      early[i].confidence = confidence(params, early[i].snrDb)
+  if doubtful.len > 0:
+    let lateLine = fitBreakLine(meta, late, mask).trimmed
+    let earlyLine = fitBreakLine(meta, early, mask).trimmed
+    # A line that is not trusted has a NaN sigma: as the earlier one it is never
+    # taken, as the later one it leaves the floor (`max` passes over a NaN).
+    let takeEarly =
+      earlyLine.sigmaMs <= EarlierSigmaShare * max(lateLine.sigmaMs, EarlierSigmaFloorMs)
+    if takeEarly or lateLine.trusted:
+      let line = if takeEarly: earlyLine else: lateLine
+      let cut = max(TrimFloorMs, TrimSigmas * line.sigmaMs)
+      for i in doubtful:
+        let earlyOff = abs(early[i].timeMs - line.model[i])
+        let lateOff = abs(late[i].timeMs - line.model[i])
+        if min(earlyOff, lateOff) <= cut: # false for a NaN model time
+          if earlyOff < lateOff:
+            picks[i] = early[i]
+            earlier[i] = late[i]
+          else:
+            picks[i] = late[i]
+            earlier[i] = early[i]
+          inc result
 
 func fillGaps*(times: openArray[float64]; maxGap = 5):
     tuple[times: seq[float64]; filled: int] =
