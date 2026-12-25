@@ -22,9 +22,12 @@ type
   SweepMatchOutcome* = enum
     ## Whether the sweep comparison could be measured, and what stopped it.
     smCannotJudge
-      ## The input says nothing about the sweep: fewer than eight samples, a NaN or
-      ## infinite sample, or amplitudes float32 cannot carry through the correlation or
-      ## the RMS match. The delay is set when only the aligned overlap was unreadable.
+      ## The input says nothing about the sweep: fewer than eight samples, or amplitudes
+      ## float32 cannot carry through the correlation or the RMS match. The delay is set
+      ## when only the aligned overlap was unreadable.
+    smNotFinite
+      ## A NaN or infinite sample on either side: the recording is damaged. No
+      ## measurement is set.
     smNoClearMatch
       ## The search finished without a usable peak: another sweep, or a delay past the search.
     smSilent
@@ -140,8 +143,9 @@ proc measureSweepMatch*[T: float32](reference, recorded: openArray[T]; dtMs: flo
   ## with the original polarity. Phase uses bins within 60 dB of both spectra's peaks.
   ## Raises `ValueError` for different lengths, a non-positive or non-finite interval
   ## or search range, an interval that makes the trace span overflow, or an overlap
-  ## share outside 0..1. Input that cannot be judged (`smCannotJudge`) is reported
-  ## before a silent side.
+  ## share outside 0..1. A NaN or infinite sample (`smNotFinite`) is reported before
+  ## every other outcome, and input that cannot be judged (`smCannotJudge`) before a
+  ## silent side.
   ## Each call builds up to three FFT plans (the search, the overlap's correlation and
   ## its spectra) and allocates its buffers; only `ws` is reused between calls. Each
   ## concurrent caller needs its own `ws`.
@@ -157,7 +161,9 @@ proc measureSweepMatch*[T: float32](reference, recorded: openArray[T]; dtMs: flo
 
   result = SweepMatch()
   let (statsA, statsB) = (traceStats(reference), traceStats(recorded))
-  if n < 8 or not (statsA.maxAbs < Inf and statsB.maxAbs < Inf):
+  if not (statsA.maxAbs < Inf and statsB.maxAbs < Inf):
+    result.outcome = smNotFinite
+  elif n < 8:
     result.outcome = smCannotJudge
   elif statsA.rms == 0 or statsB.rms == 0:
     result.outcome = smSilent

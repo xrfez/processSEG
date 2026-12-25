@@ -335,10 +335,12 @@ reported as zero. Read `outcome` first:
 | `smMeasured` | The overlap was compared. | Everything (`phaseDeg` can still be NaN) |
 | `smNoClearMatch` | The search finished and found no usable peak: the envelope's peak is at the edge of the search or below `NoClearMatch`. It is another sweep, or its delay is past the search. | `envelopePeak` |
 | `smTooLittleOverlap` | The delay was found, but too few samples are left to compare. | Delay, `leftOut`, `envelopePeak` |
+| `smNotFinite` | The recording holds a damaged sample: a NaN or infinite value on either side. Tell the user that. | Nothing |
 | `smSilent` | One side has zero amplitude, over the whole window or over the aligned overlap. | Nothing; for a silent overlap the delay, `leftOut` and `envelopePeak` |
-| `smCannotJudge` | The input says nothing about the sweep, so do not report it as the wrong one: fewer than eight samples, a NaN or infinite sample, or amplitudes too small or too large for the float32 correlation or RMS match. | Nothing; for an unreadable overlap the delay, `leftOut` and `envelopePeak` |
+| `smCannotJudge` | The input says nothing about the sweep, so do not report it as the wrong one: fewer than eight samples, or amplitudes too small or too large for the float32 correlation or RMS match. | Nothing; for an unreadable overlap the delay, `leftOut` and `envelopePeak` |
 
-Input that cannot be judged is reported before a silent side.
+A NaN or infinite sample is reported before every other outcome. Input that cannot be
+judged is reported before a silent side.
 
 The shift is applied with a Kaiser-windowed sinc. The comparison leaves out the samples
 shifted in at the edge, rounding that count up. By default at least half the samples must

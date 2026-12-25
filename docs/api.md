@@ -12031,9 +12031,11 @@ A signed peak of the overlap at or below this sets `SweepMatch.reversed`: the re
 
 ```nim fragment
 SweepMatchOutcome = enum
-  smCannotJudge, ## The input says nothing about the sweep: fewer than eight samples, a NaN or
-                  ## infinite sample, or amplitudes float32 cannot carry through the correlation or
-                  ## the RMS match. The delay is set when only the aligned overlap was unreadable.
+  smCannotJudge, ## The input says nothing about the sweep: fewer than eight samples, or amplitudes
+                  ## float32 cannot carry through the correlation or the RMS match. The delay is set
+                  ## when only the aligned overlap was unreadable.
+  smNotFinite, ## A NaN or infinite sample on either side: the recording is damaged. No
+                ## measurement is set.
   smNoClearMatch,           ## The search finished without a usable peak: another sweep, or a delay past the search.
   smSilent, ## Zero amplitude on at least one side, or on one side of the aligned overlap;
              ## the delay is then set.
@@ -12069,7 +12071,7 @@ proc measureSweepMatch[T: float32](reference, recorded: openArray[T];
                                    maxLagMs = 2000.0; minOverlap = 0.5): SweepMatch
 ```
 
-Measures a recorded sweep against an equal-length reference at the same interval. The symmetric search rounds to the nearest sample and is limited to the trace's lags, with a minimum of one sample either way. A delay requires an interior peak of at least `NoClearMatch`. Delays below 0.01 sample or 1e-12 ms are set to zero. Excludes the ceiling of the absolute delay in samples from the shifted-in end. The comparison needs at least `minOverlap` of the trace and at least two samples. Reversal uses the unscaled overlap; difference and phase use RMS-matched amplitudes with the original polarity. Phase uses bins within 60 dB of both spectra's peaks. Raises `ValueError` for different lengths, a non-positive or non-finite interval or search range, an interval that makes the trace span overflow, or an overlap share outside 0..1. Input that cannot be judged (`smCannotJudge`) is reported before a silent side. Each call builds up to three FFT plans (the search, the overlap's correlation and its spectra) and allocates its buffers; only `ws` is reused between calls. Each concurrent caller needs its own `ws`.
+Measures a recorded sweep against an equal-length reference at the same interval. The symmetric search rounds to the nearest sample and is limited to the trace's lags, with a minimum of one sample either way. A delay requires an interior peak of at least `NoClearMatch`. Delays below 0.01 sample or 1e-12 ms are set to zero. Excludes the ceiling of the absolute delay in samples from the shifted-in end. The comparison needs at least `minOverlap` of the trace and at least two samples. Reversal uses the unscaled overlap; difference and phase use RMS-matched amplitudes with the original polarity. Phase uses bins within 60 dB of both spectra's peaks. Raises `ValueError` for different lengths, a non-positive or non-finite interval or search range, an interval that makes the trace span overflow, or an overlap share outside 0..1. A NaN or infinite sample (`smNotFinite`) is reported before every other outcome, and input that cannot be judged (`smCannotJudge`) before a silent side. Each call builds up to three FFT plans (the search, the overlap's correlation and its spectra) and allocates its buffers; only `ws` is reused between calls. Each concurrent caller needs its own `ws`.
 
 ## processSEG/vibroseis/sweepshape
 

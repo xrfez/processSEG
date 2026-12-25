@@ -5,7 +5,9 @@
 ## factor; the lag bounds, interior-peak and coefficient checks; both zero-delay cutoffs;
 ## the overlap limits, the shifted-in-end selection and the silent-overlap check; the band
 ## floor, the phase gap omission and the signed peak selection; the reversal limit at
-## −0.985 and the default search at 1500 ms.
+## −0.985 and the default search at 1500 ms. For `smNotFinite`: the reference's and the
+## recorded trace's finiteness checks, and that check moved after the eight-sample or the
+## silent-input check.
 
 import std/[assertions, math, random, sequtils]
 import processSEG
@@ -272,16 +274,35 @@ proc main*() =
     doAssert measureSweepMatch(zeros, live, interval, ws).outcome == smSilent, "silent reference"
     doAssert measureSweepMatch(zeros[0..<7], zeros[0..<7], interval, ws).outcome == smCannotJudge,
       "seven silent samples are too few to judge"
+
+  block not_finite:
+    let zeros = newSeq[float32](8)
+    let live = [1'f32, 2, -3, 4, 2, 1, -3, 0]
+    proc damaged(reference, recorded: openArray[float32]; label: string) =
+      sameMatch(measureSweepMatch(reference, recorded, interval, ws),
+        SweepMatch(outcome: smNotFinite), label)
     for bad in [float32(NaN), float32(Inf), float32(NegInf)]:
-      var invalid = live
-      invalid[3] = bad
-      for got in [measureSweepMatch(live, invalid, interval, ws),
-          measureSweepMatch(invalid, live, interval, ws)]:
-        doAssert got.outcome == smCannotJudge and got.envelopePeak.isNaN and
-          got.delayMs.isNaN and got.differencePct.isNaN, "non-finite samples cannot be judged"
-      doAssert measureSweepMatch(zeros, invalid, interval, ws).outcome == smCannotJudge and
-        measureSweepMatch(invalid, zeros, interval, ws).outcome == smCannotJudge,
-        "a non-finite sample is reported before a silent side"
+      for at in [0, 3, 7]:
+        let label = $bad & " at " & $at
+        var invalid = live
+        invalid[at] = bad
+        damaged(live, invalid, label & " in the recorded trace")
+        damaged(invalid, live, label & " in the reference")
+        damaged(invalid, invalid, label & " in both")
+        damaged(zeros, invalid, label & " beside a silent reference")
+        damaged(invalid, zeros, label & " beside a silent recorded trace")
+        for factor in [1e-30, 1e30]:
+          var reference = live
+          var recorded = invalid
+          scale(reference, factor)
+          scale(recorded, factor)
+          damaged(reference, recorded, label & " recorded at " & $factor)
+          damaged(recorded, reference, label & " reference at " & $factor)
+      for n in [1, 7]:
+        var invalid = @live[0..<n]
+        invalid[^1] = bad
+        damaged(live[0..<n], invalid, $bad & " recorded, too short")
+        damaged(invalid, live[0..<n], $bad & " reference, too short")
 
   block unavailable_measurements:
     let flat = [1'f32, 1, 1, 1, 1, 1, 1, 1]
