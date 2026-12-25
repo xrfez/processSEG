@@ -25,7 +25,7 @@ jobs:
       - name: Set up Nim
         uses: jiro4989/setup-nim-action@v2
         with:
-          nim-version: '2.4.0' # the build uses its bundled atlas
+          nim-version: '2.4.4' # the build uses its bundled atlas
 
       - name: Fetch dependencies (Atlas)
         run: atlas rep atlas.lock
@@ -94,7 +94,7 @@ jobs:
       - name: Set up Nim
         uses: jiro4989/setup-nim-action@v2
         with:
-          nim-version: '2.4.0' # the build uses its bundled atlas
+          nim-version: '2.4.4' # the build uses its bundled atlas
 
       - name: Fetch dependencies (Atlas)
         run: atlas rep atlas.lock

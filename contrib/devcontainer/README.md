@@ -3,7 +3,7 @@
 This folder holds a small, self-contained build environment: what the library's CI uses, and
 nothing more. Put it where you need it; here only CI builds it, to run the tests inside.
 
-- `Dockerfile`: Ubuntu 24.04, gcc and clang, and Nim 2.4.0 (the version CI uses) with atlas,
+- `Dockerfile`: Ubuntu 24.04, gcc and clang, and Nim 2.4.4 (the version CI uses) with atlas,
   nimble and nimpretty. The library needs no other system packages.
 - `devcontainer.json`: opens the repository in that container (VS Code, Cursor, or any editor
   that reads devcontainer files) and fetches the dependencies.
@@ -34,5 +34,5 @@ Run these commands in a Unix shell (WSL on Windows).
 
 The image is built and tested on x86-64; it has not been tried on arm64.
 
-Set `--build-arg NIM_VERSION=2.4.2` to build with a different Nim version. Not included: zig (the
+Set `--build-arg NIM_VERSION=2.4.0` to build with a different Nim version. Not included: zig (the
 `zig*` build tasks need it) and clang's compiler-rt (`nim fuzz` needs it).

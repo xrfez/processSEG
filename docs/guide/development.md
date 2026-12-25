@@ -2,9 +2,9 @@
 
 ## Checkout setup
 
-Requires Nim 2.4.0. Dependencies are managed by [Atlas](https://github.com/nim-lang/atlas)
-and pinned in `atlas.lock`; they are checked out into `deps/`, and `nim.cfg` holds the search
-paths Atlas generates for them.
+Requires Nim 2.4.0 or later; CI tests with 2.4.4. Dependencies are managed by
+[Atlas](https://github.com/nim-lang/atlas) and pinned in `atlas.lock`; they are checked out into
+`deps/`, and `nim.cfg` holds the search paths Atlas generates for them.
 
 ```sh
 atlas rep atlas.lock    # fresh clone: check out the pinned dependencies

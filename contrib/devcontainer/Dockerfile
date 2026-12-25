@@ -3,7 +3,7 @@
 # nimpretty. See README.md in this folder.
 FROM ubuntu:24.04
 
-ARG NIM_VERSION=2.4.0
+ARG NIM_VERSION=2.4.4
 ARG USERNAME=dev
 ARG USER_UID=1000
 ARG USER_GID=1000
