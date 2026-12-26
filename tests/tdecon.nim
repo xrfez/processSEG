@@ -5,6 +5,7 @@
 ## (a sum of 80 ms removed the ringing) and with one lag less (82 ms left it). `reused` failed
 ## with operators that only grow, with block sums that are not cleared, and with solver
 ## scratch reserved for an empty block.
+## The lag sweep and the 4 ms ringing check failed with the unqualified millisecond sum rule.
 
 import std/[assertions, math, random]
 import processSEG/core/[mute, rows, types, workspace]
@@ -171,34 +172,68 @@ proc illConditioned() =
     remedy.designInto(blockView, meta, scope, ops, ws)
     doAssert ops.evidence[0].reason == drDesigned, "prewhitening must rescue the solve"
 
-proc ringingSum() =
-  ## Gap plus length must exceed the period by one sample: 80 ms at 2 ms needs 82.
-  const
-    n = 1600
-    period = 40
-  var g = cmpGather[float32](0, [0.0], n, 2)
+func coversRingingLag(gapMs, periodMs, dtMs: float64; reach: int): bool =
+  let k = int(round(periodMs / dtMs))
+  max(1, int(round(gapMs / dtMs))) <= k and k <= reach - 1
+
+proc ringingLags() =
+  const maxMs = 124
+  let windowStart = timeMute(0)
+  # Work in half milliseconds and add half an interval before integer division.
+  for interval in [1, 2, 4, 8]:
+    let dtMs = interval / 2
+    let twiceInterval = 2 * interval
+    for gapMs in 0..maxMs:
+      let firstTap = max(1, (4 * gapMs + interval) div twiceInterval)
+      for lengthMs in 0..maxMs:
+        let tapCount = max(1, (4 * lengthMs + interval) div twiceInterval)
+        let wholeIntervals = (2 * gapMs) mod interval == 0 and
+          (2 * lengthMs) mod interval == 0
+        let spec = predictiveSpec(wpMinimum, gapMs.float64, lengthMs.float64, windowStart)
+        let reach = initDeconPlan(float32, spec, dtMs, 5000).reach
+        for periodMs in 20..120:
+          let tap = (4 * periodMs + interval) div twiceInterval - firstTap
+          let counted = 0 <= tap and tap < tapCount
+          let covered = coversRingingLag(gapMs.float64, periodMs.float64, dtMs, reach)
+          template settings: string =
+            " at dt " & $dtMs & " ms, gap " & $gapMs & " ms, length " & $lengthMs &
+              " ms, period " & $periodMs & " ms"
+          doAssert covered == counted, "lag rule disagrees with tap count" & settings()
+          let plain = wholeIntervals and gapMs <= periodMs and
+            gapMs.float64 + lengthMs.float64 >= periodMs.float64 + dtMs
+          doAssert not plain or counted, "whole-interval rule missed the ringing lag" & settings()
+
+proc ringingSum(dtMs, periodMs, gapMs: float64; lengthsMs: array[2, float64]) =
+  const n = 1600
+  let period = int(round(periodMs / dtMs))
+  var g = cmpGather[float32](0, [0.0], n, dtMs)
   var rng = initRand(284)
   for i in 0..<n:
     g.data[0, i] = rand(rng, -1.0..1.0).float32
     if i >= period:
       g.data[0, i] -= 0.6'f32 * g.data[0, i - period]
-  let meta = initChunkMeta(g.rows, 2)
-  var before, after: array[period + 1, float64]
+  let meta = initChunkMeta(g.rows, dtMs)
+  var before = newSeq[float64](period + 1)
+  var after = newSeq[float64](period + 1)
   autocorrelationInto(rowBlock(g.data).row(0), before)
   var ops: DeconOperators[float32]
   var ws = initWorkspace()
-  for (lengthMs, least, most) in [(24.0, 0.9, 1.1), (26.0, 0.0, 0.1)]:
+  for lengthMs in lengthsMs:
     let output = g.clone()
     let b = rowBlock(output.data)
-    let plan = initDeconPlan(float32, predictiveSpec(wpMinimum, 56, lengthMs, timeMute(0)),
-      2, n)
+    let spec = predictiveSpec(wpMinimum, gapMs, lengthMs, timeMute(0))
+    let plan = initDeconPlan(float32, spec, dtMs, n)
     plan.designInto(b, meta, dsTrace, ops, ws)
     doAssert ops.evidence[0].reason == drDesigned
     ops.apply(b, meta, ws)
     autocorrelationInto(b.row(0), after)
-    let left = abs((after[period] / after[0]) / (before[period] / before[0]))
-    doAssert left >= least and left <= most, "a sum of " & $(56 + lengthMs) &
-      " ms left " & $left & " of the ringing"
+    let normalized = after[period] / after[0]
+    let left = abs(normalized / (before[period] / before[0]))
+    let covered = coversRingingLag(gapMs, periodMs, dtMs, plan.reach)
+    let expected = if covered: 0.0..0.1 else: 0.9..1.1
+    doAssert left in expected, "gap " & $gapMs & " ms and length " & $lengthMs &
+      " ms left " & $left & " of the ringing (autocorrelation " & $normalized & ")"
+    echo "  ", gapMs, " + ", lengthMs, " ms at ", dtMs, " ms, lag ", period, ": ", normalized
 
 proc ringing() =
   const
@@ -525,7 +560,9 @@ proc main*() =
   wavelet[float64]()
   extremeEnergy()
   illConditioned()
-  ringingSum()
+  ringingLags()
+  ringingSum(2, 80, 56, [24.0, 26.0])
+  ringingSum(4, 50, 33, [21.0, 25.0])
   ringing()
   reasons()
   allShort()

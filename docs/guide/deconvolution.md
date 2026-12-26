@@ -70,26 +70,31 @@ the window. Inspect the trace to exclude any strong first arrival from the desig
 Look for recurring peaks or troughs in the autocorrelation to estimate the ringing period.
 
 A zero gap means one sample, the spiking case. For ringing, place a longer gap after the
-main wavelet. The second zero crossing can help judge how long the wavelet lasts. Then
-choose the length so that
+main wavelet. The second zero crossing can help judge how long the wavelet lasts. Enter
+`gapMs` and `lengthMs` as whole sample intervals. A ringing period `P` in ms is covered if
+`gapMs <= P` and `gapMs + lengthMs >= P + dtMs`. The extra interval accounts for the
+last tap, which is one sample before the end of the filter's reach.
 
-`gapMs + lengthMs >= period + dtMs`
+For arbitrary settings, use the lag `k` read from the autocorrelation or estimate it as
+`k = round(P / dtMs)`. The exact rule is `max(1, round(gapMs / dtMs)) <= k <= plan.reach - 1`.
+Round halfway values up. The same millisecond settings can cover different lags at a
+different sample interval.
 
-The extra sample is needed because the largest lag is one sample less than gap plus length.
-A shorter sum leaves part or all of the ringing and still reports `drDesigned`: the reason
-says that an operator was made, not that the ringing is gone. Compare the input and output
-autocorrelations around the period, and check that reflectors still look as expected.
+Suppression requires covering the lag. `drDesigned` means that the solve produced an
+operator. Compare the input and output autocorrelations around the period to see how much
+ringing remains, and check that reflectors still look as expected.
 
 This trace rings every 80 ms, each time with -0.6 of the amplitude before:
 
 ```nim
-import std/random
+import std/[math, random]
 import parseSEG, processSEG
 
 const
   samples = 1600
   dtMs = 2.0
   period = 40 # samples, 80 ms
+  gapMs = 56.0
 
 let keys = [TraceKeys(status: tsLive, t0Ms: 0)]
 let counts = [samples]
@@ -110,17 +115,23 @@ echo "before: ", atPeriod(ringing)
 var ws = initWorkspace()
 for lengthMs in [24.0, 26.0]:
   var data = ringing
-  let spec = predictiveSpec(wpMinimum, gapMs = 56, lengthMs, windowStart = timeMute(0))
+  let spec = predictiveSpec(wpMinimum, gapMs, lengthMs, windowStart = timeMute(0))
   let plan = initDeconPlan(float32, spec, dtMs, samples)
+  let firstLag = max(1, int(round(gapMs / dtMs)))
+  let lastLag = plan.reach - 1
+  doAssert (firstLag <= period and period <= lastLag) == (lengthMs == 26.0)
   plan.deconvolve(rowBlock(data, 1, samples), meta, ws)
-  echo "gap + length = ", 56 + lengthMs, " ms: ", atPeriod(data)
+  echo "lags ", firstLag, " through ", lastLag, ": ", atPeriod(data)
 ```
 
-| | Autocorrelation at 80 ms, over the zero lag |
-|---|---:|
-| Before | -0.571 |
-| `gapMs + lengthMs` = 80 ms | -0.565 |
-| `gapMs + lengthMs` = 82 ms | -0.025 |
+| Gap and length at 2 ms | Lags covered | Autocorrelation at lag 40, over the zero lag |
+|---|---|---:|
+| Before | | -0.571 |
+| 56 ms and 24 ms | 28–39 | -0.565 |
+| 56 ms and 26 ms | 28–40 | -0.025 |
+
+At 4 ms, a period of 50 ms rounds to lag 13. A gap of 33 ms and a length of 21 ms
+cover lags 8–12. A length of 25 ms extends that range through lag 13.
 
 Prewhitening (0.1 percent by default) stabilizes the solve. Increasing it can preserve more
 signal relative to noise at the cost of weaker sharpening.
@@ -137,7 +148,7 @@ the energy left off the spike was about `length / window`:
 |---:|---:|---:|
 | 150 | 1.0 % | 2.8 % |
 | 37.5 | 2.8 % | 5.1 % |
-| 10 | 9.7 % | 26 % |
+| 10 (study result, below the library minimum) | 9.7 % | 26 % |
 
 Use the longest window that holds the same wavelet and ringing. Noise adds to the error.
 
