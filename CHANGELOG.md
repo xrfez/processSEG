@@ -1,6 +1,24 @@
 # Changelog
 
 ## Unreleased
+- `chooseByLine` gives such doubtful picks the one of their two times that the record's
+  first-break line supports, with the confidence of that time's SNR, and leaves the other in
+  `earlier`. It returns a `LineChoice`. Where two good lines disagree the verdict is
+  `lvCompeting` and nothing changes, unless the caller passes `prefer`. It can be wrong, with
+  confidence, when noise before the breaks lines up across the traces and only its line is
+  good. Tried on synthetic records only.
+- `semblanceInto` fills a panel of trial velocities by times with the semblance of a gather
+  after NMO with each velocity: how well it flattens the gather, 0 to 1. A value is NaN unless
+  every time of its window, from time 0 on, has at least `minTraces` traces (8 unless given).
+  `semblancePeaks` lists the panel's maxima as time, velocity and value: in `peaks` those with a
+  judged value, not larger, at the next slower and the next faster trial velocity, and in
+  `unbracketed` the others, with what lies on each side (`SemblanceSide`: a value, the end of the
+  trial velocities, or nothing judged). On a synthetic 30 Hz reflection with 5 % noise,
+  between trials 50 m/s apart, the largest value can sit on a side lobe about 15 ms and 1 to
+  2 % from the event. On 12 such reflections of 48 traces, a window of 10 ms or less with
+  `maxStretch` 0.05 stayed within 4 ms and 0.8 % (for the time), one of 20 to 24 ms with 0.1
+  within 0.6 % and 10 ms (for the velocity); with 24 traces that one was up to 23 ms and 1.8 %
+  off. Tried on synthetic gathers only.
 
 - `processSEG/statics/timeterms` fits source and receiver delays and cell velocities from
   first breaks. Release depends on detecting ambiguity between delay and velocity. On a line
@@ -8,12 +26,14 @@
   `import processSEG` does not export the module.
 - A SEG-Y trace whose transduction unit is NaN now names no quantity, as an unknown unit code
   does; `int` of a NaN was undefined behaviour. Other headers give the same scales as before.
-- A SEG-Y transduction constant whose power of ten alone is subnormal (an exponent below -308)
-  keeps its digits: the exponent is split, and the constant is within two ulps of its decimal
-  value. Ordinary exponents give the same bits as before.
+- A SEG-Y transduction constant keeps its digits when its power of ten is subnormal or rounds to
+  zero (an exponent of -308 or lower), and when it overflows: the exponent is split, and the
+  constant is within two ulps of its decimal value where a float64 holds it. Ordinary exponents
+  give the same bits as before.
 - `$` of a `ScaleGroup` prints a header value with the digits that tell it from its neighbours:
-  two constants that seven digits made alike now print apart. Whole numbers print as before, and
-  a float32 field prints as its float32, not with 17 digits.
+  two constants that seven digits made alike now print apart. Whole numbers print as before when
+  seven digits hold them, else all their digits, and a float32 field prints as its float32, not
+  with 17 digits.
 - Predictive deconvolution designs one operator per trace or per gather and reports the
   design window, residual energy and reasons for skipped rows. Design uses whole traces.
   Reuse stored operators for a zoom window with leading context. Tried on synthetic data only.
@@ -36,12 +56,6 @@
   at 4 ms), and of a few in 200 band-passed, with or without a search window.
 - `pickInto` and `pick`, and `ProcessPool.pickInto`, have forms with `earlier`, which return
   that onset as a pick. `checkPick` has one that checks its length too.
-- `chooseByLine` gives such doubtful picks the one of their two times that the record's
-  first-break line supports, with the confidence of that time's SNR, and leaves the other in
-  `earlier`. It returns a `LineChoice`. Where two good lines disagree the verdict is
-  `lvCompeting` and nothing changes, unless the caller passes `prefer`. It can be wrong, with
-  confidence, when noise before the breaks lines up across the traces and only its line is
-  good. Tried on synthetic records only.
 - `confidence(params, snrDb)` maps an SNR to a pick's confidence.
 - The search adds up to about 20 % to the picking time without a search window, and up to 36 %
   in a guided one (400 traces of 2000 samples). Tried on synthetic traces only.
@@ -60,19 +74,6 @@
   (`smCannotJudge`) apart from a search without a usable peak (`smNoClearMatch`), and
   reports a NaN or infinite sample as `smNotFinite`: a damaged sample in samples as
   recorded, while calibrated samples may instead hold an `unresolved` row, filled with NaN.
-
-- `semblanceInto` fills a panel of trial velocities by times with the semblance of a gather
-  after NMO with each velocity: how well it flattens the gather, 0 to 1. A value is NaN unless
-  every time of its window, from time 0 on, has at least `minTraces` traces (8 unless given).
-  `semblancePeaks` lists the panel's maxima as time, velocity and value: in `peaks` those with a
-  judged value, not larger, at the next slower and the next faster trial velocity, and in
-  `unbracketed` the others, with what lies on each side (`SemblanceSide`: a value, the end of the
-  trial velocities, or nothing judged). On a synthetic 30 Hz reflection with 5 % noise,
-  between trials 50 m/s apart, the largest value can sit on a side lobe about 15 ms and 1 to
-  2 % from the event. On 12 such reflections of 48 traces, a window of 10 ms or less with
-  `maxStretch` 0.05 stayed within 4 ms and 0.8 % (for the time), one of 20 to 24 ms with 0.1
-  within 0.6 % and 10 ms (for the velocity); with 24 traces that one was up to 23 ms and 1.8 %
-  off. Tried on synthetic gathers only.
 
 ## 0.23.0
 
