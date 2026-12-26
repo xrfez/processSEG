@@ -34,7 +34,7 @@ type
 
   StationTerm* = object
     ## Delay of one source or receiver with its evidence.
-    ms*: float64 = NaN      ## Delay in ms, NaN unless resolved.
+    ms*: float64 = NaN      ## Delay in ms, NaN unless resolved. Its constant is the part's.
     rmsMs*: float32 = NaN   ## RMS residual of the kept picks in ms.
     picks*, leftOut*: int32 ## Kept picks and picks rejected by the residual limit.
     part*: int32 = -1       ## Connected part, -1 without a kept pick.
@@ -317,9 +317,11 @@ proc solveTimeTerms*(picks: openArray[TimePick]; sources, receivers, cells: int;
   ## one pick in 10,000 changes sides, or rejection is disabled.
   ##
   ## In each part, the mean resolved source term equals the mean resolved receiver term when both
-  ## exist. Source plus receiver holds within one part. One wild pick between parts can join them
-  ## and move their constants. Velocity is assumed constant within a cell. Azimuths are left to
-  ## the caller. On a line shot from one end the reported delays can be wrong despite a small RMS.
+  ## exist. In a part with resolved terms on one side only, their constant is arbitrary and only
+  ## differences between them hold. Source plus receiver holds within one part. One wild pick
+  ## between parts can join them and move their constants. Velocity is assumed constant within a
+  ## cell. Azimuths are left to the caller. On a line shot from one end the reported delays can be
+  ## wrong despite a small RMS.
   ##
   ## Runs on the calling thread. All buffers are allocated before the first step. Calls `stop`
   ## once before each pass. Bad limits, negative counts, excessive sizes, out-of-range indices and
@@ -387,10 +389,14 @@ proc solveTimeTerms*(picks: openArray[TimePick]; sources, receivers, cells: int;
     reportTerms(result, w, params.minPicks)
 
 func residualMs*(t: TimeTerms; pick: TimePick): float64 {.raises: [].} =
-  ## Pick time minus the solution in ms, or NaN for an unusable pick or an unresolved term or
-  ## velocity. Compare its magnitude with `limitMs` to screen the pick against the final fit.
+  ## Pick time minus the solution in ms. NaN for an unusable pick, an unresolved term or velocity,
+  ## and a source and receiver of different parts, whose constants are unrelated. Compare its
+  ## magnitude with `limitMs` to screen the pick against the final fit. NaN is not a good pick.
   result = NaN
   if indicesIn(pick, t.sources.len, t.receivers.len, t.cells.len) and
       pick.offset >= 0 and pick.offset < Inf and abs(pick.ms) < Inf:
-    result = float64(pick.ms) - (t.sources[pick.source].ms + t.receivers[pick.receiver].ms +
-      float64(pick.offset) * (1000 / t.cells[pick.cell].velocity))
+    let source = t.sources[pick.source]
+    let receiver = t.receivers[pick.receiver]
+    if source.part == receiver.part:
+      result = float64(pick.ms) - (source.ms + receiver.ms +
+        float64(pick.offset) * (1000 / t.cells[pick.cell].velocity))

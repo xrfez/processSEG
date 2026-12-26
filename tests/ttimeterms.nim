@@ -1,7 +1,8 @@
 ## Seen to fail with the step and round limits, pick selection, part centring, input checks,
 ## and stop checks removed in turn, with bare results, and with a buffer allocated per CG step.
 ## `tiltedLine` and `weakTie` failed with a default `toleranceMs` of 0.001 (stations 13.2 ms off,
-## 10 joining picks left out).
+## 10 joining picks left out), `settling` with `div 100` for `div 10_000`, and the residuals between
+## parts with the comparison of `part` removed from `residualMs`.
 
 import std/[assertions, math, random]
 import processSEG/core/types
@@ -183,6 +184,12 @@ proc exact() =
   let separated = bridges.solve(params)
   doAssert separated.parts == 2 and separated.leftOut == 2, "discarded bridges leave two parts"
   doAssert separated.sources[0].leftOut == 2 and separated.receivers[4].leftOut == 2
+  for k in bridges.picks[^2..^1]:
+    doAssert separated.residualMs(k).isNaN, "no residual between parts"
+  # The unrelated constants of the two parts add up to a time that would screen as good.
+  let across = TimePick(source: 0, receiver: 4, offset: 900, ms: float32(separated.sources[0].ms +
+    separated.receivers[4].ms + 900_000 / separated.cells[0].velocity))
+  doAssert separated.residualMs(across).isNaN, "a wild pick between parts is not screened as good"
   let limited = v.solve(TimeTermParams(toleranceMs: 1e-9, maxSteps: 1))
   doAssert not limited.converged and limited.steps == limited.rounds, "step limit missed tolerance"
 
@@ -228,6 +235,18 @@ proc weakTie() =
     "exact joining picks stay in, got " & $joined.leftOut & " left out, " & $joined.parts & " parts"
   for i in blocks.picks.len - joiningPicks..<blocks.picks.len:
     doAssert abs(joined.residualMs(blocks.picks[i])) < 0.1, "joining picks are fitted"
+
+proc settling() =
+  # One station pair at offset 0, so the fit is the mean, with a fixed limit of 6 ms. Round 2 leaves
+  # out all but the zeros, round 3 takes back five picks (one in 200), and only the mean they move
+  # lets the last pick in.
+  var picks = newSeq[TimePick](980)
+  for i in 0..<20: picks.add TimePick(ms: 100)
+  for i in 0..<5: picks.add TimePick(ms: -5.9)
+  picks.add TimePick(ms: -6.01)
+  let t = solveTimeTerms(picks, 1, 1, 1, TimeTermParams(outlierSigmas: 0))
+  doAssert t.converged and t.rounds == 5 and t.kept == 986,
+    "five changes in 985 do not settle a selection, got " & $t.rounds & " rounds"
 
 proc evidence() =
   var picks: seq[TimePick]
@@ -368,6 +387,7 @@ proc main*() =
   evidence()
   invalid()
   cancellation()
+  settling()
   tiltedLine()
   weakTie()
   noisy()

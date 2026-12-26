@@ -4,7 +4,8 @@
 
 - `processSEG/statics/timeterms` fits source and receiver delays and cell velocities from
   first breaks. Release depends on detecting ambiguity between delay and velocity. On a line
-  shot from one end, the fit can be perfect while the delays are wrong.
+  shot from one end, the fit can be perfect while the delays are wrong. Until then
+  `import processSEG` does not export the module.
 
 ## 0.24.0
 
