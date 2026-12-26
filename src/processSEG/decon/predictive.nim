@@ -108,7 +108,7 @@ func requiredMargin*[T](plan: DeconPlan[T]): int {.raises: [].} =
   plan.samples
 
 proc accumulateLags[T: SampleType](x: openArray[T]; anchor: float64;
-    r: var openArray[float64]) {.noinline, raises: [].} =
+    r: var openArray[float64]) {.inline, raises: [].} =
   {.push boundChecks: off, overflowChecks: off.}
   for k in 0..<r.len:
     r[k] += anchor * float64(x[k])

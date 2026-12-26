@@ -476,18 +476,29 @@ traces are 7 %.
 
 2026-12-26, AMD Ryzen 9 3950X (32 threads), Linux/amd64, Nim 2.4.4, GCC 12.2.0.
 Built with `-d:danger --opt:speed --parallelBuild:1` and `-march=x86-64-v3`.
-One-minute load average was 111.41 at the start and 107.85 at the end. The benchmark ran
-in 6.18 s, with peak RSS 48.2 MiB.
+The machine was busy: its one-minute load average was 98.87 at the start and 109.39 at the
+end. One run takes 3.3 s, with peak RSS 48.4 MiB.
 
 `bdecon.nim` uses one thread and reports the best of seven samples. The float32 traces have
 3,000 samples, with a 1,500-sample window for autocorrelation. The isolated kernel timings
 include the 250-coefficient solve. Public design requires at least 2,510 samples in that case.
+Each number below is the median of six runs.
 
 | Coefficients | Gap (samples) | Autocorrelation (µs/trace) | Solve (µs/trace) | Apply (µs/trace) |
 |---|---:|---:|---:|---:|
-| 40 | 1 | 30.27 | 3.98 | 25.72 |
-| 100 | 12 | 65.44 | 19.17 | 40.09 |
-| 250 | 1 | 95.34 | 110.51 | 86.86 |
+| 40 | 1 | 14.59 | 1.94 | 14.93 |
+| 100 | 12 | 31.62 | 10.67 | 31.97 |
+| 250 | 1 | 64.70 | 66.62 | 79.09 |
 
-The public `deconvolve` call took **96.80 ms** (48.40 µs/trace) for a panel of
+The public `deconvolve` call took **71.42 ms** (35.71 µs/trace) for a panel of
 2,000 × 3,000 samples with 40 coefficients per trace.
+
+The loop over the lags is inlined into `autocorrelationInto`. As a call per sample it was
+slower. The two builds ran in turns, six runs each, in the same minute:
+
+| Case | A call per sample | Inlined |
+|---|---:|---:|
+| Autocorrelation, 40 coefficients | 20.16 µs | 14.59 µs |
+| Autocorrelation, 100 coefficients | 36.00 µs | 31.62 µs |
+| Autocorrelation, 250 coefficients | 69.30 µs | 64.70 µs |
+| Panel, 40 coefficients | 83.59 ms | 71.42 ms |

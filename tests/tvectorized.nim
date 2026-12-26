@@ -12,7 +12,9 @@
 ## of uniform(-1e155, 1e155) was 40 infinities, and a constant 1e200
 ## spectrogram read Inf at bin 0.
 ## With vectorization disabled, both predictive deconvolution kernels failed
-## the packed-instruction check for float32 and float64.
+## the packed-instruction check for float32 and float64. `autocorrelationInto`
+## also failed with bound checks on in `accumulateLags`, and with that loop in
+## a call of its own (`noinline`), which made 40 lags 1.4 times slower.
 
 import std/[math, os, osproc, random, strutils, tables]
 import processSEG
@@ -63,8 +65,8 @@ const
   # Non-generic kernels: their symbols carry their own module (and GCC clones
   # such as `.constprop.0` count too).
   moduleKernels = [
-    # Predictive deconvolution: float64 lag sums and sample-type subtracts.
-    ("accumulateLags", "__veckernels"),
+    # Predictive deconvolution: the inlined float64 lag sums, sample-type subtracts.
+    ("autocorrelationInto", "__veckernels"),
     ("subtractPrediction", "__veckernels"),
     # IIR: the recursion across 24 lanes (`mostlyPacked` below).
     ("sosKernel", "ZfilterZiir"),
