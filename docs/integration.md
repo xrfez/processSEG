@@ -231,8 +231,9 @@ All of it arrives through `TraceKeys`; processSEG never reads header bytes itsel
   branch to a single list in any shot order. Use zero-based station indices and assign each
   pick to its source-receiver midpoint cell. Budget the pick list plus `timeTermsMemory`.
   Read the residual RMS and verdicts, and add source and receiver terms within the same
-  `part`. A line shot from one end can give wrong delays even with a perfect fit. Release
-  depends on detecting this ambiguity.
+  `part`. `converged` says that the solve ended
+  by its own rule, not that the delays are right. A line shot from one end can give wrong delays
+  even with a perfect fit. Release depends on detecting this ambiguity.
 - **Changes:** `applySurvey` and `HeaderEditor` writes refresh the stored keys and bump
   `keysRevision(f)`. Anything derived from keys (moveout ticks, bins) records the revision
   it was made from and is recomputed when it changes.

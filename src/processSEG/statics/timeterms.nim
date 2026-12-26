@@ -18,9 +18,15 @@ type
     minPicks*: int = 8            ## Kept picks a station or a cell needs, at least 2.
     outlierFloorMs*: float64 = 6  ## Minimum rejection limit in ms. Inf disables rejection.
     outlierSigmas*: float64 = 2.5 ## Nonnegative finite multiplier of the RMS residual.
-    toleranceMs*: float64 = 0.001 ## Positive finite tolerance on the weighted normal residual.
-    maxRounds*: int = 12          ## Maximum selections, at least 1.
-    maxSteps*: int = 1000         ## Maximum CG steps per round, at least 1.
+    toleranceMs*: float64 = 1e-5
+      ## Positive finite limit on the stopping metric of a round. It says how little the next step
+      ## has left to correct, averaged over all kept picks. It is not the error of the terms. On a
+      ## line many times longer than its spread, a slow tilt of source against receiver terms hardly
+      ## shows in it, nor do a few picks that alone join two large blocks. On a synthetic 200 km
+      ## line with receivers up to 3,000 m ahead and 800 m behind, 0.001 stopped with stations 10 to
+      ## 14 ms off and the default with less than 1 ms.
+    maxRounds*: int = 12 ## Maximum selections, at least 1.
+    maxSteps*: int = 1000 ## Maximum CG steps per round, at least 1.
 
   TermWhy* = enum
     twSolved ## The term is resolved.
@@ -55,8 +61,12 @@ type
     limitMs*: float64 = NaN                ## Limit used to select the final round's picks.
     rmsMs*: float64 = NaN                  ## RMS residual over all kept picks, in ms.
     rounds*, steps*: int                   ## Selections made, and CG steps in all.
-    converged*: bool                       ## Tolerance met and the selection settled.
-    stopped*: bool                         ## The caller stopped the solve. Results are empty.
+    converged*: bool
+      ## `toleranceMs` met and the selection settled. Says that the solve ended by its own rule, not
+      ## that the terms are right. On a long line with a short spread, pick noise alone can tilt
+      ## them by about 1 ms with a perfect `rmsMs`, and a looser `toleranceMs` can leave them 10 ms
+      ## off with `converged` true.
+    stopped*: bool ## The caller stopped the solve. Results are empty.
 
   Work = object
     model, gradient, direction, product, diagonal: seq[float64]

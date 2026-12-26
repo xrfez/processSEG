@@ -1,5 +1,7 @@
 ## Seen to fail with the step and round limits, pick selection, part centring, input checks,
 ## and stop checks removed in turn, with bare results, and with a buffer allocated per CG step.
+## `tiltedLine` and `weakTie` failed with a default `toleranceMs` of 0.001 (stations 13.2 ms off,
+## 10 joining picks left out).
 
 import std/[assertions, math, random]
 import processSEG/core/types
@@ -27,8 +29,8 @@ proc exactSurvey(): Survey =
             offset: float32(x), ms: float32(ms))
 
 proc addNoisyPick(v: var Survey; rng: var Rand; s, r, c: int; offset: float64;
-    wild, late: float64) =
-  var ms = v.sources[s] + v.receivers[r] + offset * v.slowness[c] + rng.gauss(0, 2)
+    wild, late: float64; noise = 2.0) =
+  var ms = v.sources[s] + v.receivers[r] + offset * v.slowness[c] + rng.gauss(0, noise)
   let chance = rng.rand(1.0)
   if chance < wild:
     let sign = if rng.rand(1.0) < 0.5: -1.0 else: 1.0
@@ -71,6 +73,43 @@ proc lineSurvey(cellCount: int): Survey =
       if receiver < 50_000:
         let cell = int((shot + receiver) / 100_000 * float64(cellCount))
         result.addNoisyPick(rng, s, int(receiver / 25), cell, offset, 0.05, 0)
+
+proc longLine(): Survey =
+  # 200 km with 2 cells, sources every 200 m, receivers every 100 m, 600 to 3,000 m ahead and 600
+  # to 800 m behind. No noise, so any error of the terms is an unfinished solve.
+  const length = 200_000.0
+  var rng = initRand(2)
+  for i in 0..<2000: result.receivers.add 38 + 12 * sin(float64(i) / 30) + rng.gauss(0, 4)
+  for i in 0..<1000: result.sources.add 38 + 12 * sin(float64(i) / 15) + rng.gauss(0, 4)
+  result.slowness = @[1000 / 2400, 1000 / 2470]
+  for s in 0..<result.sources.len:
+    let shot = 200 * float64(s) + 50
+    for r in max(0, 2 * s - 8)..min(result.receivers.high, 2 * s + 31):
+      let receiver = 100 * float64(r)
+      let offset = abs(receiver - shot)
+      if offset >= 600 and offset <= (if receiver > shot: 3000.0 else: 800.0):
+        result.addNoisyPick(rng, s, r, int(shot + receiver >= length), offset, 0, 0, noise = 0)
+
+const joiningPicks = 10
+
+proc joinedBlocks(): Survey =
+  # Two blocks of 20 by 20 stations, 200,000 exact picks each, and at the end of the list
+  # `joiningPicks` exact picks between them. Source and receiver means are swapped, so the blocks
+  # solved apart miss the joining picks by about 20 ms.
+  const stations = 20
+  var rng = initRand(7)
+  for i in 0..<2 * stations:
+    result.sources.add (if i < stations: 10.0 else: 30.0) + float64(rng.rand(-64..64)) / 64
+    result.receivers.add (if i < stations: 30.0 else: 10.0) + float64(rng.rand(-64..64)) / 64
+  result.slowness = @[400 / 1024, 427 / 1024]
+  for i in 0..<400_000:
+    let first = if i < 200_000: 0 else: stations
+    result.addNoisyPick(rng, first + rng.rand(stations - 1), first + rng.rand(stations - 1),
+        i mod 2,
+      float64(rng.rand(300..3000)), 0, 0, noise = 0)
+  for i in 0..<joiningPicks:
+    result.addNoisyPick(rng, rng.rand(stations - 1), stations + rng.rand(stations - 1), i mod 2,
+      float64(rng.rand(300..3000)), 0, 0, noise = 0)
 
 proc solve(v: Survey; params = TimeTermParams(); stop: StopCheck = nil): TimeTerms =
   result = solveTimeTerms(v.picks, v.sources.len, v.receivers.len, v.slowness.len, params, stop)
@@ -175,6 +214,20 @@ proc noisy() =
     doAssert fit.converged and line.stationError(fit) < 1, "3000/800 m line under 1 ms"
     let shortFit = line.solve(TimeTermParams(maxRounds: 4, maxSteps: 20))
     doAssert not shortFit.converged and line.stationError(shortFit) > 10, "four short rounds fail"
+
+proc tiltedLine() =
+  let line = longLine()
+  let fit = line.solve()
+  let error = line.stationError(fit)
+  doAssert fit.converged and error < 0.1, "200 km line finished, stations off by " & $error & " ms"
+
+proc weakTie() =
+  let blocks = joinedBlocks()
+  let joined = blocks.solve()
+  doAssert joined.converged and joined.leftOut == 0 and joined.parts == 1,
+    "exact joining picks stay in, got " & $joined.leftOut & " left out, " & $joined.parts & " parts"
+  for i in blocks.picks.len - joiningPicks..<blocks.picks.len:
+    doAssert abs(joined.residualMs(blocks.picks[i])) < 0.1, "joining picks are fitted"
 
 proc evidence() =
   var picks: seq[TimePick]
@@ -315,6 +368,8 @@ proc main*() =
   evidence()
   invalid()
   cancellation()
+  tiltedLine()
+  weakTie()
   noisy()
 
 when isMainModule: main()
