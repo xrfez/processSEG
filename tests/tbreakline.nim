@@ -523,6 +523,22 @@ proc main*() =
           let time = if want == lvEarlier: before.earlier[i] else: before.picks[i]
           doAssert d.picks[i].timeMs == time.timeMs, label & ", row " & $i
 
+  block only_doubtful_rows_can_compete:
+    var d = soundPicks(60)
+    for i in 10..<60: d.mask[i] = false
+    for i in 0..<10:
+      let onset = lineMs(i) - 100
+      d.doubt(i, onset, onset + 6 + 0.03 * 16 * float64(i + 1))
+    let before = d
+    let got = d.choose()
+    doAssert got.verdict == lvEarlier and got.chosen == 10, $got.verdict
+    doAssert abs(got.laterLine.model[59] - got.earlierLine.model[59]) > 12,
+      "the fitted lines separate beyond the doubtful rows"
+    for i in 0..<10:
+      doAssert abs(got.laterLine.model[i] - got.earlierLine.model[i]) <= 12,
+        "the doubtful rows stay within the cut"
+    for i in 10..<60: doAssert sameBits(d, before, i)
+
   block lines_compete_beyond_the_cut:
     # Onsets `gap` ms before the picks, each with its own gaussian scatter. The cut
     # is max(12 ms, 3 sigma) of the line with the smaller sigma.
