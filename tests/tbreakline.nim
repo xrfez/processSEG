@@ -451,7 +451,7 @@ proc main*() =
     let spent = allocsIn:
       got = chooseByLine(meta, d.picks, d.earlier, d.mask, FirstBreakParams())
     doAssert got.chosen == 0 and sameBits(d, before), "only doubtful traces may change"
-    doAssert got.verdict == lvNoDoubt and got.later.sigmaMs.isNaN and got.earlier.sigmaMs.isNaN
+    doAssert got.verdict == lvNoDoubt and got.laterLine.sigmaMs.isNaN and got.earlierLine.sigmaMs.isNaN
     doAssert spent == 0, "no copy and no line without a doubtful trace: " & $spent &
       " allocations"
     var none = soundPicks(0)
@@ -533,12 +533,12 @@ proc main*() =
       for i in 0..<60:
         d.doubt(i, lineMs(i) - gap + rng.gauss(0, early), lineMs(i) + rng.gauss(0, late))
       let got = d.choose()
-      let (a, b) = (got.earlier.sigmaMs, got.later.sigmaMs)
+      let (a, b) = (got.earlierLine.sigmaMs, got.laterLine.sigmaMs)
       doAssert got.verdict == want, $gap & " ms apart: " & $got.verdict & ", sigma " & $a &
         " and " & $b
       if gap == 20:
         for i in 0..<60:
-          doAssert abs(got.later.model[i] - got.earlier.model[i]) <= 3 * max(a, b),
+          doAssert abs(got.laterLine.model[i] - got.earlierLine.model[i]) <= 3 * max(a, b),
             "within the looser line's cut"
 
   block the_callers_word:
@@ -547,8 +547,8 @@ proc main*() =
     let before = d
     let none = d.choose()
     doAssert none.verdict == lvCompeting and none.chosen == 0 and sameBits(d, before)
-    doAssert none.later.used == 60 and none.earlier.used == 60 and none.later.sigmaMs < 1e-9 and
-      none.earlier.sigmaMs < 1e-9 and none.earlier.model[3] < none.later.model[3] - 59
+    doAssert none.laterLine.used == 60 and none.earlierLine.used == 60 and none.laterLine.sigmaMs < 1e-9 and
+      none.earlierLine.sigmaMs < 1e-9 and none.earlierLine.model[3] < none.laterLine.model[3] - 59
     for prefer in [plLater, plEarlier]:
       var e = before
       let got = e.choose(prefer = prefer)
@@ -736,8 +736,8 @@ proc main*() =
     for p in certain.mitems: p.confidence = plan.params.confidence(p.snrDb)
     let got = chooseByLine(meta, d.picks, d.earlier, d.mask, plan.params)
     let (before, after) = (shares(certain, truth).wrong, shares(d.picks, truth).wrong)
-    doAssert got.verdict == lvEarlier and got.earlier.sigmaMs > 30 and got.later.sigmaMs > 60,
-      $got.verdict & " " & $got.earlier.sigmaMs & " " & $got.later.sigmaMs
+    doAssert got.verdict == lvEarlier and got.earlierLine.sigmaMs > 30 and got.laterLine.sigmaMs > 60,
+      $got.verdict & " " & $got.earlierLine.sigmaMs & " " & $got.laterLine.sigmaMs
     doAssert before < 80 and after > 110, $before & " wrong before, " & $after & " after"
 
   block no_brackets:

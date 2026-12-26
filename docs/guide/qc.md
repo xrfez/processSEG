@@ -196,18 +196,22 @@ default windows), and it misses:
 
 A right pick can lose its confidence to noise that looks like an onset: none of 200 lone
 arrivals in a noise of 0.03 without a band-pass (at 2 ms; one or two at 4 ms), a few in 200
-band-passed, with or without a search window.
+band-passed, with or without a search window. With breaks scattered at 6 ms sigma, it also
+happened at 2 and 4 ms.
 
 **Choosing by the record's line.** `chooseByLine(meta, picks, earlier, mask, params)` fits a
 line with the doubtful traces on their later times and one with them on their earlier times,
-and gives each its time on the line it takes ([the rule](../api.md)). Call it on one record,
-after each `pickInto` with `earlier` and before `fitBreakLine`. Its `verdict` is one of four:
+and gives each its time on the line it takes ([the rule](../api.md#choosebyline)). Call it on
+one record, after each `pickInto` with `earlier` and before `fitBreakLine`. Its `verdict` is one of four:
 
 - `lvNoDoubt`: no doubtful trace;
 - `lvNoLine`: no line to go by. Judge the doubtful traces by eye;
 - `lvLater` or `lvEarlier`: that line was taken. Check a record where many picks moved;
 - `lvCompeting`: two good lines disagree and nothing changed. Look at the record; the user may
-  call again with `prefer = plLater` or `plEarlier`. The library takes neither by itself.
+  call again with `prefer = plLater` or `plEarlier`. This choice is final for those arrays:
+  another call with another `prefer` or `plNone` finds `lvNoDoubt` and changes nothing. Keep a
+  copy of `picks` and `earlier` from before the call, or pick again, to change or undo it.
+  The library takes neither line by itself.
 
 20 synthetic records of 120 traces per case (2 ms, no band-pass), confident picks wrong / right
 in %, and the line's median error at the far trace:

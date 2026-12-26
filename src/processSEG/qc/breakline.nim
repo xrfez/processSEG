@@ -34,7 +34,7 @@ type
     ## The result of `chooseByLine`.
     verdict*: LineVerdict
     chosen*: int ## The doubtful traces that were given a time.
-    later*, earlier*: Trimmed
+    laterLine*, earlierLine*: Trimmed
       ## The line with every doubtful trace on its later time, and on its earlier
       ## time: the picks it keeps (`kept`, `used`), its `sigmaMs` and its times
       ## (`model`). Empty with a NaN sigma under `lvNoDoubt`.
@@ -172,8 +172,11 @@ proc chooseByLine*(meta: ChunkMeta; picks, earlier: var openArray[FirstBreakPick
   ## `earlier` gets the other time, which after a choice of the earlier onset is
   ## the later pick. Every other trace stays doubtful, as one without an offset.
   ##
-  ## A second call may judge the traces the first left, by other lines. Where
-  ## two lines compete the result can depend on the order of the rows.
+  ## A choice is final for these arrays. After a line is taken, another call
+  ## with a different `prefer` or `plNone` finds `lvNoDoubt` and changes nothing.
+  ## Keep copies of `picks` and `earlier` before the call, or pick again, to
+  ## change or undo a choice. Where two lines compete the result can depend on
+  ## the order of the rows.
   ##
   ## Wrong when noise before the breaks lines up across the traces and only its
   ## line is tight: the noise is then chosen, with confidence.
@@ -184,8 +187,8 @@ proc chooseByLine*(meta: ChunkMeta; picks, earlier: var openArray[FirstBreakPick
   if picks.len != n or earlier.len != n or mask.len != n:
     raise newException(ValueError, "chooseByLine: " & $n & " rows, " & $picks.len &
       " picks, " & $earlier.len & " earlier onsets, " & $mask.len & " mask entries")
-  result = LineChoice(verdict: lvNoDoubt, later: Trimmed(sigmaMs: NaN),
-    earlier: Trimmed(sigmaMs: NaN))
+  result = LineChoice(verdict: lvNoDoubt, laterLine: Trimmed(sigmaMs: NaN),
+    earlierLine: Trimmed(sigmaMs: NaN))
   var doubtful: seq[int] = @[]
   var laterPicks, earlierPicks: seq[FirstBreakPick] = @[]
   for i in 0..<n:
@@ -198,24 +201,24 @@ proc chooseByLine*(meta: ChunkMeta; picks, earlier: var openArray[FirstBreakPick
       laterPicks[i].confidence = confidence(params, laterPicks[i].snrDb)
       earlierPicks[i].confidence = confidence(params, earlierPicks[i].snrDb)
   if doubtful.len > 0:
-    result.later = fitBreakLine(meta, laterPicks, mask).trimmed
-    result.earlier = fitBreakLine(meta, earlierPicks, mask).trimmed
-    let earlierTight = isTight(result.earlier, result.later)
+    result.laterLine = fitBreakLine(meta, laterPicks, mask).trimmed
+    result.earlierLine = fitBreakLine(meta, earlierPicks, mask).trimmed
+    let earlierTight = isTight(result.earlierLine, result.laterLine)
     result.verdict =
-      if earlierTight and isTight(result.later, result.earlier) and
-          areApart(result.later, result.earlier, doubtful): lvCompeting
+      if earlierTight and isTight(result.laterLine, result.earlierLine) and
+          areApart(result.laterLine, result.earlierLine, doubtful): lvCompeting
       elif earlierTight: lvEarlier
-      elif result.later.trusted: lvLater
+      elif result.laterLine.trusted: lvLater
       else: lvNoLine
     let takeEarlier = result.verdict == lvEarlier or
       (result.verdict == lvCompeting and prefer == plEarlier)
     let takeLater = result.verdict == lvLater or
       (result.verdict == lvCompeting and prefer == plLater)
     if takeEarlier or takeLater:
-      let sigma = if takeEarlier: result.earlier.sigmaMs else: result.later.sigmaMs
+      let sigma = if takeEarlier: result.earlierLine.sigmaMs else: result.laterLine.sigmaMs
       let cut = max(TrimFloorMs, TrimSigmas * sigma)
       for i in doubtful:
-        let model = if takeEarlier: result.earlier.model[i] else: result.later.model[i]
+        let model = if takeEarlier: result.earlierLine.model[i] else: result.laterLine.model[i]
         let earlierOff = abs(earlierPicks[i].timeMs - model)
         let laterOff = abs(laterPicks[i].timeMs - model)
         if min(earlierOff, laterOff) <= cut: # false for a NaN model time

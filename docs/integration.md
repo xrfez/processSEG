@@ -829,15 +829,16 @@ processSEG's QC modules score this automatically (experimental for land data):
   each record after every `pickInto` with `earlier` (the unguided pass and the guided one),
   before `fitBreakLine`, `fitShot` and `applyRule`, with the mask `fitBreakLine` gets. It
   returns a `LineChoice`: the `verdict`, the number of traces `chosen`, and both lines
-  (`later`, `earlier`: `model`, `kept`, `used`, `sigmaMs`). Show a chosen pick as any other,
+  (`laterLine`, `earlierLine`: `model`, `kept`, `used`, `sigmaMs`). Show a chosen pick as any other,
   with the time in `earlier[row]` as the one not chosen: it is the later one when
   `earlier[row].timeMs > picks[row].timeMs`. A pick that still has confidence 0 and an
   `earlier[row].col >= 0` stays "cannot judge", with both times.
   On `lvCompeting` nothing has changed: show "two lines compete" for the record, draw
-  `later.model` and `earlier.model` with their `used` and `sigmaMs`, and offer "take the later"
-  and "take the earlier". Call again on the same arrays with `prefer = plLater` or `plEarlier`
-  (the default is `plNone`); the verdict stays `lvCompeting`. The choice is the user's, for this
-  record and this picking pass: do not carry it to another record.
+  `laterLine.model` and `earlierLine.model` with their `used` and `sigmaMs`, and offer "take the
+  later" and "take the earlier". The choice is final for those arrays: a later call with another
+  `prefer` or `plNone` finds `lvNoDoubt` and changes nothing. Keep copies of `picks` and `earlier`
+  from before the call, or pick again, to change or undo the choice. The choice is the user's, for
+  this record and this picking pass: do not carry it to another record.
   To tell the user which traces were chosen, note the doubtful rows before the call. It can
   choose wrongly, with confidence ([First breaks](guide/qc.md#first-breaks)). It costs two
   calls of `fitBreakLine`, 7 to 13 ms on a record of 120 traces (one thread, -d:release, a
