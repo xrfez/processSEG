@@ -112,14 +112,32 @@ correcting a cropped trace. On synthetic white noise, a trace cropped with that 
 had an rms error of 0.4 to 2.3 % with a 40 dB limit, up to 3.9 % from 1 Hz with no limit,
 and under 0.5 % with twice the context. A single short window can be further off.
 
+## Predictive deconvolution
+
+`deconOp(spec)` designs one prediction filter per live trace from the samples at that step
+in the flow. If design is refused, the step leaves the row as it arrived. Serial and pool
+processing use the same per-trace design. `compile` validates the specification for the
+interval and record length, including the refusal of spiking on zero-phase data.
+
+Decode whole traces before applying a flow with deconvolution, even for a zoomed view.
+`flow.requiredMargin(dtMs, recordSamples = traceLen)` and the compiled plan's margin both
+give `traceLen`. Compile for that width, apply, then draw the displayed columns. Applying a
+sample window raises `ValueError` before the flow changes any samples.
+
+To process zoom windows with saved operators, call `designInto` once on the whole traces
+at the input of the deconvolution step. Keep the row order and sample interval. Decode
+`reach - 1` samples of leading context, apply the saved operators, and discard the
+leading context. This path also gives you the per-row design evidence. See the
+[predictive deconvolution guide](deconvolution.md).
+
 ## Zoom windows
 
 Filters, geophone correction and AGC need context beyond the samples on screen.
 `requiredMargin` gives the total context in samples on each side, and `decodeWindow`
 widens the shown range by it, clamped to the trace. The
 `Pipeline` gives the margin without compiling, so you can size the decode before building
-the plan for the window's width; a plan also takes any block narrower than its
-`samples`, so one compiled for whole traces works on a window too.
+the plan for the window's width. Flows without deconvolution also take blocks narrower
+than `plan.samples`, so a plan compiled for whole traces works on a window too.
 
 ```nim
 import std/math

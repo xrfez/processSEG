@@ -59,8 +59,27 @@ ops.apply(b, meta, ws)
 `dsTrace` estimates one operator per row. `dsBlock` estimates one from the mean of the
 eligible rows' normalized autocorrelations, giving each row equal weight. This can reduce
 operator variation for short, noisy windows when the wavelet is similar across the gather.
-`deconvolve` combines trace-by-trace design and apply in place. Use `designInto` to retain the
-evidence.
+`deconvolve` combines trace-by-trace design and apply in place. Reserve `plan.workspaceSize`
+before running it to avoid growing the workspace during apply. Use `designInto` to retain
+the evidence.
+
+## In a processing flow
+
+On the synthetic input above, replace the final `ops.apply` call with a flow that
+deconvolves each row and then filters it.
+
+```nim fragment
+let flow = initPipeline([deconOp(spec),
+  bandPassOp(Corners(f1: 5, f2: 10, f3: 60, f4: 80))])
+let compiled = flow.compile(float32, dtMs, samples)
+ws.reserve(compiled)
+compiled.apply(b, meta, ws)
+```
+
+`deconOp` uses whole traces and designs from the data that reaches the step. To inspect
+the design evidence, call `designInto` with `dsTrace` on that same input. The
+[pipeline guide](pipelines.md#predictive-deconvolution) describes whole-trace decoding
+and using stored operators for zoom windows.
 
 ## Choose the window, gap and length
 

@@ -1,9 +1,12 @@
-## Time the production deconvolution kernels and one panel on a single thread.
+## Time the production kernels and panel deconvolution, serial and pooled.
 ## Reset in-place input outside the timed apply and panel runs.
 
 import std/[monotimes, random, strutils, times]
 import benchutil
 from parseSEG import TraceKeys, rowsOf, tsLive
+from ../src/processSEG/decon/predictive as decon import nil
+from ../src/processSEG/pipeline import initPipeline, deconOp, compile, workspaceSize, apply
+from ../src/processSEG/core/pool import newProcessPool, apply
 include ../src/processSEG/decon/predictive
 
 const
@@ -71,18 +74,36 @@ proc panel(rng: var Rand) =
   let headers = keysAndCounts(traces)
   let meta = initChunkMeta(rowsOf(headers.keys, headers.counts), 2)
   let b = rowBlock(output, traces, columns)
-  let spec = predictiveSpec(wpMinimum, 0, 80, timeMute(0), windowSamples * 2)
-  let plan = initDeconPlan(float32, spec, 2, columns)
+  let spec = decon.predictiveSpec(decon.wpMinimum, 0, 80, timeMute(0), windowSamples * 2)
+  let plan = decon.initDeconPlan(float32, spec, 2, columns)
+  let flow = initPipeline([deconOp(spec)]).compile(float32, 2, columns)
   var ws = initWorkspace()
-  for j in 0..<x.len:
-    output[j] = x[j]
-  plan.deconvolve(b, meta, ws)
-  let total = timed(1, (for j in 0..<x.len: output[j] = x[j])):
-    plan.deconvolve(b, meta, ws)
+  ws.reserve(flow.workspaceSize)
+  template reset() =
+    for j in 0..<x.len:
+      output[j] = x[j]
+  reset()
+  decon.deconvolve(plan, b, meta, ws)
+  let standalone = timed(1, reset()):
+    decon.deconvolve(plan, b, meta, ws)
   doAssert output[^1] != x[^1]
-  echo traces, " x ", columns, ", 40 coefficients: ",
-    formatFloat(total / 1000, ffDecimal, 2), " ms panel, ",
-    formatFloat(total / traces, ffDecimal, 2), " us per trace"
+  let last = output[^1]
+  reset()
+  flow.apply(b, meta, ws)
+  let serial = timed(1, reset()):
+    flow.apply(b, meta, ws)
+  doAssert output[^1] == last
+  let pool = newProcessPool(4)
+  reset()
+  pool.apply(flow, b, meta)
+  let parallel = timed(1, reset()):
+    pool.apply(flow, b, meta)
+  doAssert output[^1] == last
+  echo traces, " x ", columns, ", 40 coefficients"
+  for (name, total) in [("deconvolve", standalone), ("pipeline, 1 thread", serial),
+      ("pipeline, 4 workers", parallel)]:
+    echo name, ": ", formatFloat(total / 1000, ffDecimal, 2), " ms panel, ",
+      formatFloat(total / traces, ffDecimal, 2), " us per trace"
 
 when isMainModule:
   printHeader("Predictive deconvolution, float32, best of seven")

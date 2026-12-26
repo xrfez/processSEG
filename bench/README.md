@@ -517,3 +517,21 @@ load ranges were 33.20–35.51, 33.98–34.45 and 34.49–34.64.
 
 Each cell gives the median of the five run medians and their range. This workload
 includes swapped picks, so the wide comparison can call the five-place check.
+
+### Predictive deconvolution in a pipeline
+
+2026-12-26, AMD Ryzen 9 3950X (32 threads), Linux/amd64, Nim 2.4.4, GCC 12.2.0.
+Built with `-d:danger --opt:speed --parallelBuild:1` and `-march=x86-64-v3`.
+The one-minute load average ranged from 67.98 to 81.43 at the run boundaries
+(72.62 at the start, 67.98 at the end). Each run took 3.2–26.8 s.
+
+`bdecon.nim` times a 2,000 × 3,000 float32 panel with 40 coefficients, a one-sample gap
+and a 1,500-sample design window. Each path runs in place with warmed workspaces. The
+timings exclude resetting the input, compiling the plan and starting the pool. Each
+run takes the best of seven timings. The table gives the median and range across six runs.
+
+| Path | Median (ms/panel) | Range (ms/panel) |
+|---|---:|---:|
+| `deconvolve`, 1 thread | 60.65 | 48.74–72.71 |
+| `deconOp`, 1 thread | 53.26 | 49.19–70.20 |
+| `deconOp`, 4 workers | 19.09 | 16.75–38.97 |

@@ -312,9 +312,9 @@ flow[2].agc.windowMs = 300                # a slider moved: edit the op, recompi
   operation (each tile is copied just before its first op), never a separate pass. `dst`
   is not resized: allocate it once per cached chunk. A batch job with no raw cache works in place.
 - **Recompiling is cheap** (microseconds to a few ms), so the viewer can recompile on every
-  slider event. A plan takes any block up to `plan.samples` wide, so a zoom window needs
-  no recompile; one compiled for the window's width runs smaller FFTs. Compile that one
-  with the record's length beside it, `flow.compile(float32, dtMs, samples = cols,
+  slider event. A plan without deconvolution takes any block up to `plan.samples` wide,
+  so a zoom window needs no recompile. Compiling for the window's width runs smaller FFTs.
+  Supply the record length in `flow.compile(float32, dtMs, samples = cols,
   recordSamples = traceLen)`: a gain curve is tabulated on the trace's time axis, and a
   table made for the first `cols` samples does not reach a window further down (off its
   table the curve is still right, but 4 times slower for a block of rows with one time
@@ -369,7 +369,8 @@ flow[2].agc.windowMs = 300                # a slider moved: edit the op, recompi
 Filters, geophone correction and AGC need context beyond the samples on screen. A zoomed
 view that decodes only samples `a..b` would show edge artefacts at both ends of the window.
 
-- `plan.requiredMargin` gives the extra samples to decode on each side: the sum of the
+- For a flow without deconvolution, `plan.requiredMargin` gives the extra samples to
+  decode on each side: the sum of the
   filters' impulse-response lengths, the geophone corrections' margins (2.4 cycles at the
   lowest frequency) and the half AGC windows. `flow.requiredMargin(dtMs)` gives the same
   number from the `Pipeline` without compiling it.
@@ -379,8 +380,15 @@ view that decodes only samples `a..b` would show edge artefacts at both ends of 
   and are outside its live length), builds the meta (`chunkMeta(c)` picks up
   `c.firstSample`), processes, and draws columns `a − w.a .. b − w.a`.
 
-For predictive deconvolution, call `DeconPlan.designInto` on whole traces. Keep the
-`DeconOperators` and display their per-row evidence beside the result. To redraw a zoom
+For a flow with `deconOp`, pass the record length to
+`flow.requiredMargin(dtMs, recordSamples = traceLen)`. The margin is `traceLen`, so
+`decodeWindow` returns the whole record. Compile for that width, apply the flow, and
+draw the displayed columns. Serial and pool apply validate the whole-trace requirement
+before changing any samples.
+
+For per-row evidence, call `DeconPlan.designInto` with `dsTrace` on the whole traces
+at the input to the step. Keep the `DeconOperators` and display their evidence beside
+the result. To redraw a zoom
 window, decode `plan.reach - 1` extra samples before the displayed interval, or as many as
 exist before it at the trace start. Keep the row order and sample interval from design.
 Pass the window's actual `firstSample` in
@@ -407,8 +415,8 @@ allow: on white noise the first half impulse length is within 4 % (low-cut 2–4
 whatever the data; the IIR filters follow the same rule, starting from rest instead of
 from a steady state.)
 
-In a pipeline a filter is `filterOp(lowCut(0.5, 1))` (or `iirOp(butterLowCut(1))`), and
-`plan.requiredMargin` sums the margins of all its ops. A filter also runs on its own:
+In a pipeline a filter is `filterOp(lowCut(0.5, 1))` (or `iirOp(butterLowCut(1))`).
+A filter also runs on its own.
 
 ```nim
 let plan = initFilterPlan(float32, lowCut(0.5, 1), dtMs = 2, samples = 2001)
@@ -502,16 +510,17 @@ For the viewer:
   trace: 2-5 µs per trace in a release build (20 ms for the 3957-trace Rev 3 shot of the
   example files, `tests/tfilescales.nim`). Fill it when a chunk enters the cache, not per
   frame.
-- **Per panel**, put `calibrateOp(cal)` first in the panel's flow; `compile` refuses it after
-  any op that changes amplitudes, so gain, AGC, normalization, `polarityOp`, statistics and
-  QC on the output all see physical values. Only the panel's traces are processed, as for
+- **Per panel**, put `calibrateOp(cal)` first in the panel's flow. `compile` refuses it after
+  gain, AGC, normalization, scale, clipping, gain curves or deconvolution. Statistics and
+  QC on calibrated output see physical values. Only the panel's traces are processed, as for
   any op. A table edit is a recompile (the rules are indexed in microseconds) and a
   reprocess of the panel's processed buffers (a new `generation`); the raw cache and its
   columns stay valid. Cost: a 2000 × 2001 float32 panel converts in about 1.4 ms `src →
   dst` on one thread (0.8 ms in place, the memory baseline), its rows' rules resolved
   included (bench/README, "Calibration").
-- **Labels**: `plan.amplitudeUnits` is `paCalibrated` when nothing after the calibration
-  changes amplitudes, `paRelative` after a gain, `paRecorded` without one. For calibrated
+- **Labels** `plan.amplitudeUnits` gives `paCalibrated` when the flow ends with calibrated
+  amplitudes, `paRelative` after a change such as gain or deconvolution, and `paRecorded`
+  for recorded values. For calibrated
   output, `initCalibrationPlan(flow[0].calibration).resolveInto(meta, rows)` gives each row
   its unit (V, m/s, m/s², Pa or recorded), its factor, where each factor came from, and the
   counts of unresolved rows, conflicts and sensor-type mismatches to warn about. It touches
@@ -1176,7 +1185,7 @@ measurements. A `minValue` of 0.7 still lets noise in; set it above the measured
    each with its own `Workspace` and `reserve(plan)`.) Apply fixed or normalized gain as a
    shader uniform from `traceStatsInto` or `panelStats` (or `panelFactor`), if the GPU
    is used.
-6. For zoom windows, decode `decodeWindow(shown, flow.requiredMargin(dtMs), traceLen)`
+6. For zoom windows, decode `decodeWindow(shown, flow.requiredMargin(dtMs, traceLen), traceLen)`
    (the prefetcher's `firstSample` and `cols`; `chunkMeta(c)` picks up `c.firstSample`),
    process, and draw the shown columns. See "Sample windows" for what the margin promises.
 7. For overlays, fill moveout columns with `moveoutColumnsInto(meta, curve, ticks)`, tag

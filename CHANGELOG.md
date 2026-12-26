@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `deconOp(spec)` brings per-trace predictive deconvolution into processing flows. Pass the
+  record length to `flow.requiredMargin` to decode whole traces. When design is refused for
+  a row, the flow passes its samples from the preceding step to the next one.
+
 ## 0.26.0
 
 - Built and tested with Nim 2.4.4 and against parseSEG 0.33.0 (the lock moved from 0.32.0).
