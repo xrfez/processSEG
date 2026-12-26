@@ -11,6 +11,9 @@
 - A SEG-Y transduction constant whose power of ten alone is subnormal (an exponent below -308)
   keeps its digits: the exponent is split, and the constant is within two ulps of its decimal
   value. Ordinary exponents give the same bits as before.
+- `$` of a `ScaleGroup` prints a header value with the digits that tell it from its neighbours:
+  two constants that seven digits made alike now print apart. Whole numbers print as before, and
+  a float32 field prints as its float32, not with 17 digits.
 
 ## 0.24.0
 

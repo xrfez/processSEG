@@ -495,6 +495,42 @@ proc main*() =
       doAssert s[0].descale.isNaN and s[0].sensitivity.isNaN
       f.close()
 
+  block scale_group_text:
+    # The header values of `$ ScaleGroup` read back as the same number: a
+    # float32 field as its float32, every other value as its float64.
+    func valueText(v: float64, name: string): string =
+      let g = ScaleGroup(count: 1, channelSet: -1, fields: @[(name, v)], scale: initFileScale())
+      let text = $g
+      let first = text.find(" = ") + 3
+      result = text[first ..< text.find(" → ", first)]
+
+    var failures: seq[string] = @[]
+    const float64Name = "trace.DESCALING_FACTOR"
+    const float32Name = "cs.descaleMultiplier"
+    for v in [1.2345678, 1.2345679, 12345678.0, 9.5367431640625e-07, 0.1, 10.0, -10.0,
+        1e7, 1.0 / 3.0, pow(2.0, -30.0), Inf, -Inf]:
+      let text = valueText(v, float64Name)
+      if parseFloat(text) != v: failures.add "float64 " & $v & " printed as " & text
+    for v in [1.2345678'f32, 1.2345679'f32, 12345678'f32, 0.1'f32, 10'f32, 1e-3'f32, 3e38'f32]:
+      let text = valueText(float64(v), float32Name)
+      if float32(parseFloat(text)) != v: failures.add "float32 " & $v & " printed as " & text
+    if valueText(1.2345678, float64Name) != "1.2345678":
+      failures.add "1.2345678 printed as " & valueText(1.2345678, float64Name)
+    if valueText(float64(1.2345678'f32), float32Name) != "1.2345678":
+      failures.add "a float32 1.2345678 printed as " &
+        valueText(float64(1.2345678'f32), float32Name)
+    if valueText(12345678.0, float64Name) != "12345678":
+      failures.add "12345678 printed as " & valueText(12345678.0, float64Name)
+    if valueText(10.0, float64Name) != "10" or valueText(-10.0, float64Name) != "-10":
+      failures.add "whole numbers no longer print as before"
+    # A whole number that seven digits tell apart prints as before, in either kind.
+    for name in [float64Name, float32Name]:
+      if valueText(1e7, name) != "1.000000e+07":
+        failures.add name & " 1e7 printed as " & valueText(1e7, name)
+    if valueText(NaN, float64Name) != "none":
+      failures.add "NaN printed as " & valueText(NaN, float64Name)
+    doAssert failures.len == 0, failures.join("\n")
+
   block cost_of_a_rev3_column:
     # The Sensor Info block is read through parseSEG's header listing: measure
     # it on a record of 2000 geophones.

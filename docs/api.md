@@ -4169,7 +4169,7 @@ Raises ValueError, IOError, SegTruncatedError.
 func `$`(g: ScaleGroup): string
 ```
 
-Formats the traces, channel set, header values, scale and any reason the scale is unset on one line, e.g. `"3 traces from 1, channel set 1: cs.mpFactor = -10, ext1.sensorType = 2 → 9.76562e-07 V/count, no sensitivity"`.
+Formats the traces, channel set, header values, scale and any reason the scale is unset on one line, e.g. `"3 traces from 1, channel set 1: cs.mpFactor = -10, ext1.sensorType = 2 → 9.76562e-07 V/count, no sensitivity"`. A header value prints with the digits that tell it from its neighbours.
 
 Raises nothing.
 

@@ -58,7 +58,7 @@
 ## SEG-Y bytes 119-124 (gain type, instrument gain constant and initial gain
 ## in dB), SEG-2 FIXED_GAIN, and the SEG-D format code.
 
-import std/[math, options, strutils, tables]
+import std/[math, options, parseutils, strutils, tables]
 import parseSEG
 import core/units
 
@@ -325,16 +325,31 @@ proc scaleReport*(f: SeismicFile): seq[ScaleGroup] =
   ## `scaleReport` of every trace of the file.
   f.scaleReport(0 ..< f.len)
 
+# The header values parseSEG holds as float32 (segd/rev3.nim).
+const float32Fields = ["cs.descaleMultiplier", "sensorInfo.sensorSensitivity"]
+
+func headerValueText(v: float64, float32Field: bool): string =
+  # Seven digits while they read back as the same number, so whole numbers print
+  # as before; else the shortest text that does, as a float32 for a float32 field.
+  result = formatFloat(v, ffDefault, 7)
+  var back = NaN # stays NaN if the text does not parse
+  discard parseFloat(result, back)
+  if float32Field:
+    if float32(back) != float32(v): result = $float32(v)
+  elif back != v:
+    result = $v
+
 func `$`*(g: ScaleGroup): string =
   ## Formats the traces, channel set, header values, scale and any reason
   ## the scale is unset on one line, e.g. `"3 traces from 1, channel set 1: cs.mpFactor = -10,
-  ## ext1.sensorType = 2 → 9.76562e-07 V/count, no sensitivity"`.
+  ## ext1.sensorType = 2 → 9.76562e-07 V/count, no sensitivity"`. A header value prints
+  ## with the digits that tell it from its neighbours.
   result = $g.count & (if g.count == 1: " trace" else: " traces") & " from " & $g.first
   if g.channelSet >= 0: result.add ", channel set " & $g.channelSet
   result.add ": "
   var parts: seq[string]
   for (name, v) in g.fields:
-    var text = (if v.isNaN: "none" else: formatFloat(v, ffDefault, 7))
+    var text = (if v.isNaN: "none" else: headerValueText(v, name in float32Fields))
     if '.' in text and 'e' notin text:
       text.trimZeros()
       if text.endsWith('.'): text.setLen(text.len - 1)
