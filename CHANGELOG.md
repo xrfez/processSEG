@@ -1,12 +1,13 @@
 # Changelog
 
 ## Unreleased
-- `chooseByLine` gives such doubtful picks the one of their two times that the record's
-  first-break line supports, with the confidence of that time's SNR, and leaves the other in
-  `earlier`. It returns a `LineChoice`. Where two good lines disagree the verdict is
-  `lvCompeting` and nothing changes, unless the caller passes `prefer`. It can be wrong, with
-  confidence, when noise before the breaks lines up across the traces and only its line is
-  good. Tried on synthetic records only.
+
+- `chooseByLine` gives doubtful first-break picks (confidence 0 and an earlier onset, new in
+  0.24.0) the one of their two times that the record's first-break line supports, with the
+  confidence of that time's SNR, and leaves the other in `earlier`. It returns a `LineChoice`.
+  Where two good lines disagree the verdict is `lvCompeting` and nothing changes, unless the
+  caller passes `prefer`. It can be wrong, with confidence, when noise before the breaks lines
+  up across the traces and only its line is good. Tried on synthetic records only.
 - `semblanceInto` fills a panel of trial velocities by times with the semblance of a gather
   after NMO with each velocity: how well it flattens the gather, 0 to 1. A value is NaN unless
   every time of its window, from time 0 on, has at least `minTraces` traces (8 unless given).
@@ -19,7 +20,6 @@
   `maxStretch` 0.05 stayed within 4 ms and 0.8 % (for the time), one of 20 to 24 ms with 0.1
   within 0.6 % and 10 ms (for the velocity); with 24 traces that one was up to 23 ms and 1.8 %
   off. Tried on synthetic gathers only.
-
 - `processSEG/statics/timeterms` fits source and receiver delays and cell velocities from
   first breaks. Release depends on detecting ambiguity between delay and velocity. On a line
   shot from one end, the fit can be perfect while the delays are wrong. Until then
