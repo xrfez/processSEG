@@ -434,6 +434,7 @@ proc peaks() =
     # trial next to that end may still be the event's, and is not judged by the 3 %
     # above: 24 traces to 2600 m, 10 ms and 0.05, noise draw 38 gives one at 3971 m/s,
     # 14 ms after the event at 1170 ms.
+    # a documented limit: drop this case if the choice changes
     var edge = cmpGather[float32](0, spread(24, 80, 2600), 1000, dt)
     edge.noise(0.05, 38)
     edge.addHyperbola(1170, 4150, freqHz = 30)

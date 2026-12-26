@@ -1111,6 +1111,11 @@ The viewer does not build these itself. Each call fills a buffer the viewer alre
 | Shift a trace by whole samples, length kept | `timeShift` or `timeShiftInto`. `shift` is a whole number of samples; `wholeSamples` snaps milliseconds (round to nearest, ties away from zero). What leaves one end is clipped; the vacated end is zeros. `shiftSamples` remains the interpolator statics and LMO use |
 | Peak at N ms | `timeShift` the trace later by N snapped to a sample (`wholeSamples(-N, dtMs)`), then `CorrelationPlan.correlateInto` against the unshifted reference. Identical traces peak at that sample. Both lags around zero are already `CrossCorrelationPlan` |
 
+With `minTraces` 4, noise reached up to about 0.7 at 24 ms and 0.9 at 10 ms in these
+measurements. A `minValue` of 0.7 is not enough for the shorter window; set it above the
+measured noise.
+
+
 **Peak at N ms.** Snap N to a whole number of samples with `wholeSamples` (round to nearest, ties away from zero) and shift the trace later by that many samples with `timeShift` (a negative shift moves the event later), then correlate that shifted trace with the unshifted reference using the existing `CorrelationPlan` — its windows and scale unchanged. Identical traces peak at the snapped sample. `CrossCorrelationPlan` already returns both lags around zero when the lag itself is what is wanted.
 
 ## Viewer checklist
