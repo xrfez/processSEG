@@ -47,7 +47,7 @@
 ## volts or physical units per row (`core/calibrate`); the file's own
 ## factors come through the meta (`scales`). It must come before every op
 ## that changes amplitudes (scale, gain, clip, AGC, normalization, gain
-## curve), so that they, and statistics on the output, see physical values:
+## curve, deconvolution), so that they, and statistics on the output, see physical values:
 ## `compile` refuses it after one, and a second calibration op.
 ## `plan.amplitudeUnits` says how to label the output.
 ##
@@ -57,6 +57,11 @@
 ## a row's trace. Identified hydrophones, accelerometers and auxiliary
 ## traces are left alone whatever their entry.
 ##
+## **Predictive deconvolution.** `deconOp` designs one operator per live trace
+## from the samples reaching that step. It takes whole traces and preserves
+## the bits of rows where design is refused. For evidence, call `designInto`
+## with the same spec and the samples reaching the step.
+##
 ## **Order and cache.** `apply` runs the ops on tiles of rows (about 256 KB
 ## of samples, a multiple of 8 rows): every op runs on one tile while it is
 ## in cache, then the next tile. For `src → dst`, a tile is copied into
@@ -65,11 +70,12 @@
 ## splits the flow there, and its factor is applied, fused, at the start of
 ## the next part.
 ##
-## **Margins.** `requiredMargin` sums the filter and geophone margins and
-## the half AGC windows. Each op widens the context the next one sees.
+## **Margins.** `requiredMargin` gives the record length for a flow with
+## deconvolution. Otherwise it sums the filter and geophone margins and the
+## half AGC windows. Each op widens the context the next one sees.
 ##
-## **Windows.** A plan for a zoom window is compiled for the window's width
-## (smaller FFTs) with the record's length beside it,
+## **Windows.** For a flow that takes zoom windows, compile for the window's
+## width (smaller FFTs) with the record's length beside it,
 ## `flow.compile(float32, dtMs, samples = cols, recordSamples = traceLen)`,
 ## so that gain curves are tabulated over the whole record and not over the
 ## first `cols` samples of it.
@@ -88,6 +94,7 @@
 import std/[atomics, math]
 import parseSEG
 import core/[basic, calibrate, mute, rows, types, workspace]
+import decon/predictive
 import fft/plan
 import filter/[apply, design, geophone, iir]
 import gain/[curves, gain]
@@ -111,13 +118,14 @@ type
     opCalibrate   ## recorded values to volts or physical units (`calibrateOp`)
     opUncalibrate ## the inverse, back to recorded values (`uncalibrateOp`)
     opGeophone    ## per-trace geophone correction (`geophoneOp`)
+    opDecon       ## per-trace predictive deconvolution (`deconOp`)
 
   PlanAmplitude* = enum
     ## What a plan's output amplitudes are (`amplitudeUnits`), for input in
     ## recorded values.
     paRecorded = "recorded" ## As recorded: no calibration op (or one undone).
     paCalibrated = "calibrated" ## In the per-row units of the calibration (`resolveInto`).
-    paRelative = "relative" ## Calibrated, then changed by a gain, AGC, normalization, scale or clip.
+    paRelative = "relative" ## Calibrated amplitudes changed by processing.
 
   ClipParams* = object
     ## The limits of an `opClip`.
@@ -186,6 +194,7 @@ type
     of opGainCurve: curveParams: GainCurveParams
     of opCalibrate, opUncalibrate: calibrationParams: Calibration
     of opGeophone: geophoneParams: GeophoneParams
+    of opDecon: deconSpec: DeconSpec
 
   Pipeline* = object
     ## An ordered list of `Op`s; see the module documentation.
@@ -194,7 +203,7 @@ type
   StepKind = enum
     stDemean, stDetrend, stScale, stClip, stPolarity, stMuteTop, stMuteBottom,
     stFilter, stIir, stAgc, stNormTrace, stNormPanel, stGainCurve, stCalibrate,
-    stUncalibrate, stGeophone
+    stUncalibrate, stGeophone, stDecon
 
   GeophoneStep[T: SampleType] = object
     plans: seq[GeophonePlan[T]]
@@ -215,6 +224,7 @@ type
     of stGainCurve: curve: GainCurvePlan[T]
     of stCalibrate, stUncalibrate: calib: CalibrationPlan
     of stGeophone: geophone: GeophoneStep[T]
+    of stDecon: decon: DeconPlan[T]
 
   PipelinePlan*[T: SampleType] = object
     ## A compiled `Pipeline` for one `dtMs` and trace length; see the module
@@ -228,6 +238,7 @@ type
     ws: WorkspaceSize
     generation: uint64
     units: PlanAmplitude
+    wholeTraces: bool
 
 var lastGeneration: Atomic[uint64] # numbers plans; see "Generations"
 
@@ -272,6 +283,7 @@ accessors(gainCurve, curveParams, GainCurveParams, {opGainCurve}, "gain curve")
 accessors(calibration, calibrationParams, Calibration, {opCalibrate, opUncalibrate},
   "calibration")
 accessors(geophone, geophoneParams, GeophoneParams, {opGeophone}, "geophone correction")
+accessors(decon, deconSpec, DeconSpec, {opDecon}, "deconvolution spec")
 
 # ----------------------------------------------------------------- builders --
 
@@ -345,14 +357,15 @@ func calibrateOp*(cal: Calibration): Op =
   ## Converts recorded samples to volts or physical units per row using `cal`
   ## and the file factors in `meta.scales`. Converts dead rows and converts
   ## auxiliary rows to volts. Compile at most one calibration and one inverse
-  ## calibration, both before scale, gain, clip, AGC, normalization or gain curve.
+  ## calibration, both before scale, gain, clip, AGC, normalization, gain curve
+  ## or deconvolution.
   Op(tag: opCalibrate, calibrationParams: cal)
 
 func uncalibrateOp*(cal: Calibration): Op =
   ## Converts rows from the calibration units back to recorded values, using the
   ## file factors in `meta.scales`. Dead and auxiliary rows are also converted.
   ## Compile at most one inverse calibration, before scale, gain, clip, AGC,
-  ## normalization or gain curve.
+  ## normalization, gain curve or deconvolution.
   Op(tag: opUncalibrate, calibrationParams: cal)
 
 func geophoneOp*(geophones: openArray[Geophone], rowRules: openArray[uint8],
@@ -367,6 +380,12 @@ func geophoneOp*(geophones: openArray[Geophone], rowRules: openArray[uint8],
   ## least-squares line of a corrected trace is removed and not restored.
   Op(tag: opGeophone, geophoneParams: GeophoneParams(geophones: @geophones,
     rowRules: @rowRules, lowestHz: lowestHz, limitDb: limitDb))
+
+func deconOp*(spec: DeconSpec): Op =
+  ## Designs and applies predictive deconvolution per row, on whole traces.
+  ## `compile` validates `spec` for the interval and record length. Rows where
+  ## design is refused retain the samples they had at the start of the step.
+  Op(tag: opDecon, deconSpec: spec)
 
 # ----------------------------------------------------------------- pipeline --
 
@@ -491,6 +510,8 @@ proc compileOp[T](op: Op, dtMs: float64, samples, recordSamples: int): Step[T] =
     for g in params.geophones:
       plans.add initGeophonePlan(T, g, dtMs, samples, params.lowestHz, params.limitDb)
     Step[T](kind: stGeophone, geophone: GeophoneStep[T](plans: plans, rowRules: params.rowRules))
+  of opDecon:
+    Step[T](kind: stDecon, decon: initDeconPlan(T, op.decon, dtMs, recordSamples))
 
 func margin[T](s: Step[T]): int =
   case s.kind
@@ -514,6 +535,7 @@ func workspaceSize[T](s: Step[T]): WorkspaceSize =
   of stNormTrace: s.norm.workspaceSize
   of stNormPanel: s.norm.workspaceSize # panelStatsWorkspace for a percentile
   of stGainCurve: s.curve.workspaceSize
+  of stDecon: s.decon.workspaceSize
   of stGeophone:
     var scratch = WorkspaceSize()
     for plan in s.geophone.plans:
@@ -532,6 +554,8 @@ proc compile*(p: Pipeline, T: typedesc[SampleType], dtMs: float64,
   ## record: a window lies at `t0Ms + firstSample·dtMs`, far past a table
   ## made for its width alone, and off its table a gain curve costs a `pow`
   ## per sample (45 times the table's cost, measured).
+  ## A `deconOp` is validated for the record length and can only apply to
+  ## blocks that hold the entire record.
   ##
   ## Raises `ValueError` for `dtMs` not finite and positive, `samples < 1`,
   ## a `recordSamples` that is negative or (when given) below `samples`, or
@@ -551,7 +575,7 @@ proc compile*(p: Pipeline, T: typedesc[SampleType], dtMs: float64,
   result.samples = samples
   result.recordSamples = record
   result.steps = newSeqOfCap[Step[T]](p.ops.len)
-  const changesAmplitudes = {opScale, opGainDb, opClip, opAgc, opNormalize, opGainCurve}
+  const changesAmplitudes = {opScale, opGainDb, opClip, opAgc, opNormalize, opGainCurve, opDecon}
   var changedAt = -1
   var seen: array[opCalibrate .. opUncalibrate, int] = [-1, -1]
   for i, op in p.ops:
@@ -572,23 +596,29 @@ proc compile*(p: Pipeline, T: typedesc[SampleType], dtMs: float64,
       badOp(i, op.kind, e.msg)
   var start = 0
   for i, s in result.steps:
+    if s.kind == stDecon:
+      result.wholeTraces = true
     result.margin += s.margin
     result.ws = max(result.ws, s.workspaceSize)
     if s.kind == stNormPanel and i > start:
       result.parts.add start ..< i
       start = i
+  if result.wholeTraces:
+    result.margin = record
   result.parts.add start ..< result.steps.len # one part even when empty
   result.generation = lastGeneration.fetchAdd(1) + 1
 
-proc requiredMargin*(p: Pipeline, dtMs: float64): int =
-  ## The `requiredMargin` of `p` compiled at `dtMs`, without compiling it:
-  ## it does not depend on the trace length, so a viewer can size a zoom
-  ## window's decode before building the plan for its width. Raises
-  ## `ValueError` as `compile` for an op that sets a margin (a filter, an
-  ## IIR filter, geophone correction or an AGC). For geophone correction
-  ## only the sampling interval and lowest frequency determine the margin.
+proc requiredMargin*(p: Pipeline, dtMs: float64, recordSamples = 0): int =
+  ## Gives the margin before compiling, so a viewer can size a zoom decode.
+  ## A flow with deconvolution needs whole traces and gives `recordSamples`.
+  ## Supply the record length in samples for these flows. Other flows give
+  ## the sum of their margins independently of record length.
+  ## Raises `ValueError` for a nonpositive record length with deconvolution
+  ## or an invalid op that sets a margin, as in `compile`. For geophone
+  ## correction only the interval and lowest frequency determine the margin.
   if not dtMs.finite or dtMs <= 0:
     raise newException(ValueError, "dtMs must be finite and positive, got " & $dtMs)
+  var wholeMargin = 0
   for i, op in p.ops:
     try:
       case op.kind
@@ -605,9 +635,13 @@ proc requiredMargin*(p: Pipeline, dtMs: float64): int =
         let a = op.agc
         result += initAgcPlan(a.windowMs, dtMs, 1, a.mode, a.target,
           a.epsilon).requiredMargin
+      of opDecon:
+        wholeMargin = initDeconPlan(float64, op.decon, dtMs, recordSamples).requiredMargin
       else: discard
     except ValueError as e:
       badOp(i, op.kind, e.msg)
+  if wholeMargin != 0:
+    result = wholeMargin
 
 func decodeWindow*(shown: Slice[int], margin, traceLen: int): Slice[int] {.
     raises: [].} =
@@ -634,14 +668,14 @@ func amplitudeUnits*[T](plan: PipelinePlan[T]): PlanAmplitude {.inline, raises: 
   ## What the plan's output amplitudes are for input in recorded values:
   ## `paCalibrated` after a calibration op with nothing after it that changes
   ## amplitudes (label each row with `resolveInto`'s unit), `paRelative` when
-  ## a gain, AGC, normalization, scale or clip follows it, `paRecorded`
+  ## a gain, AGC, normalization, scale, clip or deconvolution follows it, `paRecorded`
   ## without one (or when an `uncalibrateOp` undoes it).
   plan.units
 
 func samples*[T](plan: PipelinePlan[T]): int {.inline, raises: [].} =
-  ## The widest block the plan takes. Any narrower block works too (a zoom
-  ## window with its margin): there is no need to recompile for it, only
-  ## the cost of FFTs sized for `samples`.
+  ## The widest block the plan takes. A flow with deconvolution requires
+  ## whole traces. Other flows also take narrower blocks (a zoom window with
+  ## its margin), with the cost of FFTs sized for `samples`.
   plan.samples
 
 func recordSamples*[T](plan: PipelinePlan[T]): int {.inline, raises: [].} =
@@ -654,8 +688,8 @@ func len*[T](plan: PipelinePlan[T]): int {.inline, raises: [].} =
   plan.steps.len
 
 func requiredMargin*[T](plan: PipelinePlan[T]): int {.inline, raises: [].} =
-  ## The samples a zoom window needs on each side: the sum of the ops'
-  ## margins.
+  ## The samples a zoom window needs on each side. A flow with deconvolution
+  ## gives the record length. Other flows give the sum of the ops' margins.
   plan.margin
 
 func workspaceSize*[T](plan: PipelinePlan[T]): WorkspaceSize {.inline,
@@ -684,6 +718,7 @@ proc checkApply*[T](plan: PipelinePlan[T], src, dst: RowBlock[T],
   ## `dst` with `meta`, as `apply` does before touching a sample: the shapes,
   ## `dtMs`, the width, that `src` and `dst` are the same block or do not
   ## overlap, and that the rules of a `geophoneOp` reach every row's trace.
+  ## Deconvolution requires whole traces and exactly the planned interval.
   ## Raises `ValueError` otherwise.
   if plan.parts.len == 0:
     badApply("a PipelinePlan must come from compile")
@@ -697,11 +732,17 @@ proc checkApply*[T](plan: PipelinePlan[T], src, dst: RowBlock[T],
     let d0 = cast[uint](dst.rowPtr(0))
     if s0 != d0 and s0 < d0 + uint(bytes) and d0 < s0 + uint(bytes):
       badApply("src and dst overlap without being the same block")
-  if not sameInterval(meta.dtMs, plan.dtMs):
+  if not sameInterval(meta.dtMs, plan.dtMs) or (plan.wholeTraces and meta.dtMs != plan.dtMs):
     badApply("the plan is for dtMs = " & $plan.dtMs & ", the rows have " & $meta.dtMs)
   if dst.cols > plan.samples:
     badApply("the block has " & $dst.cols & " columns, the plan takes " &
       $plan.samples & " samples")
+  if plan.wholeTraces:
+    if meta.firstSample != 0 or dst.cols != plan.recordSamples:
+      badApply("deconvolution needs whole traces of the planned record length")
+    for row in 0 ..< dst.len:
+      if meta.rows.numSamples(row) > dst.cols:
+        badApply("deconvolution needs whole traces: row " & $row & " extends past the block")
   for s in plan.steps:
     if s.kind == stGeophone:
       for row in 0 ..< dst.len:
@@ -758,6 +799,7 @@ proc runStep[T](s: Step[T], b: RowBlock[T], meta: ChunkMeta,
   of stGainCurve: applyGainCurve(s.curve, b, meta, ws)
   of stCalibrate: discard calibrate(s.calib, b, meta)
   of stUncalibrate: discard uncalibrate(s.calib, b, meta)
+  of stDecon: s.decon.deconvolve(b, meta, ws)
   of stGeophone:
     for row in 0 ..< b.len:
       let trace = meta.rows.traceOf(row)
@@ -821,7 +863,8 @@ proc apply*[T: SampleType](plan: PipelinePlan[T], b: RowBlock[T],
   ## `plan.workspaceSize` (`ws.reserve(plan)`; an `AssertionDefect`
   ## otherwise). Raises `ValueError`, before any sample changes, when `b`
   ## does not match `meta`, is wider than `plan.samples`, the rows' `dtMs` is
-  ## not the plan's, or a `geophoneOp` has no rule for a row's trace.
+  ## not the plan's, a `geophoneOp` has no rule for a row's trace, or a block
+  ## with deconvolution does not hold whole traces.
   ## Allocates nothing.
   plan.applyBlocks(RowBlock[T](), b, meta, ws)
 
@@ -937,7 +980,8 @@ proc appliedResponseInto*(flow: Pipeline, T: typedesc[SampleType],
   ## The impulse row is live, at `t0Ms = 0` and offset 0, with no file
   ## scales: a calibration uses the table alone, a mute sees offset 0, a gain
   ## curve sees time from 0. A geophone correction uses trace 0's rule and
-  ## removes the fitted line. Raises `ValueError` when the flow will not
+  ## removes the fitted line. Deconvolution designs from the impulse after
+  ## any preceding ops. Raises `ValueError` when the flow will not
   ## compile (`dtMs`, `samples`, or an op) or a `geophoneOp` has an empty list
   ## of rules. `hz` and `gain` have the same length (an `AssertionDefect`
   ## otherwise).

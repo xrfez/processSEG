@@ -277,15 +277,22 @@ func applySpace(T: typedesc[SampleType]; cols: int): WorkspaceSize =
   when T is float32: WorkspaceSize(f32: cols)
   else: WorkspaceSize(f64: cols)
 
+func designShape[T](plan: DeconPlan[T]; cols: int): tuple[order, lags: int] =
+  if plan.reach <= cols div 10:
+    result = (plan.length, plan.reach + 1)
+
+func workspaceSize*[T](plan: DeconPlan[T]): WorkspaceSize {.raises: [].} =
+  ## Scratch for `deconvolve` on whole traces. Reserve it to avoid growing `ws` on apply.
+  let (order, lags) = plan.designShape(plan.samples)
+  WorkspaceSize(f64: lags + 2 * order) + applySpace(T, plan.samples)
+
 proc design[T: SampleType](plan: DeconPlan[T]; b: RowBlock[T]; meta: ChunkMeta;
     scope: DeconScope; ops: var DeconOperators[T]; ws: var Workspace;
     store: static bool) =
   checkDesign(plan, b, meta)
   # An empty block or a record shorter than the minimum design window
   # needs no solver scratch. estimate still reports the reason for each row.
-  let canDesign = b.len > 0 and plan.reach <= b.cols div 10
-  let order = if canDesign: plan.length else: 0
-  let lags = if canDesign: plan.reach + 1 else: 0
+  let (order, lags) = plan.designShape(min(b.len, 1) * b.cols)
   let shared = scope == dsBlock
   let designSize = lags + 2 * order + (if shared: lags else: 0)
   var size = WorkspaceSize(f64: designSize)

@@ -89,6 +89,8 @@ proc main*() =
       of opUncalibrate: discard initCalibrationPlan(op.calibration).uncalibrate(x, meta)
       of opGeophone:
         doAssert false, "per-trace geophone rules are exercised by tgeophone"
+      of opDecon:
+        initDeconPlan(T, op.decon, dt, n).deconvolve(rowBlock(x), meta, ws)
 
   proc maxDiff[T](a, b: Tensor[T]): float64 =
     for r in 0..<a.shape[0]:
