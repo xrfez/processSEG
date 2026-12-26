@@ -196,8 +196,7 @@ default windows), and it misses:
 
 A right pick can lose its confidence to noise that looks like an onset: none of 200 lone
 arrivals in a noise of 0.03 without a band-pass (at 2 ms; one or two at 4 ms), a few in 200
-band-passed, with or without a search window. With breaks scattered at 6 ms sigma, it also
-happened at 2 and 4 ms.
+band-passed, with or without a search window.
 
 **Choosing by the record's line.** `chooseByLine(meta, picks, earlier, mask, params)` fits a
 line with the doubtful traces on their later times and one with them on their earlier times,
@@ -227,11 +226,13 @@ in %, and the line's median error at the far trace:
 | the direct wave behind a weak refraction | 72 / 28, 551 ms | competing, 3 / 28 | 3 / 97, 2 ms |
 | noise before the breaks instead | 2 to 9 wrong | 2 to 9 wrong | up to 42 wrong |
 
-It can be wrong, with confidence, when the noise lines up and only its line is good (in these
-records at 1, 2 and 4 ms, band-passed and not, it added wrong picks only band-passed at 1 ms,
-up to 20 points), when the user prefers the noise's line, and with a first arrival near the
-noise (a tenth of it: up to 35 % wrong with a burst on all). A second call may judge traces
-the first left; where lines compete the result can depend on the order of the rows.
+It can be wrong, with confidence, when the noise lines up and only its line is good. In these
+records, whose breaks lie on a perfect line, at 1, 2 and 4 ms, band-passed and not, it added
+wrong picks only band-passed at 1 ms, up to 20 points. With breaks that scatter by 6 ms (sigma)
+and noise lined up on half the traces, it also did band-passed at 2 and 4 ms, by about 10
+points. It can also be wrong when the user prefers the noise's line, and with a first arrival
+near the noise (a tenth of it: up to 35 % wrong with a burst on all). A second call may judge
+traces the first left; where lines compete the result can depend on the order of the rows.
 
 **The band-pass delays picks, by more at a lower SNR.** The filter is causal, so the
 break grows out of the noise over the filter's rise time, and a picker finds it where
