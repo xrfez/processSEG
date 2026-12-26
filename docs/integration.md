@@ -835,10 +835,13 @@ processSEG's QC modules score this automatically (experimental for land data):
   `earlier[row].col >= 0` stays "cannot judge", with both times.
   On `lvCompeting` nothing has changed: show "two lines compete" for the record, draw
   `laterLine.model` and `earlierLine.model` with their `used` and `sigmaMs`, and offer "take the
-  later" and "take the earlier". The choice is final for those arrays: a later call with another
-  `prefer` or `plNone` finds `lvNoDoubt` and changes nothing. Keep copies of `picks` and `earlier`
-  from before the call, or pick again, to change or undo the choice. The choice is the user's, for
-  this record and this picking pass: do not carry it to another record.
+  later" and "take the earlier". Call again on the same arrays with `prefer = plLater` or
+  `plEarlier` (the default is `plNone`); the verdict stays `lvCompeting`. A trace that was given a
+  time keeps it, whatever a later call prefers. A trace that was left doubtful may be judged by a
+  later call, from its own lines. `lvNoDoubt` comes only when no doubtful trace is left. Keep
+  copies of `picks` and `earlier` from before the call, or pick again, to change or undo the
+  choice. The choice is the user's, for this record and this picking pass: do not carry it to
+  another record.
   To tell the user which traces were chosen, note the doubtful rows before the call. It can
   choose wrongly, with confidence ([First breaks](guide/qc.md#first-breaks)). It costs two
   calls of `fitBreakLine`, 7 to 13 ms on a record of 120 traces (one thread, -d:release, a
@@ -1112,9 +1115,7 @@ The viewer does not build these itself. Each call fills a buffer the viewer alre
 | Peak at N ms | `timeShift` the trace later by N snapped to a sample (`wholeSamples(-N, dtMs)`), then `CorrelationPlan.correlateInto` against the unshifted reference. Identical traces peak at that sample. Both lags around zero are already `CrossCorrelationPlan` |
 
 With `minTraces` 4, noise reached up to about 0.7 at 24 ms and 0.9 at 10 ms in these
-measurements. A `minValue` of 0.7 is not enough for the shorter window; set it above the
-measured noise.
-
+measurements. A `minValue` of 0.7 still lets noise in; set it above the measured noise.
 
 **Peak at N ms.** Snap N to a whole number of samples with `wholeSamples` (round to nearest, ties away from zero) and shift the trace later by that many samples with `timeShift` (a negative shift moves the event later), then correlate that shifted trace with the unshifted reference using the existing `CorrelationPlan` — its windows and scale unchanged. Identical traces peak at the snapped sample. `CrossCorrelationPlan` already returns both lags around zero when the lag itself is what is wanted.
 

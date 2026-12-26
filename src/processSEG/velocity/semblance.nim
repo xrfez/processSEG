@@ -49,7 +49,7 @@
 ## **The window and the mute** set how near the largest value is to its event,
 ## how high noise alone reaches, and from which time on a value is judged.
 ## With `minTraces` 4, noise reached up to about 0.7 at 24 ms and 0.9 at 10 ms
-## in the measurements. A `minValue` of 0.7 is not enough for the shorter window.
+## in the measurements. A `minValue` of 0.7 still lets noise in.
 ## docs/guide/velocity-and-stack.md has the settings that were measured.
 ##
 ## **NaN** means the semblance cannot be judged: a time of the window, from

@@ -172,11 +172,11 @@ proc chooseByLine*(meta: ChunkMeta; picks, earlier: var openArray[FirstBreakPick
   ## `earlier` gets the other time, which after a choice of the earlier onset is
   ## the later pick. Every other trace stays doubtful, as one without an offset.
   ##
-  ## A choice is final for these arrays. After a line is taken, another call
-  ## with a different `prefer` or `plNone` finds `lvNoDoubt` and changes nothing.
-  ## Keep copies of `picks` and `earlier` before the call, or pick again, to
-  ## change or undo a choice. Where two lines compete the result can depend on
-  ## the order of the rows.
+  ## A trace that was given a time keeps it, whatever a later call prefers. A trace
+  ## left doubtful may be judged by a later call, from its own lines. `lvNoDoubt`
+  ## comes only when no doubtful trace is left. Keep copies of `picks` and `earlier`
+  ## before the call, or pick again, to change or undo a choice. Where two lines
+  ## compete the result can depend on the order of the rows.
   ##
   ## Wrong when noise before the breaks lines up across the traces and only its
   ## line is tight: the noise is then chosen, with confidence.

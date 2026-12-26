@@ -451,7 +451,8 @@ proc main*() =
     let spent = allocsIn:
       got = chooseByLine(meta, d.picks, d.earlier, d.mask, FirstBreakParams())
     doAssert got.chosen == 0 and sameBits(d, before), "only doubtful traces may change"
-    doAssert got.verdict == lvNoDoubt and got.laterLine.sigmaMs.isNaN and got.earlierLine.sigmaMs.isNaN
+    doAssert got.verdict == lvNoDoubt and got.laterLine.sigmaMs.isNaN and
+      got.earlierLine.sigmaMs.isNaN
     doAssert spent == 0, "no copy and no line without a doubtful trace: " & $spent &
       " allocations"
     var none = soundPicks(0)
@@ -563,8 +564,9 @@ proc main*() =
     let before = d
     let none = d.choose()
     doAssert none.verdict == lvCompeting and none.chosen == 0 and sameBits(d, before)
-    doAssert none.laterLine.used == 60 and none.earlierLine.used == 60 and none.laterLine.sigmaMs < 1e-9 and
-      none.earlierLine.sigmaMs < 1e-9 and none.earlierLine.model[3] < none.laterLine.model[3] - 59
+    doAssert none.laterLine.used == 60 and none.earlierLine.used == 60 and
+      none.laterLine.sigmaMs < 1e-9 and none.earlierLine.sigmaMs < 1e-9 and
+      none.earlierLine.model[3] < none.laterLine.model[3] - 59
     for prefer in [plLater, plEarlier]:
       var e = before
       let got = e.choose(prefer = prefer)
@@ -752,7 +754,8 @@ proc main*() =
     for p in certain.mitems: p.confidence = plan.params.confidence(p.snrDb)
     let got = chooseByLine(meta, d.picks, d.earlier, d.mask, plan.params)
     let (before, after) = (shares(certain, truth).wrong, shares(d.picks, truth).wrong)
-    doAssert got.verdict == lvEarlier and got.earlierLine.sigmaMs > 30 and got.laterLine.sigmaMs > 60,
+    doAssert got.verdict == lvEarlier and got.earlierLine.sigmaMs > 30 and
+      got.laterLine.sigmaMs > 60,
       $got.verdict & " " & $got.earlierLine.sigmaMs & " " & $got.laterLine.sigmaMs
     doAssert before < 80 and after > 110, $before & " wrong before, " & $after & " after"
 

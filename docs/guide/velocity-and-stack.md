@@ -497,8 +497,8 @@ for p in found.peaks:
   - `ssRangeEnd`: the trial velocities end there. Try velocities beyond that end.
   - `ssNotJudged`: the panel is NaN there, mostly because the mute left too few traces. Loosen
     the mute, lower `minTraces`, or take no pick. With `minTraces` 4, noise reached up to
-    about 0.7 at 24 ms and 0.9 at 10 ms in these measurements: a `minValue` of 0.7 is not
-    enough for the shorter window, so set it above the measured noise.
+    about 0.7 at 24 ms and 0.9 at 10 ms in these measurements: a `minValue` of 0.7 still lets
+    noise in, so set it above the measured noise.
 
   An empty list says only that no maximum kept was unbracketed. The panel may be NaN, or the
   maximum below `minValue`, near a larger one, or past `maxPeaks`.

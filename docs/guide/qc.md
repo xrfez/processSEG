@@ -187,8 +187,8 @@ default windows), and it misses:
   fifth few without a band-pass, with a third next to none;
 - an arrival with a strong event in the noise just before it: the event counts as noise and
   hides the arrival. An event inside the search window may itself be returned as the earlier
-  onset, and the pick is then doubtful. Where nothing is returned, and with an event before the window, the pick on the later burst
-  stays certain;
+  onset, and the pick is then doubtful. Where nothing is returned, and with an event before the
+  window, the pick on the later burst stays certain;
 - with a band-pass and no search window, an arrival before a burst about 100 times stronger or
   more;
 - a third arrival: `earlier` holds one onset, so of three arrivals of rising strength it need
@@ -202,16 +202,18 @@ happened at 2 and 4 ms.
 **Choosing by the record's line.** `chooseByLine(meta, picks, earlier, mask, params)` fits a
 line with the doubtful traces on their later times and one with them on their earlier times,
 and gives each its time on the line it takes ([the rule](../api.md#choosebyline)). Call it on
-one record, after each `pickInto` with `earlier` and before `fitBreakLine`. Its `verdict` is one of four:
+one record, after each `pickInto` with `earlier` and before `fitBreakLine`. Its `verdict` is
+one of four:
 
 - `lvNoDoubt`: no doubtful trace;
 - `lvNoLine`: no line to go by. Judge the doubtful traces by eye;
 - `lvLater` or `lvEarlier`: that line was taken. Check a record where many picks moved;
 - `lvCompeting`: two good lines disagree and nothing changed. Look at the record; the user may
-  call again with `prefer = plLater` or `plEarlier`. This choice is final for those arrays:
-  another call with another `prefer` or `plNone` finds `lvNoDoubt` and changes nothing. Keep a
-  copy of `picks` and `earlier` from before the call, or pick again, to change or undo it.
-  The library takes neither line by itself.
+  call again with `prefer = plLater` or `plEarlier`. A trace that was given a time keeps it,
+  whatever a later call prefers; a trace left doubtful may be judged by a later call.
+  `lvNoDoubt` comes only when no doubtful trace is left. Keep a copy of `picks` and `earlier`
+  from before the call, or pick again, to change or undo it. The library takes neither line by
+  itself.
 
 20 synthetic records of 120 traces per case (2 ms, no band-pass), confident picks wrong / right
 in %, and the line's median error at the far trace:
