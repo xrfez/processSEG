@@ -1,7 +1,10 @@
 ## Predictive deconvolution on deterministic synthetic traces.
 ## Seen to fail with argument and whole-record checks bypassed individually,
 ## with the row and window refusals bypassed, with unnormalized block correlations,
-## and with prediction writes or live bounds removed.
+## and with prediction writes or live bounds removed. `ringingSum` failed with one lag more
+## (a sum of 80 ms removed the ringing) and with one lag less (82 ms left it). `reused` failed
+## with operators that only grow, with block sums that are not cleared, and with solver
+## scratch reserved for an empty block.
 
 import std/[assertions, math, random]
 import processSEG/core/[mute, rows, types, workspace]
@@ -161,6 +164,41 @@ proc illConditioned() =
     ops.apply(blockView, meta, ws)
     for j in 0..<n:
       doAssert bits(g.data[0, j]) == bits(before.data[0, j])
+  var stabilized = spec
+  stabilized.prewhitenPercent = 0.1
+  let remedy = initDeconPlan(float64, stabilized, 2, n)
+  for scope in [dsTrace, dsBlock]:
+    remedy.designInto(blockView, meta, scope, ops, ws)
+    doAssert ops.evidence[0].reason == drDesigned, "prewhitening must rescue the solve"
+
+proc ringingSum() =
+  ## Gap plus length must exceed the period by one sample: 80 ms at 2 ms needs 82.
+  const
+    n = 1600
+    period = 40
+  var g = cmpGather[float32](0, [0.0], n, 2)
+  var rng = initRand(284)
+  for i in 0..<n:
+    g.data[0, i] = rand(rng, -1.0..1.0).float32
+    if i >= period:
+      g.data[0, i] -= 0.6'f32 * g.data[0, i - period]
+  let meta = initChunkMeta(g.rows, 2)
+  var before, after: array[period + 1, float64]
+  autocorrelationInto(rowBlock(g.data).row(0), before)
+  var ops: DeconOperators[float32]
+  var ws = initWorkspace()
+  for (lengthMs, least, most) in [(24.0, 0.9, 1.1), (26.0, 0.0, 0.1)]:
+    let output = g.clone()
+    let b = rowBlock(output.data)
+    let plan = initDeconPlan(float32, predictiveSpec(wpMinimum, 56, lengthMs, timeMute(0)),
+      2, n)
+    plan.designInto(b, meta, dsTrace, ops, ws)
+    doAssert ops.evidence[0].reason == drDesigned
+    ops.apply(b, meta, ws)
+    autocorrelationInto(b.row(0), after)
+    let left = abs((after[period] / after[0]) / (before[period] / before[0]))
+    doAssert left >= least and left <= most, "a sum of " & $(56 + lengthMs) &
+      " ms left " & $left & " of the ringing"
 
 proc ringing() =
   const
@@ -443,6 +481,43 @@ proc warmed[T: SampleType]() =
       doAssert bits(expected.data[row, j]) == bits(output.data[row, j])
   doAssert allocsIn(plan.deconvolve(rowBlock(output.data), meta, ws)) == 0
 
+proc reused() =
+  ## Operators and workspace kept over blocks of other row counts give the bits of fresh ones.
+  const n = 300
+  let plan = initDeconPlan(float32, predictiveSpec(wpMinimum, 0, 12, timeMute(0)), 2, n)
+  var ops: DeconOperators[float32]
+  var ws = initWorkspace()
+  for scope in [dsTrace, dsBlock]:
+    for rows in [3, 1, 0, 4]:
+      var g = cmpGather[float32](0, newSeq[float64](rows), n, 2)
+      var x = newSeq[float32](rows * n)
+      let b = rowBlock(x, rows, n)
+      for row in 0..<rows:
+        arTrace(b.row(row), 90 + row)
+      var y = x
+      let expected = rowBlock(y, rows, n)
+      let meta = initChunkMeta(g.rows, 2)
+      plan.designInto(b, meta, scope, ops, ws)
+      doAssert ops.evidence.len == rows, "evidence of an earlier block is left"
+      ops.apply(b, meta, ws)
+      var freshOps: DeconOperators[float32]
+      var freshWs = initWorkspace()
+      if rows > 0:
+        # New storage is not cleared and can hold the sums of an earlier workspace.
+        freshWs.reserve(WorkspaceSize(f64: 64))
+        let scratch = freshWs.scratch(float64, 64)
+        for k in 0..<64:
+          scratch[k] = 0
+      plan.designInto(expected, meta, scope, freshOps, freshWs)
+      freshOps.apply(expected, meta, freshWs)
+      for j in 0..<x.len:
+        doAssert bits(x[j]) == bits(y[j]), "reuse changed sample " & $j & " of " & $rows &
+          " rows, " & $scope
+      if rows == 0:
+        plan.deconvolve(expected, meta, freshWs)
+        doAssert freshWs.capacity.f64 == 0 and freshWs.capacity.f32 == 0,
+          "an empty block needs no scratch"
+
 proc main*() =
   arguments()
   correlations()
@@ -450,6 +525,7 @@ proc main*() =
   wavelet[float64]()
   extremeEnergy()
   illConditioned()
+  ringingSum()
   ringing()
   reasons()
   allShort()
@@ -459,5 +535,6 @@ proc main*() =
   blockScope()
   warmed[float32]()
   warmed[float64]()
+  reused()
 
 when isMainModule: main()

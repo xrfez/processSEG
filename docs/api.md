@@ -3105,7 +3105,8 @@ DeconReason = enum
   drNoWindow,               ## The start time is unknown or the window misses the live samples.
   drShortWindow,            ## The window has fewer than 10 times the reach in samples.
   drNoEnergy,               ## The window is all zeros.
-  drNonFinite                ## A non-finite sample in the window or an unusable numerical solve.
+  drNonFinite ## A NaN or Inf in the window, or a solve that failed on finite samples. Raise
+              ## `prewhitenPercent` when the samples are finite.
 ```
 
 The outcome of design for a row.
@@ -3131,7 +3132,9 @@ DeconEvidence = object
   reason*: DeconReason       ## Whether the row received an operator, and why.
   window*: Slice[int]        ## Inclusive columns used for design. An empty slice means no window.
   errorRatio*: float64       ## Residual energy fraction of the design autocorrelation, or NaN.
-  waveletMs*: float64        ## Second zero crossing in ms, or NaN if unavailable.
+  waveletMs*: float64 ## Second zero crossing of the autocorrelation in ms, searched only as far as gap
+                      ## plus length. NaN if there is none by then: `autocorrelationInto` with more lags
+                      ## looks further.
 ```
 
 Design evidence for one row.
@@ -3160,7 +3163,7 @@ func predictiveSpec(phase: WaveletPhase; gapMs, lengthMs: float64;
                     prewhitenPercent = 0.1): DeconSpec
 ```
 
-Specifies a filter. Choose gap and length so their sum reaches the ringing period.
+Specifies a filter. To remove ringing, gap plus length must exceed its period by at least one sample, because the largest lag is one sample less than their sum.
 
 Raises nothing.
 
@@ -3231,7 +3234,7 @@ proc apply[T: SampleType](ops: DeconOperators[T]; b: RowBlock[T];
                           meta: ChunkMeta; ws: var Workspace)
 ```
 
-Subtracts predictions in place for the same rows and interval as design. Raises `ValueError` for an incompatible shape, time interval or column range. Samples outside the live portion and rows without operators retain their bits. Supply `reach - 1` leading samples for an exact window result and discard them after applying. Each call treats the samples before its first column as zero.
+Subtracts predictions in place for the same rows and interval as design. Other rows of the same count are not detected. Raises `ValueError` for an incompatible shape, time interval or column range. Samples outside the live portion and rows without operators retain their bits. Supply `reach - 1` leading samples for an exact window result and discard them after applying. Each call treats the samples before its first column as zero.
 
 ### `deconvolve`
 

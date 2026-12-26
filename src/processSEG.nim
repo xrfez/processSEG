@@ -30,8 +30,8 @@
 ## - `processSEG/filter/iir`: `IirPlan`, Butterworth biquads, zero and minimum phase;
 ## - `processSEG/gain/gain`: fixed dB gain, normalization (`NormalizePlan`), AGC (`AgcPlan`);
 ## - `processSEG/gain/curves`: time-variant gain (`GainCurve`, `GainCurvePlan`);
-## - `processSEG/decon/predictive`: predictive deconvolution with per-row evidence.
 ## - `processSEG/gain/stats`: per-trace and panel RMS, max and percentile clip;
+## - `processSEG/decon/predictive`: predictive deconvolution with per-row evidence;
 ## - `processSEG/core/shift`: fractional time shifts of a row (`shiftSamples`,
 ##   `sincInto`, `SincHalf`); a stored trace placed later (`placedWhole`, `placedSinc`);
 ## - `processSEG/core/timeshift`: a whole-sample shift of a trace (`timeShift`,

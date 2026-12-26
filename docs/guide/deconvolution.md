@@ -14,10 +14,12 @@ the end of the trace. An offset-dependent start needs a known offset.
 
 `designInto` fills reusable `DeconOperators` and leaves the samples in place. The evidence
 for each row gives the reason, the inclusive window columns, the residual energy fraction
-from 0 to 1, and the second zero crossing in ms when one can be measured. An unavailable
-energy ratio or crossing is NaN. A block operator's error ratio describes the shared
-autocorrelation. Its wavelet time still comes from each row. `apply` subtracts the prediction
-from live samples with operators.
+from 0 to 1, and the second zero crossing of the autocorrelation in ms (`waveletMs`). The
+search for the crossing ends at gap plus length. `waveletMs` is NaN when there is none by
+then, and `autocorrelationInto` with more lags looks further. The energy fraction is NaN
+without an operator. A block operator's error ratio describes the shared autocorrelation.
+Its wavelet time still comes from each row. `apply` subtracts the prediction from live
+samples with operators.
 
 This example makes a trace from random reflectivity and a damped minimum-phase wavelet.
 It designs a spiking operator and prints the evidence before applying the filter.
@@ -41,7 +43,7 @@ for i in 2..<samples:
     feedback * float64(data[i - 1]) - 0.81 * float64(data[i - 2]))
 
 let b = rowBlock(data, 1, samples)
-let spec = predictiveSpec(wpMinimum, gapMs = 0, lengthMs = 20,
+let spec = predictiveSpec(wpMinimum, gapMs = 0, lengthMs = 28,
   windowStart = timeMute(100), windowMs = 1500)
 let plan = initDeconPlan(float32, spec, dtMs, samples)
 var ws = initWorkspace()
@@ -49,8 +51,8 @@ var ops: DeconOperators[float32]
 plan.designInto(b, meta, dsTrace, ops, ws)
 let evidence = ops.evidence[0]
 echo evidence.reason, " ", evidence.window       # drDesigned 50 .. 799
-echo "Residual energy fraction ", evidence.errorRatio
-echo "Second zero crossing (ms) ", evidence.waveletMs
+echo "Residual energy fraction ", evidence.errorRatio   # about 0.062
+echo "Second zero crossing (ms) ", evidence.waveletMs    # about 25.4
 ops.apply(b, meta, ws)
 ```
 
@@ -68,17 +70,76 @@ the window. Inspect the trace to exclude any strong first arrival from the desig
 Look for recurring peaks or troughs in the autocorrelation to estimate the ringing period.
 
 A zero gap means one sample, the spiking case. For ringing, place a longer gap after the
-main wavelet and choose a length that lets the largest lag reach the ringing period.
-The second zero crossing can help judge how long the wavelet lasts. Compare the input and
-output autocorrelations around the ringing period and check that reflectors still look as
-expected. Prewhitening (0.1 percent by default) stabilizes the solve. Increasing it can
-preserve more signal relative to noise at the cost of weaker sharpening.
+main wavelet. The second zero crossing can help judge how long the wavelet lasts. Then
+choose the length so that
+
+`gapMs + lengthMs >= period + dtMs`
+
+The extra sample is needed because the largest lag is one sample less than gap plus length.
+A shorter sum leaves part or all of the ringing and still reports `drDesigned`: the reason
+says that an operator was made, not that the ringing is gone. Compare the input and output
+autocorrelations around the period, and check that reflectors still look as expected.
+
+This trace rings every 80 ms, each time with -0.6 of the amplitude before:
+
+```nim
+import std/random
+import parseSEG, processSEG
+
+const
+  samples = 1600
+  dtMs = 2.0
+  period = 40 # samples, 80 ms
+
+let keys = [TraceKeys(status: tsLive, t0Ms: 0)]
+let counts = [samples]
+let meta = initChunkMeta(rowsOf(keys, counts), dtMs)
+var ringing = newSeq[float32](samples)
+var rng = initRand(284)
+for i in 0..<samples:
+  ringing[i] = rng.rand(-1.0..1.0).float32
+  if i >= period:
+    ringing[i] -= 0.6'f32 * ringing[i - period]
+
+proc atPeriod(x: openArray[float32]): float64 =
+  var r: array[period + 1, float64]
+  autocorrelationInto(x, r)
+  r[period] / r[0]
+
+echo "before: ", atPeriod(ringing)
+var ws = initWorkspace()
+for lengthMs in [24.0, 26.0]:
+  var data = ringing
+  let spec = predictiveSpec(wpMinimum, gapMs = 56, lengthMs, windowStart = timeMute(0))
+  let plan = initDeconPlan(float32, spec, dtMs, samples)
+  plan.deconvolve(rowBlock(data, 1, samples), meta, ws)
+  echo "gap + length = ", 56 + lengthMs, " ms: ", atPeriod(data)
+```
+
+| | Autocorrelation at 80 ms, over the zero lag |
+|---|---:|
+| Before | -0.571 |
+| `gapMs + lengthMs` = 80 ms | -0.565 |
+| `gapMs + lengthMs` = 82 ms | -0.025 |
+
+Prewhitening (0.1 percent by default) stabilizes the solve. Increasing it can preserve more
+signal relative to noise at the cost of weaker sharpening.
 
 Spiking assumes a minimum-phase wavelet. The plan refuses a one-sample gap for zero-phase
 data because spiking can change reflector phase and timing. For zero-phase spectral
-flattening, use a zero-phase whitening method. Choose a longer design window if it would
-otherwise have fewer than ten times the reach. A short or noisy design window can give
-unreliable coefficients even when it meets the minimum.
+flattening, use a zero-phase whitening method.
+
+A window of fewer than ten times the reach is refused, and a window near that limit is
+costly. In a spiking test with a wavelet that the operator can invert exactly, the share of
+the energy left off the spike was about `length / window`:
+
+| Window, in operator lengths | Median energy left | Worst trace |
+|---:|---:|---:|
+| 150 | 1.0 % | 2.8 % |
+| 37.5 | 2.8 % | 5.1 % |
+| 10 | 9.7 % | 26 % |
+
+Use the longest window that holds the same wavelet and ringing. Noise adds to the error.
 
 | Reason | Meaning |
 |---|---|
@@ -87,7 +148,7 @@ unreliable coefficients even when it meets the minimum.
 | `drNoWindow` | The start time is unknown or the window misses live samples. |
 | `drShortWindow` | The clipped window holds fewer than ten times `reach` samples. |
 | `drNoEnergy` | All samples in the window are zero. |
-| `drNonFinite` | NaN or Inf in the window, or the numerical solve failed. |
+| `drNonFinite` | NaN or Inf in the window, or the solve failed on finite samples. If the samples are finite, raise the prewhitening. |
 
 Rows without an operator keep their original sample bits. For a row with an operator,
 the first gap samples pass through unchanged, and a non-finite sample outside the design
@@ -95,7 +156,8 @@ window can affect at most `reach` consecutive output samples starting at that sa
 
 ## Apply to a zoom window
 
-Design needs the whole record. Reuse the operators with the same rows in the same order
-to apply to a zoom window. Decode `reach - 1` samples before the first displayed sample
-(or as many as exist at the true trace start), set `ChunkMeta.firstSample` to the decoded
-start, apply, then discard the leading context. No trailing context is required.
+Design needs the whole record. Reuse the operators with the same rows in the same order to
+apply to a zoom window. Other rows of the same count are not detected. Decode `reach - 1`
+samples before the first displayed sample (or as many as exist at the true trace start), set
+`ChunkMeta.firstSample` to the decoded start, apply, then discard the leading context. No
+trailing context is required.
