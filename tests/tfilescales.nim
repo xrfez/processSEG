@@ -6,6 +6,9 @@
 ## The SEG-Y conflict cases were seen to fail with the physical value unit
 ## winning unchecked, with every stated constant but 1 in the same unit taken
 ## as a contradiction, and with each condition of the check removed alone.
+## The NaN transduction unit cases were seen to fail under UBSan with
+## `-fsanitize=float-cast-overflow` once the NaN check was removed: `int` of a
+## NaN is undefined, and a plain build gives the same answer by luck.
 
 import std/[assertions, math, monotimes, options, os, random, strutils, times]
 import parseSEG, processSEG
@@ -198,6 +201,14 @@ proc main*() =
       failures.add "segyScale treated a NaN constant as stated"
     if not sameScale(filescales.segyScale(0, 6, 2, 0, NaN).scale, velocity):
       failures.add "segyScale treated a missing transduction unit as stated"
+    # A NaN transduction unit names no quantity: it is the unknown code -1, in every branch.
+    for vu in [0, 2, 3, 6, 7, 8]:
+      for mantissa in [2.0, -3.0]:
+        let unknown = filescales.segyScale(0, float64(vu), mantissa, 0, -1).scale
+        let missing = filescales.segyScale(0, float64(vu), mantissa, 0, NaN).scale
+        if not sameScale(missing, unknown):
+          failures.add "segyScale value unit " & $vu & ", constant " & $mantissa &
+            ": a NaN transduction unit gave " & $missing & ", not " & $unknown
 
     let path = getTempDir() / "processseg_cal_transduction.sgy"
     for revision in [SegyRevision(major: 1), SegyRevision(major: 2, minor: 1)]:

@@ -166,10 +166,12 @@ func segyScale(n, valueUnit, mantissa, exponent, units: float64): tuple[
   let vu = int(valueUnit)
   let q = segyQuantity(vu)
   let c = mantissa * pow(10.0, exponent)
+  # A NaN unit names no code: it is one the library does not know, like -1.
+  let tu = if units.isNaN: -1 else: int(units)
+  let tq = segyQuantity(tu)
   if q != auRecorded:
     # A constant to volts can be the sensor's sensitivity, and other unit codes
     # name no quantity known here: neither contradicts the value unit.
-    let tq = segyQuantity(int(units))
     if abs(c).positive and tq != auRecorded and (tq != q or c != 1):
       result.reason = "trace value unit contradicts the transduction constant"
     else:
@@ -182,8 +184,6 @@ func segyScale(n, valueUnit, mantissa, exponent, units: float64): tuple[
       else: NaN
     if not volts.isNaN: result.scale.descale = base * volts
     if c.positive:
-      let tu = int(units)
-      let tq = segyQuantity(tu)
       if tq != auRecorded:
         if volts.isNaN:
           # physical = sample · 2^−N · C, with the volts unknown: already physical.

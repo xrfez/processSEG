@@ -6,6 +6,8 @@
   first breaks. Release depends on detecting ambiguity between delay and velocity. On a line
   shot from one end, the fit can be perfect while the delays are wrong. Until then
   `import processSEG` does not export the module.
+- A SEG-Y trace whose transduction unit is NaN now names no quantity, as an unknown unit code
+  does; `int` of a NaN was undefined behaviour. Other headers give the same scales as before.
 
 ## 0.24.0
 
