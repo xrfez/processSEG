@@ -2,6 +2,7 @@
 ## builds this module and checks their disassembly for packed SIMD.
 
 import processSEG
+import processSEG/decon/predictive
 import processSEG/velocity/semblance
 import synth, veccorrelate, vecsignature
 
@@ -250,7 +251,21 @@ proc spectrogramOnce() =
   discard sg64.averageSpectrogramInto(g64.data, meta64, amp64, ws64)
   echo amp[0], amp64[0]
 
+proc deconOnce(T: typedesc) =
+  const n = 240
+  var g = cmpGather[T](0, [10.0], n, 2)
+  let b = rowBlock(g.data)
+  for i in 0..<n:
+    g.data[0, i] = T(i mod 11 - 5)
+  let meta = initChunkMeta(g.rows, 2)
+  let plan = initDeconPlan(T, predictiveSpec(wpMinimum, 0, 20, timeMute(0)), 2, n)
+  var ws = initWorkspace()
+  plan.deconvolve(b, meta, ws)
+  echo g.data[0, n - 1]
+
 when isMainModule:
+  deconOnce(float32)
+  deconOnce(float64)
   fkOnce()
   spectrogramOnce()
   signatureOnce()

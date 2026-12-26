@@ -11,6 +11,8 @@
 ## `extremeFloat64` failed while the modulus squared in float64: an f-k panel
 ## of uniform(-1e155, 1e155) was 40 infinities, and a constant 1e200
 ## spectrogram read Inf at bin 0.
+## With vectorization disabled, both predictive deconvolution kernels failed
+## the packed-instruction check for float32 and float64.
 
 import std/[math, os, osproc, random, strutils, tables]
 import processSEG
@@ -61,6 +63,9 @@ const
   # Non-generic kernels: their symbols carry their own module (and GCC clones
   # such as `.constprop.0` count too).
   moduleKernels = [
+    # Predictive deconvolution: float64 lag sums and sample-type subtracts.
+    ("accumulateLags", "__veckernels"),
+    ("subtractPrediction", "__veckernels"),
     # IIR: the recursion across 24 lanes (`mostlyPacked` below).
     ("sosKernel", "ZfilterZiir"),
     # NMO: the input columns (sqrt; -fno-math-errno there), the sloths, the

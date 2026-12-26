@@ -1,0 +1,93 @@
+## Time the production deconvolution kernels and one panel on a single thread.
+## Reset in-place input outside the timed apply and panel runs.
+
+import std/[monotimes, random, strutils, times]
+import benchutil
+from parseSEG import TraceKeys, rowsOf, tsLive
+include ../src/processSEG/decon/predictive
+
+const
+  columns = 3000
+  windowSamples = 1500
+  traces = 2000
+  trials = 7
+
+proc fill(x: var openArray[float32]; rng: var Rand) =
+  for i in 3..<x.len:
+    x[i] = rand(rng, -1.0..1.0).float32 + 0.8'f32 * x[i - 1] - 0.3'f32 * x[i - 3]
+
+proc keysAndCounts(n: int): tuple[keys: seq[TraceKeys]; counts: seq[int]] =
+  result = (newSeq[TraceKeys](n), newSeq[int](n))
+  for row in 0..<n:
+    result.keys[row].status = tsLive
+    result.keys[row].t0Ms = 0
+    result.counts[row] = columns
+
+template timed(reps: int; prepare, body: untyped): float64 =
+  block:
+    var best = Inf
+    for _ in 0..<trials:
+      var elapsed = 0'i64
+      for _ in 0..<reps:
+        prepare
+        let start = getMonoTime()
+        body
+        clobberMemory()
+        elapsed += inNanoseconds(getMonoTime() - start)
+      best = min(best, float64(elapsed) / float64(reps) / 1000)
+    best
+
+proc single(order, gap: int; rng: var Rand) =
+  const reps = 1000
+  var x = newSeq[float32](columns)
+  var output = newSeq[float32](columns)
+  fill(x, rng)
+  var r = newSeq[float64](gap + order + 1)
+  var f = newSeq[float64](order)
+  var a = newSeq[float64](order)
+  let acf = timed(reps, (discard)):
+    autocorrelationInto(x.toOpenArray(0, windowSamples - 1), r)
+  let loading = r[0] * 0.001
+  var error = 0.0
+  let solver = timed(reps, (discard)):
+    error = solve(r, gap, loading, f, a)
+  doAssert classify(error) notin {fcNaN, fcInf, fcNegInf}
+  var coefficients = newSeq[float32](order)
+  var original = newSeq[float32](columns)
+  for i in 0..<order:
+    coefficients[i] = float32(f[i])
+  let applyUs = timed(reps, (for j in 0..<columns: output[j] = x[j])):
+    applyRow(output, coefficients, gap, original)
+  doAssert output[^1] != x[^1]
+  echo order, " coefficients, gap ", gap, ": ", formatFloat(acf, ffDecimal, 2),
+    " us autocorrelation, ", formatFloat(solver, ffDecimal, 2), " us solve, ",
+    formatFloat(applyUs, ffDecimal, 2), " us apply"
+
+proc panel(rng: var Rand) =
+  var x = newSeq[float32](traces * columns)
+  var output = newSeq[float32](x.len)
+  for row in 0..<traces:
+    fill(x.toOpenArray(row * columns, (row + 1) * columns - 1), rng)
+  let headers = keysAndCounts(traces)
+  let meta = initChunkMeta(rowsOf(headers.keys, headers.counts), 2)
+  let b = rowBlock(output, traces, columns)
+  let spec = predictiveSpec(wpMinimum, 0, 80, timeMute(0), windowSamples * 2)
+  let plan = initDeconPlan(float32, spec, 2, columns)
+  var ws = initWorkspace()
+  for j in 0..<x.len:
+    output[j] = x[j]
+  plan.deconvolve(b, meta, ws)
+  let total = timed(1, (for j in 0..<x.len: output[j] = x[j])):
+    plan.deconvolve(b, meta, ws)
+  doAssert output[^1] != x[^1]
+  echo traces, " x ", columns, ", 40 coefficients: ",
+    formatFloat(total / 1000, ffDecimal, 2), " ms panel, ",
+    formatFloat(total / traces, ffDecimal, 2), " us per trace"
+
+when isMainModule:
+  printHeader("Predictive deconvolution, float32, best of seven")
+  var rng = initRand(512)
+  single(40, 1, rng)
+  single(100, 12, rng)
+  single(250, 1, rng)
+  panel(rng)

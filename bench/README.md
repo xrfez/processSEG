@@ -471,3 +471,23 @@ traces are 7 %.
 | `noiseQc`, automatic (model, 618 traces not judged; its physical check, and the picks' trend for the steps' source fit) | 2.8 ms (3.8 % of the pick) |
 | `noiseQc`, station steps | 2.1 ms (2.9 %) |
 | `traceRolesInto` | 0.09 ms |
+
+## Predictive deconvolution
+
+2026-12-26, AMD Ryzen 9 3950X (32 threads), Linux/amd64, Nim 2.4.4, GCC 12.2.0.
+Built with `-d:danger --opt:speed --parallelBuild:1` and `-march=x86-64-v3`.
+One-minute load average was 111.41 at the start and 107.85 at the end. The benchmark ran
+in 6.18 s, with peak RSS 48.2 MiB.
+
+`bdecon.nim` uses one thread and reports the best of seven samples. The float32 traces have
+3,000 samples, with a 1,500-sample window for autocorrelation. The isolated kernel timings
+include the 250-coefficient solve. Public design requires at least 2,510 samples in that case.
+
+| Coefficients | Gap (samples) | Autocorrelation (µs/trace) | Solve (µs/trace) | Apply (µs/trace) |
+|---|---:|---:|---:|---:|
+| 40 | 1 | 30.27 | 3.98 | 25.72 |
+| 100 | 12 | 65.44 | 19.17 | 40.09 |
+| 250 | 1 | 95.34 | 110.51 | 86.86 |
+
+The public `deconvolve` call took **96.80 ms** (48.40 µs/trace) for a panel of
+2,000 × 3,000 samples with 40 coefficients per trace.
