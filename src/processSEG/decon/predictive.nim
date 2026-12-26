@@ -31,10 +31,10 @@ type
     phase*: WaveletPhase       ## The caller's wavelet phase assumption.
     gapMs*: float64
       ## Prediction gap in ms, rounded to the first lag, at least one sample (spiking).
-      ## For ringing, use whole sample intervals or see the exact rule in `predictiveSpec`.
+      ## For ringing, use whole multiples of the sample interval or see `predictiveSpec`.
     lengthMs*: float64
       ## Operator length in ms, rounded to a tap count of at least one.
-      ## For ringing, use whole sample intervals or see the exact rule in `predictiveSpec`.
+      ## For ringing, use whole multiples of the sample interval or see `predictiveSpec`.
     prewhitenPercent*: float64 ## Stabilization added as a percentage of zero-lag energy.
     windowStart*: MuteCurve ## Start time in ms as a function of offset.
     windowMs*: float64 ## Window duration in ms. NaN means through the last live sample.
@@ -65,7 +65,8 @@ type
 
 func predictiveSpec*(phase: WaveletPhase; gapMs, lengthMs: float64; windowStart: MuteCurve;
     windowMs = NaN; prewhitenPercent = 0.1): DeconSpec =
-  ## Specifies a filter. Enter `gapMs` and `lengthMs` as whole sample intervals.
+  ## Specifies a filter. Enter `gapMs` and `lengthMs` in ms, as whole multiples of the
+  ## sample interval (at 2 ms: 56, not 57 or 28).
   ## A ringing period `P` is covered if `gapMs <= P` and
   ## `gapMs + lengthMs >= P + dtMs`, where `dtMs` is the sample interval in ms.
   ## For arbitrary settings, set `k = round(P / dtMs)` and check

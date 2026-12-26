@@ -71,9 +71,10 @@ Look for recurring peaks or troughs in the autocorrelation to estimate the ringi
 
 A zero gap means one sample, the spiking case. For ringing, place a longer gap after the
 main wavelet. The second zero crossing can help judge how long the wavelet lasts. Enter
-`gapMs` and `lengthMs` as whole sample intervals. A ringing period `P` in ms is covered if
-`gapMs <= P` and `gapMs + lengthMs >= P + dtMs`. The extra interval accounts for the
-last tap, which is one sample before the end of the filter's reach.
+`gapMs` and `lengthMs` in ms, as whole multiples of the sample interval (at 2 ms: 56, not 57
+or 28). A ringing period `P` in ms is covered if `gapMs <= P` and
+`gapMs + lengthMs >= P + dtMs`. The extra interval accounts for the last tap, which is one
+sample before the end of the filter's reach.
 
 For arbitrary settings, use the lag `k` read from the autocorrelation or estimate it as
 `k = round(P / dtMs)`. The exact rule is `max(1, round(gapMs / dtMs)) <= k <= plan.reach - 1`.
