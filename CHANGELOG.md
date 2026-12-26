@@ -14,6 +14,9 @@
 - `$` of a `ScaleGroup` prints a header value with the digits that tell it from its neighbours:
   two constants that seven digits made alike now print apart. Whole numbers print as before, and
   a float32 field prints as its float32, not with 17 digits.
+- Predictive deconvolution designs one operator per trace or per gather and reports the
+  design window, residual energy and reasons for skipped rows. Design uses whole traces.
+  Reuse stored operators for a zoom window with leading context. Tried on synthetic data only.
 
 ## 0.24.0
 

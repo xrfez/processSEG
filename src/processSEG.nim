@@ -30,6 +30,7 @@
 ## - `processSEG/filter/iir`: `IirPlan`, Butterworth biquads, zero and minimum phase;
 ## - `processSEG/gain/gain`: fixed dB gain, normalization (`NormalizePlan`), AGC (`AgcPlan`);
 ## - `processSEG/gain/curves`: time-variant gain (`GainCurve`, `GainCurvePlan`);
+## - `processSEG/decon/predictive`: predictive deconvolution with per-row evidence.
 ## - `processSEG/gain/stats`: per-trace and panel RMS, max and percentile clip;
 ## - `processSEG/core/shift`: fractional time shifts of a row (`shiftSamples`,
 ##   `sincInto`, `SincHalf`); a stored trace placed later (`placedWhole`, `placedSinc`);
@@ -114,6 +115,7 @@ import processSEG/core/leaptime
 import processSEG/fft/[plan, spectrum, hilbert, spectrogram, fk]
 import processSEG/filter/[design, apply, iir]
 import processSEG/filter/geophone
+import processSEG/decon/predictive
 import processSEG/gain/[gain, curves, stats]
 import processSEG/[pipeline, adapters, batch, filescales]
 import processSEG/core/pool
@@ -141,4 +143,4 @@ export taper, sweep, pilot, correlate, vstack, slice, measuregrid, patch, fold, 
     calibrate, sweeptrack, sweepedge, crosscorrelate, matchpeak,
     sweepmatch, vibqc, recfilter, synth,
     exclusion, signalend, leaptime, sweepshape
-export midpoints, geophone
+export midpoints, geophone, predictive

@@ -379,6 +379,14 @@ view that decodes only samples `a..b` would show edge artefacts at both ends of 
   and are outside its live length), builds the meta (`chunkMeta(c)` picks up
   `c.firstSample`), processes, and draws columns `a − w.a .. b − w.a`.
 
+For predictive deconvolution, call `DeconPlan.designInto` on whole traces. Keep the
+`DeconOperators` and display their per-row evidence beside the result. To redraw a zoom
+window, decode `plan.reach - 1` extra samples before the displayed interval, or as many as
+exist before it at the trace start. Keep the row order and sample interval from design.
+Pass the window's actual `firstSample` in
+`ChunkMeta`, call `ops.apply`, and discard the leading context. See the
+[predictive deconvolution guide](guide/deconvolution.md).
+
 At the true ends of a trace, a filter does the edge handling itself (`geophoneOp` also
 removes the line and pads with zeros, but does not add the line back):
 

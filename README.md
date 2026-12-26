@@ -10,6 +10,7 @@ time, from an interactive viewer or a batch job.
   distribute traces across cores.
 - Measure geometry, first breaks, amplitudes and vibrator signals with evidence for each result.
   Compare paired station positions for a feet/metres mismatch or a common shift.
+- Design predictive deconvolution per trace or per gather and inspect the design evidence.
 - Query the offset class and azimuth sector for individual traces. Find a cutoff for unusually
   low record scores with `lowOutlierLimit`.
 
