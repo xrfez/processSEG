@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `processSEG/statics/timeterms` fits source and receiver delays and cell velocities from
+  first breaks. Release depends on detecting ambiguity between delay and velocity. On a line
+  shot from one end, the fit can be perfect while the delays are wrong.
+
 ## 0.24.0
 
 - Built and tested with Nim 2.4.4 and against parseSEG 0.31.0 (the lock moved from 0.30.0).

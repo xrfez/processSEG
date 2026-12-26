@@ -225,6 +225,14 @@ All of it arrives through `TraceKeys`; processSEG never reads header bytes itsel
   Exact for flat layers; tried on synthetic numbers only. Where the base of the weathering
   changes level, that change times `1/vReplacement - 1/v2` is left in the event times at
   each end; with the replacement velocity equal to the refractor's nothing is left.
+- **First-break delays (unreleased):** `solveTimeTerms` in
+  [`statics/timeterms`](../src/processSEG/statics/timeterms.nim) fits source and receiver
+  delays and a refractor velocity for each cell. Append the confident picks from one arrival
+  branch to a single list in any shot order. Use zero-based station indices and assign each
+  pick to its source-receiver midpoint cell. Budget the pick list plus `timeTermsMemory`.
+  Read the residual RMS and verdicts, and add source and receiver terms within the same
+  `part`. A line shot from one end can give wrong delays even with a perfect fit. Release
+  depends on detecting this ambiguity.
 - **Changes:** `applySurvey` and `HeaderEditor` writes refresh the stored keys and bump
   `keysRevision(f)`. Anything derived from keys (moveout ticks, bins) records the revision
   it was made from and is recomputed when it changes.
