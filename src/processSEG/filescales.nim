@@ -158,6 +158,16 @@ proc segdScale(f: SeismicFile, t: int, fields: var seq[(string, float64)],
 
 # ------------------------------------------------------------------ SEG-Y --
 
+func decimalConstant(mantissa, exponent: float64): float64 =
+  # mantissa · 10^exponent. The power of ten alone is a normal float64 for every
+  # ordinary exponent; beyond that it is subnormal, zero or infinite, so the
+  # exponent is split in two and the mantissa meets each part in turn.
+  let power = pow(10.0, exponent)
+  result = if power.classify == fcNormal: mantissa * power
+    else:
+      let half = trunc(exponent / 2)
+      mantissa * pow(10.0, half) * pow(10.0, exponent - half)
+
 func segyScale(n, valueUnit, mantissa, exponent, units: float64): tuple[
     scale: FileScale, reason: string] =
   result.scale = initFileScale()
@@ -165,7 +175,7 @@ func segyScale(n, valueUnit, mantissa, exponent, units: float64): tuple[
   let base = pow(2.0, -n)
   let vu = int(valueUnit)
   let q = segyQuantity(vu)
-  let c = mantissa * pow(10.0, exponent)
+  let c = decimalConstant(mantissa, exponent)
   # A NaN unit names no code: it is one the library does not know, like -1.
   let tu = if units.isNaN: -1 else: int(units)
   let tq = segyQuantity(tu)

@@ -8,6 +8,9 @@
   `import processSEG` does not export the module.
 - A SEG-Y trace whose transduction unit is NaN now names no quantity, as an unknown unit code
   does; `int` of a NaN was undefined behaviour. Other headers give the same scales as before.
+- A SEG-Y transduction constant whose power of ten alone is subnormal (an exponent below -308)
+  keeps its digits: the exponent is split, and the constant is within two ulps of its decimal
+  value. Ordinary exponents give the same bits as before.
 
 ## 0.24.0
 

@@ -9,6 +9,9 @@
 ## The NaN transduction unit cases were seen to fail under UBSan with
 ## `-fsanitize=float-cast-overflow` once the NaN check was removed: `int` of a
 ## NaN is undefined, and a plain build gives the same answer by luck.
+## The constant cases were seen to fail with the power of ten taken alone
+## (`mantissa * pow(10, exponent)`): for exponents below -308 the power is
+## subnormal and the constant loses digits (1.5e-9 relative at 2e-306).
 
 import std/[assertions, math, monotimes, options, os, random, strutils, times]
 import parseSEG, processSEG
@@ -253,6 +256,31 @@ proc main*() =
           failures.add "scaleReport trace " & $i & " text is " & $g
       f.close()
       removeFile(path)
+    doAssert failures.len == 0, failures.join("\n")
+
+  block segy_constant:
+    # mantissa · 10^exponent keeps today's bits for ordinary exponents, and is
+    # within two ulps of the decimal value where the power of ten alone is
+    # subnormal (today it loses digits there).
+    var failures: seq[string] = @[]
+    func descaleOf(mantissa, exponent: float64): float64 =
+      # A volts trace with a transduction to volts: its descale is the constant.
+      filescales.segyScale(0, 2, mantissa, exponent, 2).scale.descale
+
+    for e in -30 .. 30:
+      for m in [1.0, 3.0, 1000.0, 123456789.0, 2147483647.0]:
+        let want = m * pow(10.0, float64(e))
+        if cast[uint64](descaleOf(m, float64(e))) != cast[uint64](want):
+          failures.add "constant " & $m & " e" & $e & " changed its bits"
+    for e in [-308, -309, -310, -312, -315, -317]:
+      for m in [1.0, 123456789.0, 2000000000.0]:
+        let want = parseFloat($m & "e" & $e)
+        if want.classify == fcNormal:
+          let got = descaleOf(m, float64(e))
+          # Positive floats order as their bit patterns: the difference is in ulps.
+          if abs(cast[int64](got) - cast[int64](want)) > 2:
+            failures.add "constant " & $m & "e" & $e & " gave " & $got & ", not " & $want
+    if descaleOf(1, 400) != 1: failures.add "a constant past float64 is not usable"
     doAssert failures.len == 0, failures.join("\n")
 
   block segy_transduction_resolved:
