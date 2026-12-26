@@ -238,8 +238,9 @@ All of it arrives through `TraceKeys`; processSEG never reads header bytes itsel
   the ties are reliable. A block joined by a few picks takes its constant from them. With one
   to three ties, one wild pick can move the block's constant or split it off. Count the picks
   that join your own surveys or swaths. Treat them as unrelated when fewer than about 10 picks
-  join them. A line shot from one end can give wrong delays even with a perfect fit. Release
-  depends on detecting this ambiguity.
+  join them. On a line many times longer than its spread, pick noise alone can tilt source
+  against receiver delays by several ms with a good RMS. A line shot from one end can give wrong
+  delays even with a perfect fit. Release depends on detecting this ambiguity.
 - **Changes:** `applySurvey` and `HeaderEditor` writes refresh the stored keys and bump
   `keysRevision(f)`. Anything derived from keys (moveout ticks, bins) records the revision
   it was made from and is recomputed when it changes.

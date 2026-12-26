@@ -20,7 +20,9 @@ type
     outlierSigmas*: float64 = 2.5 ## Nonnegative finite multiplier of the RMS residual.
     toleranceMs*: float64 = 0.01
       ## Positive finite limit in ms on a round's scaled normal residual (see `solveTimeTerms`).
-      ## The tolerance has the same meaning whatever the number of kept picks.
+      ## It has the same meaning whatever the number of kept picks. It is not the error of the
+      ## terms. Below about 1e-6, rounding can keep a large survey from ending and ruin its terms:
+      ## discard the terms when `converged` is false.
     maxRounds*: int = 12 ## Maximum selections, at least 1.
     maxSteps*: int = 1000 ## Maximum CG steps per round, at least 1.
 
