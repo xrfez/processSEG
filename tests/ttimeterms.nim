@@ -3,6 +3,8 @@
 ## `tiltedLine` and `weakTie` failed with a default `toleranceMs` of 0.001 (stations 13.2 ms off,
 ## 10 joining picks left out), `settling` with `div 100` for `div 10_000`, and the residuals between
 ## parts with the comparison of `part` removed from `residualMs`.
+## The single-tie tests failed with `rho / kept` under the square root and the old default.
+## `defaultTolerance` failed with 1e-5 ms or with the step loop's tolerance check removed.
 
 import std/[assertions, math, random]
 import processSEG/core/types
@@ -111,6 +113,30 @@ proc joinedBlocks(): Survey =
   for i in 0..<joiningPicks:
     result.addNoisyPick(rng, rng.rand(stations - 1), stations + rng.rand(stations - 1), i mod 2,
       float64(rng.rand(300..3000)), 0, 0, noise = 0)
+
+proc joinedGrids(side, pickCount: int; contrastMs: float64): Survey =
+  # Two square grids at 50 m spacing, with offsets from 600 to 3,000 m. Opposite shifts of
+  # source and receiver delays are visible only to the single pick joining the two grids.
+  let stations = side * side
+  var rng = initRand(81039)
+  result.picks = newSeqOfCap[TimePick](pickCount)
+  result.slowness = @[400 / 1024]
+  for blockIndex in 0..<2:
+    let shift = if blockIndex == 0: contrastMs / 2 else: -contrastMs / 2
+    for i in 0..<stations:
+      result.sources.add 20 + shift + float64(rng.rand(-64..64)) / 64
+      result.receivers.add 20 - shift + float64(rng.rand(-64..64)) / 64
+    let first = blockIndex * stations
+    for s in 0..<stations:
+      for r in 0..<stations:
+        let dx = s mod side - r mod side
+        let dy = s div side - r div side
+        let distanceSquared = dx * dx + dy * dy
+        if distanceSquared in 12 * 12..60 * 60:
+          let offset = round(50 * sqrt(float64(distanceSquared)))
+          result.addNoisyPick(rng, first + s, first + r, 0, offset, 0, 0, noise = 0)
+  result.addNoisyPick(rng, side - 1, stations, 0, 1000, 0, 0, noise = 0)
+  doAssert result.picks.len == pickCount
 
 proc solve(v: Survey; params = TimeTermParams(); stop: StopCheck = nil): TimeTerms =
   result = solveTimeTerms(v.picks, v.sources.len, v.receivers.len, v.slowness.len, params, stop)
@@ -235,6 +261,25 @@ proc weakTie() =
     "exact joining picks stay in, got " & $joined.leftOut & " left out, " & $joined.parts & " parts"
   for i in blocks.picks.len - joiningPicks..<blocks.picks.len:
     doAssert abs(joined.residualMs(blocks.picks[i])) < 0.1, "joining picks are fitted"
+
+proc singleTieResidual() =
+  let grids = joinedGrids(28, 769_633, 4)
+  let joined = grids.solve()
+  let residual = joined.residualMs(grids.picks[^1])
+  doAssert abs(residual) < 0.1, "single exact tie residual is " & $residual & " ms"
+
+proc singleTieKept() =
+  let grids = joinedGrids(36, 2_522_081, 10)
+  let joined = grids.solve()
+  doAssert joined.parts == 1 and joined.leftOut == 0,
+    "single exact tie must stay in, got " & $joined.parts & " parts, " &
+      $joined.leftOut & " left out"
+
+proc defaultTolerance() =
+  doAssert TimeTermParams().toleranceMs == 0.01, "default tolerance must be 0.01 ms"
+  let fit = solveTimeTerms([TimePick(ms: 1 / 256)], 1, 1, 1,
+    TimeTermParams(outlierFloorMs: Inf))
+  doAssert fit.converged and fit.steps == 0, "a round within tolerance takes no steps"
 
 proc settling() =
   # One station pair at offset 0, so the fit is the mean, with a fixed limit of 6 ms. Round 2 leaves
@@ -390,6 +435,9 @@ proc main*() =
   settling()
   tiltedLine()
   weakTie()
+  singleTieResidual()
+  singleTieKept()
+  defaultTolerance()
   noisy()
 
 when isMainModule: main()

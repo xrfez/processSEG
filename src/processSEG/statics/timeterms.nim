@@ -18,7 +18,7 @@ type
     minPicks*: int = 8            ## Kept picks a station or a cell needs, at least 2.
     outlierFloorMs*: float64 = 6  ## Minimum rejection limit in ms. Inf disables rejection.
     outlierSigmas*: float64 = 2.5 ## Nonnegative finite multiplier of the RMS residual.
-    toleranceMs*: float64 = 1e-5
+    toleranceMs*: float64 = 0.01
       ## Positive finite limit on the stopping metric of a round. It says how little the next step
       ## has left to correct, averaged over all kept picks. It is not the error of the terms. On a
       ## line many times longer than its spread, a slow tilt of source against receiver terms hardly
@@ -185,11 +185,14 @@ func advanceDirection(gradient, diagonal: openArray[float64]; beta: float64;
     direction[i] = gradient[i] * diagonal[i] + beta * direction[i]
   {.pop.}
 
+func stoppingResidualMs(rho: float64; kept: int): float64 {.inline, raises: [].} =
+  sqrt(rho * float64(kept))
+
 proc fitRound(picks: openArray[TimePick]; sources, stations, kept: int; params: TimeTermParams;
     stop: StopCheck; w: var Work; steps: var int): FitStatus {.raises: [].} =
   var rho = startDirection(w.gradient, w.diagonal, w.direction)
   var step = 0
-  while step < params.maxSteps and sqrt(rho / float64(kept)) > params.toleranceMs:
+  while step < params.maxSteps and stoppingResidualMs(rho, kept) > params.toleranceMs:
     if stop != nil and stop():
       return fsStopped
     let energy = normalProduct(picks, w.direction, w.omitted, sources, stations, w.product)
@@ -200,7 +203,7 @@ proc fitRound(picks: openArray[TimePick]; sources, stations, kept: int; params: 
     rho = next
     inc step
     inc steps
-  result = if sqrt(rho / float64(kept)) <= params.toleranceMs: fsConverged else: fsStepLimit
+  result = if stoppingResidualMs(rho, kept) <= params.toleranceMs: fsConverged else: fsStepLimit
 
 func rmsResidual(picks: openArray[TimePick]; model: openArray[float64];
     bits: openArray[uint64]; sources, stations, kept: int): float64 {.raises: [].} =
