@@ -33,7 +33,8 @@
 - `$` of a `ScaleGroup` prints a header value with the digits that tell it from its neighbours:
   two constants that seven digits made alike now print apart. Whole numbers print as before when
   seven digits hold them, else all their digits, and a float32 field prints as its float32, not
-  with 17 digits.
+  with 17 digits. The zeros at the end of a fraction before an exponent go, so 1e-5 prints as
+  `1e-05` and 10000000 as `1e+07`; the text reads back as the same number.
 - Predictive deconvolution designs one operator per trace or per gather and reports the
   design window, residual energy and reasons for skipped rows. Design uses whole traces.
   Reuse stored operators for a zoom window with leading context. Tried on synthetic data only.

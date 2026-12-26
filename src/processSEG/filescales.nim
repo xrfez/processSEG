@@ -338,6 +338,7 @@ func headerValueText(v: float64, float32Field: bool): string =
     if float32(back) != float32(v): result = $float32(v)
   elif back != v:
     result = $v
+  result.trimZeros() # the zeros at the end of a fraction go, before an exponent too: 1e-05
 
 func `$`*(g: ScaleGroup): string =
   ## Formats the traces, channel set, header values, scale and any reason
@@ -349,10 +350,7 @@ func `$`*(g: ScaleGroup): string =
   result.add ": "
   var parts: seq[string]
   for (name, v) in g.fields:
-    var text = (if v.isNaN: "none" else: headerValueText(v, name in float32Fields))
-    if '.' in text and 'e' notin text:
-      text.trimZeros()
-      if text.endsWith('.'): text.setLen(text.len - 1)
+    let text = if v.isNaN: "none" else: headerValueText(v, name in float32Fields)
     parts.add name & " = " & text
   result.add parts.join(", ") & " → " & $g.scale
   if g.reason.len > 0:

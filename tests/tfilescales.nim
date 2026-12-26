@@ -12,6 +12,8 @@
 ## The constant cases were seen to fail with the power of ten taken alone
 ## (`mantissa * pow(10, exponent)`): for exponents below -308 the power is
 ## subnormal and the constant loses digits (1.5e-9 relative at 2e-306).
+## The header value cases with an exponent were seen to fail with the zeros
+## before it kept (`1.000000e-05`, not `1e-05`).
 
 import std/[assertions, math, monotimes, options, os, random, strutils, times]
 import parseSEG, processSEG
@@ -523,10 +525,15 @@ proc main*() =
       failures.add "12345678 printed as " & valueText(12345678.0, float64Name)
     if valueText(10.0, float64Name) != "10" or valueText(-10.0, float64Name) != "-10":
       failures.add "whole numbers no longer print as before"
-    # A whole number that seven digits tell apart prints as before, in either kind.
+    # A whole number that seven digits tell apart prints as before, in either kind;
+    # the zeros at the end of a fraction before an exponent go, in either kind.
     for name in [float64Name, float32Name]:
-      if valueText(1e7, name) != "1.000000e+07":
-        failures.add name & " 1e7 printed as " & valueText(1e7, name)
+      for (v, want) in [(1e7, "1e+07"), (1e10, "1e+10"), (1e-5, "1e-05"), (2.5e-7, "2.5e-07")]:
+        if valueText(v, name) != want:
+          failures.add name & " " & $v & " printed as " & valueText(v, name)
+    for (v, want) in [(1e-5'f32, "1e-05"), (2.5e-7'f32, "2.5e-07")]:
+      if valueText(float64(v), float32Name) != want:
+        failures.add "a float32 " & $v & " printed as " & valueText(float64(v), float32Name)
     if valueText(NaN, float64Name) != "none":
       failures.add "NaN printed as " & valueText(NaN, float64Name)
     doAssert failures.len == 0, failures.join("\n")
