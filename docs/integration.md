@@ -231,9 +231,15 @@ All of it arrives through `TraceKeys`; processSEG never reads header bytes itsel
   branch to a single list in any shot order. Use zero-based station indices and assign each
   pick to its source-receiver midpoint cell. Budget the pick list plus `timeTermsMemory`.
   Read the residual RMS and verdicts, and add source and receiver terms within the same
-  `part`; `residualMs` is NaN for a pick between two parts. `converged` says that the solve ended
-  by its own rule, not that the delays are right. A line shot from one end can give wrong delays
-  even with a perfect fit. Release depends on detecting this ambiguity.
+  `part`. `residualMs` is NaN for a pick between two parts. `toleranceMs` defaults to 0.01 ms
+  and has the same meaning whatever the number of picks. `converged` means the solve reached
+  that tolerance and the selection settled. At the default tolerance, solving on is expected
+  to move the delays very little. The flag cannot tell whether the delays are accurate or
+  the ties are reliable. A block joined by a few picks takes its constant from them. With one
+  to three ties, one wild pick can move the block's constant or split it off. Count the picks
+  that join your own surveys or swaths. Treat them as unrelated when fewer than about 10 picks
+  join them. A line shot from one end can give wrong delays even with a perfect fit. Release
+  depends on detecting this ambiguity.
 - **Changes:** `applySurvey` and `HeaderEditor` writes refresh the stored keys and bump
   `keysRevision(f)`. Anything derived from keys (moveout ticks, bins) records the revision
   it was made from and is recomputed when it changes.

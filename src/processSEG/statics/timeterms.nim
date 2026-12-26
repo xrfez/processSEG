@@ -19,12 +19,8 @@ type
     outlierFloorMs*: float64 = 6  ## Minimum rejection limit in ms. Inf disables rejection.
     outlierSigmas*: float64 = 2.5 ## Nonnegative finite multiplier of the RMS residual.
     toleranceMs*: float64 = 0.01
-      ## Positive finite limit on the stopping metric of a round. It says how little the next step
-      ## has left to correct, averaged over all kept picks. It is not the error of the terms. On a
-      ## line many times longer than its spread, a slow tilt of source against receiver terms hardly
-      ## shows in it, nor do a few picks that alone join two large blocks. On a synthetic 200 km
-      ## line with receivers up to 3,000 m ahead and 800 m behind, 0.001 stopped with stations 10 to
-      ## 14 ms off and the default with less than 1 ms.
+      ## Positive finite limit in ms on a round's scaled normal residual (see `solveTimeTerms`).
+      ## The tolerance has the same meaning whatever the number of kept picks.
     maxRounds*: int = 12 ## Maximum selections, at least 1.
     maxSteps*: int = 1000 ## Maximum CG steps per round, at least 1.
 
@@ -62,10 +58,9 @@ type
     rmsMs*: float64 = NaN                  ## RMS residual over all kept picks, in ms.
     rounds*, steps*: int                   ## Selections made, and CG steps in all.
     converged*: bool
-      ## `toleranceMs` met and the selection settled. Says that the solve ended by its own rule, not
-      ## that the terms are right. On a long line with a short spread, pick noise alone can tilt
-      ## them by about 1 ms with a perfect `rmsMs`, and a looser `toleranceMs` can leave them 10 ms
-      ## off with `converged` true.
+      ## `toleranceMs` met and the selection settled. At the default tolerance, solving on
+      ## is expected to move the fitted terms very little. This flag cannot tell whether
+      ## the fitted terms are accurate or the picks tying blocks together are reliable.
     stopped*: bool ## The caller stopped the solve. Results are empty.
 
   Work = object
@@ -315,16 +310,18 @@ proc solveTimeTerms*(picks: openArray[TimePick]; sources, receivers, cells: int;
   ## on the normal equations read the list once per step. The next round leaves out residuals
   ## beyond `max(outlierFloorMs, outlierSigmas * RMS)` and can take earlier picks back. A large
   ## share of late picks can raise the RMS enough to stay in. Read `rmsMs` and `converged`.
-  ## The stopping metric is the square root of the sum of squared normal residuals divided
-  ## by their squared column norms and by the kept pick count. A selection settles when at most
-  ## one pick in 10,000 changes sides, or rejection is disabled.
+  ## A round ends when its scaled normal residual is at most `toleranceMs` (default 0.01 ms,
+  ## whatever the number of picks). Divide each squared normal residual by its squared column
+  ## norm, sum the results, multiply by the kept pick count and take the square root.
+  ## A selection settles when at most one pick in 10,000 changes sides, or rejection is disabled.
   ##
   ## In each part, the mean resolved source term equals the mean resolved receiver term when both
   ## exist. In a part with resolved terms on one side only, their constant is arbitrary and only
-  ## differences between them hold. Source plus receiver holds within one part. One wild pick
-  ## between parts can join them and move their constants. Velocity is assumed constant within a
-  ## cell. Azimuths are left to the caller. On a line shot from one end the reported delays can be
-  ## wrong despite a small RMS.
+  ## differences between them hold. Source plus receiver holds within one part. A block joined
+  ## by a few picks takes its constant from them. With one to three ties, one wild pick can move
+  ## the block's constant or split it off. `converged` cannot tell whether those ties are reliable.
+  ## Velocity is assumed constant within a cell. Azimuths are left to the caller. On a line shot
+  ## from one end the reported delays can be wrong despite a small RMS.
   ##
   ## Runs on the calling thread. All buffers are allocated before the first step. Calls `stop`
   ## once before each pass. Bad limits, negative counts, excessive sizes, out-of-range indices and
