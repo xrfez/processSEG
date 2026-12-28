@@ -7,6 +7,7 @@
 ## scratch reserved for an empty block.
 ## `untouchedRows` failed with rows that are not live held to the block's length, and
 ## `applyContracts` with an exact interval in the design or in `apply`.
+## `windows` failed when the whole-trace error named the block row instead of the trace.
 ## The lag sweep and the 4 ms ringing check failed with the unqualified millisecond sum rule.
 
 import std/[assertions, math, random]
@@ -344,8 +345,9 @@ proc allShort() =
 proc windows() =
   const n = 600
   const shown = 210
-  var g = cmpGather[float64](0, [25.0], n, 2)
+  var g = cmpGather[float64](0, [25.0, 35.0], n, 2)
   arTrace(rowBlock(g.data).row(0), 54)
+  arTrace(rowBlock(g.data).row(1), 55)
   let meta = initChunkMeta(g.rows, 2)
   let plan = initDeconPlan(float64, predictiveSpec(wpMinimum, 6, 10, timeMute(0)), 2, n)
   var ws = initWorkspace()
@@ -367,14 +369,14 @@ proc windows() =
     checkError("deconvolution design needs whole traces of the planned width", proc() =
       plan.deconvolve(blockView, windowMeta, ws))
   var longer = original.clone()
-  longer.numSamples[0] = n + 1
-  let longerMeta = initChunkMeta(longer.rows, 2)
-  const tooLong = "deconvolution design needs whole traces: trace 0 has 601 samples, the block 600"
-  checkError(tooLong, proc() =
-    plan.designInto(rowBlock(longer.data), longerMeta, dsTrace, ops, ws))
-  checkError(tooLong, proc() = plan.deconvolve(rowBlock(longer.data), longerMeta, ws))
+  longer.numSamples[1] = n + 1
+  let longerBlock = rowBlock(longer.data).sub(1..1)
+  let longerMeta = initChunkMeta(longer.rows.sub(1..1), 2)
+  const tooLong = "deconvolution design needs whole traces: trace 1 has 601 samples, the block 600"
+  checkError(tooLong, proc() = plan.designInto(longerBlock, longerMeta, dsTrace, ops, ws))
+  checkError(tooLong, proc() = plan.deconvolve(longerBlock, longerMeta, ws))
   for j in 0..<n:
-    doAssert bits(longer.data[0, j]) == bits(original.data[0, j]), "refused after a change"
+    doAssert bits(longer.data[1, j]) == bits(original.data[1, j]), "refused after a change"
   ops.apply(rowBlock(g.data), meta, ws)
   for missing in 0..1:
     let lead = plan.reach - 1 - missing

@@ -77,9 +77,10 @@ compiled.apply(b, meta, ws)
 ```
 
 `deconOp` uses whole traces and designs from the data that reaches the step. To inspect
-the design evidence, call `designInto` with `dsTrace` on that same input. The
-[pipeline guide](pipelines.md#predictive-deconvolution) describes whole-trace decoding
-and using stored operators for zoom windows.
+the design evidence, call `designInto` with `dsTrace` on that same input. In a stack, a trace
+whose design is refused passes through deconvolution as it arrived and is summed without a
+separate refusal count. The [pipeline guide](pipelines.md#predictive-deconvolution) describes
+whole-trace decoding and using stored operators for zoom windows.
 
 ## Choose the window, gap and length
 

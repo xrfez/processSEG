@@ -115,9 +115,10 @@ and under 0.5 % with twice the context. A single short window can be further off
 ## Predictive deconvolution
 
 `deconOp(spec)` designs one prediction filter per live trace from the samples at that step
-in the flow. If design is refused, the step leaves the row as it arrived. Serial and pool
-processing use the same per-trace design. `compile` validates the specification for the
-interval and record length, including the refusal of spiking on zero-phase data.
+in the flow. If design is refused, the step leaves the row as it arrived and a stack sums
+that trace without a separate refusal count. Serial and pool processing use the same per-trace
+design. `compile` validates the specification for the interval and record length, including
+the refusal of spiking on zero-phase data.
 
 Decode whole traces before applying a flow with deconvolution, even for a zoomed view.
 `flow.requiredMargin(dtMs, recordSamples = traceLen)` and the compiled plan's margin both
