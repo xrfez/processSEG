@@ -32,7 +32,8 @@
 ##   only for traces with extension blocks after THE#1.
 ## - **SEG-Y:** trace bytes 169-170 (N, the trace weighting factor: one count
 ##   is 2^−N), 203-204 (the trace value unit), 205-212 (the transduction
-##   constant `C`, mantissa × 10^exponent, and its units). A count is
+##   constant `C`, mantissa × 10^exponent, and its units). Reading bytes
+##   203-212 in Rev 0 files too is an assumption. A count is
 ##   `2^−N` of the value unit. A value unit of Pa, m/s, m/s² or N makes
 ##   the samples already physical (`FileScale.physical`). `C` contradicts
 ##   that value unit when its own unit is another one of Pa, m/s, m/s² and
@@ -52,7 +53,9 @@
 ##   (`2^−N · C` per count); `C` in V or mV gives the descale; `C` with
 ##   unknown units is ignored (the report shows it).
 ## - **SEG-2:** DESCALING_FACTOR (mV per count) and STACK: one shot's
-##   millivolts are `sample · DESCALING_FACTOR / STACK`.
+##   millivolts are `sample · DESCALING_FACTOR / STACK`. A missing or NaN STACK
+##   counts as 1. A stated STACK that is zero, negative, infinite or text
+##   also counts as 1 and appears in `ScaleGroup.unused`.
 ##
 ## The report adds the fields that tell whether a gain is inside the descale:
 ## SEG-Y bytes 119-124 (gain type, instrument gain constant and initial gain

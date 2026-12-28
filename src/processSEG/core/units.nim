@@ -112,8 +112,8 @@ type
     ## What a file's own headers say about one trace's scale, in SI, as
     ## `fileScalesInto` reads them (NaN where they say nothing).
     descale*: float64
-      ## Volts per recorded unit; when `physical`, units of `unit` per
-      ## recorded unit.
+      ## Volts per recorded unit or, when `physical`, units of `unit` per
+      ## recorded unit. A finite positive value is usable.
     sensitivity*: float64 ## Volts per unit of `unit`.
     unit*: AmplitudeUnit
       ## The quantity the headers name (`auVelocity`, `auAcceleration`,

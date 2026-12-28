@@ -2705,8 +2705,8 @@ Volts at the recorder's input per recorded unit. `Descale()` is not set (`isSet`
 
 ```nim fragment
 FileScale = object
-  descale*: float64 ## Volts per recorded unit; when `physical`, units of `unit` per
-                    ## recorded unit.
+  descale*: float64 ## Volts per recorded unit or, when `physical`, units of `unit` per
+                    ## recorded unit. A finite positive value is usable.
   sensitivity*: float64      ## Volts per unit of `unit`.
   unit*: AmplitudeUnit ## The quantity the headers name (`auVelocity`, `auAcceleration`,
                        ## `auPressure`): the unit of `sensitivity`, or of the samples when
