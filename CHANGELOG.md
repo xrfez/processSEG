@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.25.0
 
+- Built and tested with Nim 2.4.4 and against parseSEG 0.32.0 (the lock moved from 0.31.0).
+  `requires` now names parseSEG 0.31.0 or newer; the 0.21.0 it named was never tried with this code.
+  Take 0.32.0 where several threads open multiplexed SEG-D files at once: before it they could
+  read each other's samples without an error.
 - `chooseByLine` gives doubtful first-break picks (confidence 0 and an earlier onset, new in
   0.24.0) the one of their two times that the record's first-break line supports, with the
   confidence of that time's SNR, and leaves the other in `earlier`. It returns a `LineChoice`.
@@ -20,10 +24,10 @@
   `maxStretch` 0.05 stayed within 4 ms and 0.8 % (for the time), one of 20 to 24 ms with 0.1
   within 0.6 % and 10 ms (for the velocity); with 24 traces that one was up to 23 ms and 1.8 %
   off. Tried on synthetic gathers only.
-- `processSEG/statics/timeterms` fits source and receiver delays and cell velocities from
-  first breaks. Release depends on detecting ambiguity between delay and velocity. On a line
-  shot from one end, the fit can be perfect while the delays are wrong. Until then
-  `import processSEG` does not export the module.
+- `processSEG/statics/timeterms`, which fits source and receiver delays and cell velocities from
+  first breaks, is in the source but not released: `import processSEG` does not export it. On a
+  line shot from one end the fit can be perfect while the delays are wrong, and it does not yet
+  detect that ambiguity between delay and velocity.
 - A SEG-Y trace whose transduction unit is NaN now names no quantity, as an unknown unit code
   does; `int` of a NaN was undefined behaviour. Other headers give the same scales as before.
 - A SEG-Y transduction constant keeps its digits when its power of ten is subnormal or rounds to
