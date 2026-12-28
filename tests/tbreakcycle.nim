@@ -1,6 +1,10 @@
 ## Synthetic cycle checks. Clearing verdicts, bypassing the shape, order,
 ## parameter, live-window and neighbour checks, skipping run assembly, dropping
 ## polarity or timing decisions, and allocating on reuse break these tests.
+## So do rounding the near lag up, leaving the found lag in the residual, keeping
+## every shift, one sweep, shifts not centred, no margin or near limit on an upside
+## down wave, the line's median for the local one, an unknown trace start left NaN,
+## and a run that goes on past a trace that cannot be judged.
 
 import std/[assertions, math]
 import processSEG
@@ -114,6 +118,52 @@ proc main*() =
     for x in b.row(28).mitems: x = -x
     s.check(dst)
     doAssert dst.verdict[28] == cvOpposite, "reversed trace is cvOpposite"
+
+  block manySwapped:
+    # Rows 0..15 and 50..59 of 60 are swapped. Without the search, with one sweep, or
+    # with the shifts not centred on their median, some of them pass as cvSame.
+    var s = scene[float32]()
+    for r in 0..<60:
+      if r notin 16..49:
+        s.picks[r].timeMs += HalfCycle
+        s.picks[r].col += int(HalfCycle / Dt)
+    s.check(dst)
+    for r in 0..<60:
+      if r in 16..49: doAssert dst.verdict[r] == cvSame, "right pick at row " & $r
+      else: doAssert dst.verdict[r] in {cvOther, cvOpposite}, "swapped pick at row " & $r
+
+  block oppositeRules:
+    var s = scene[float32]()
+    for x in rowBlock(s.samples).row(28).mitems: x = -x
+    s.check(dst, CycleParams(margin: 1))
+    doAssert dst.verdict[28] == cvUnsure, "upside down needs a correlation advantage"
+    s.picks[28].timeMs += HalfCycle
+    s.picks[28].col += int(HalfCycle / Dt)
+    s.check(dst, CycleParams())
+    doAssert dst.verdict[28] == cvLate, "upside down only near the pick; it fits off the line"
+
+  block tiltedModel:
+    var s = scene[float32]()
+    for r, ms in s.model.mpairs: ms += float64(r)
+    s.check(dst)
+    for r, v in dst.verdict: doAssert v == cvSame, "local residual, not the line's, at row " & $r
+
+  block unknownStart:
+    var s = scene[float32]()
+    for r in 0..<60:
+      s.keys[r].t0Ms = NaN
+      s.picks[r].timeMs -= T0
+    s.check(dst)
+    for v in dst.verdict: doAssert v == cvSame, "an unknown trace start is 0 ms"
+
+  block unsureEndsRun:
+    let s = scene[float32](shifted = HalfCycle)
+    for x in rowBlock(s.samples).row(27).mitems: x = 0
+    s.check(dst)
+    let v = dst.verdict[26]
+    doAssert dst.verdict[27] == cvUnsure
+    doAssert dst.runs == @[CycleRun(first: 26, last: 26, verdict: v),
+      CycleRun(first: 28, last: 29, verdict: v)], "a trace that cannot be judged ends a run"
 
   block thresholds:
     let shifted = scene[float32](shifted = HalfCycle)
