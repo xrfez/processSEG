@@ -252,7 +252,8 @@ proc checkCycles*[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
     let period = periodOf(localStack)
     if period > 0:
       dst.periodMs = float64(period) * dt
-      let near = int(round(NearShare * float64(period)))
+      # Rounded down: a lag past the share is another cycle, however coarse the samples.
+      let near = int(NearShare * float64(period))
       beginStack()
       for k, r in order:
         update(k, -1)
@@ -282,7 +283,9 @@ proc checkCycles*[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
                     let value = picks[neighbour].timeMs - modelMs[neighbour]
                     if abs(value) < Inf: dst.median.add value
                 if dst.median.len > 0 and abs(residual) < Inf:
-                  if abs(residual - upperMedian(dst.median)) > NearShare * dst.periodMs:
+                  # The found lag is picking scatter within the cycle, not lateness.
+                  let late = residual - upperMedian(dst.median) + float64(bestLag) * dt
+                  if abs(late) > NearShare * dst.periodMs:
                     dst.verdict[r] = cvLate
             elif best - here >= params.margin:
               dst.verdict[r] = cvOther

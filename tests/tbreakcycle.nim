@@ -14,6 +14,7 @@ const
   HalfCycle = 18.0
 
 type Scene[T] = object
+  dt: float64
   samples: Tensor[T]
   keys: seq[TraceKeys]
   counts, order: seq[int]
@@ -21,14 +22,15 @@ type Scene[T] = object
   model: seq[float64]
   mask: seq[bool]
 
-proc scene[T: SampleType](n = 60; shifted = 0.0; delayed = 0.0): Scene[T] =
+proc scene[T: SampleType](n = 60; shifted = 0.0; delayed = 0.0; dt = Dt): Scene[T] =
+  result.dt = dt
   result.samples = zeros[T](n, Cols)
   let b = rowBlock(result.samples)
   for r in 0..<n:
-    let onset = 140.0 + Dt * float64(r)
-    let origin = T0 + Dt * FirstSample.float64
+    let onset = 140.0 + dt * float64(r)
+    let origin = T0 + dt * FirstSample.float64
     let affected = r in 26..29
-    var keys = stationKeys(0, 100 + 20 * r.float64, 0, 0, Dt)
+    var keys = stationKeys(0, 100 + 20 * r.float64, 0, 0, dt)
     keys.t0Ms = T0
     result.keys.add keys
     result.counts.add Cols + FirstSample
@@ -36,12 +38,12 @@ proc scene[T: SampleType](n = 60; shifted = 0.0; delayed = 0.0): Scene[T] =
     result.mask.add true
     result.model.add origin + onset
     let time = onset + (if affected: shifted + delayed else: 0.0)
-    result.picks.add FirstBreakPick(timeMs: origin + time, col: int(time / Dt),
+    result.picks.add FirstBreakPick(timeMs: origin + time, col: int(time / dt),
       confidence: 0.9, snrDb: 24)
-    b.row(r).addOnset(Dt, onset + (if affected: delayed else: 0.0), 27, decayMs = 65)
+    b.row(r).addOnset(dt, onset + (if affected: delayed else: 0.0), 27, decayMs = 65)
 
 proc check[T: SampleType](s: Scene[T]; dst: var CycleCheck; params = CycleParams()) =
-  let meta = initChunkMeta(rowsOf(s.keys, s.counts), Dt, FirstSample)
+  let meta = initChunkMeta(rowsOf(s.keys, s.counts), s.dt, FirstSample)
   checkCycles(rowBlock(s.samples), meta, s.picks, s.model, s.order, s.mask, params, dst)
 
 proc sameBits(a, b: openArray[FirstBreakPick]): bool =
@@ -92,6 +94,19 @@ proc main*() =
     let meta = initChunkMeta(rowsOf(s.keys, s.counts), Dt, FirstSample)
     checkCycles(s.samples, meta, s.picks, [], s.order, s.mask, CycleParams(), dst)
     for r in 26..29: doAssert dst.verdict[r] == cvSame, "no model gives cvSame"
+
+  block coarseSamples:
+    # At 4 ms the period is 9 samples and 0.3 of it is 2.7: two samples are the same
+    # cycle and three are not. The timing test counts what the found lag leaves over.
+    for (shifted, delayed, verdict) in [(12.0, 0.0, cvOther), (30.0, 0.0, cvOther),
+        (0.0, 30.0, cvLate), (8.0, 4.0, cvSame), (-8.0, 12.0, cvLate)]:
+      let s = scene[float32](shifted = shifted, delayed = delayed, dt = 4)
+      s.check(dst)
+      doAssert dst.periodMs == 36, "nine samples a period"
+      for r in 26..29:
+        doAssert dst.verdict[r] == verdict, "4 ms, pick moved " & $shifted & " ms, wave " &
+          $delayed & " ms: " & $dst.verdict[r]
+      for r in 0..25: doAssert dst.verdict[r] == cvSame, "4 ms, right picks"
 
   block reverse:
     let s = scene[float64]()

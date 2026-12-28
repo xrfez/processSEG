@@ -285,9 +285,9 @@ a constant window or one with non-finite samples gives `cvUnsure`.
 Read `dst.verdict[row]` as agreement (`cvSame`), on another cycle than its neighbours
 (`cvOther`), upside down (`cvOpposite`), or late but alike (`cvLate`). Upside down can
 mean a half-cycle difference or reversed polarity. To see `cvLate`, pass a trusted
-`fitBreakLine` model or your own model in ms. This verdict means the wave agrees and
-its model residual differs from the local median by more than 0.3 of the stack's
-period. A real delay and a whole lost cycle look the same. Pass an empty model to omit
+`fitBreakLine` model or your own model in ms. This verdict means the wave agrees within
+0.3 of the stack's period of the pick, and the pick's model residual, less the lag at which
+the wave agrees best, differs from the local median by more than that share. A real delay and a whole lost cycle look the same. Pass an empty model to omit
 this comparison.
 
 Each run lists the first and last places in `order` with the same `cvOther`, `cvOpposite`
