@@ -16,6 +16,11 @@
 ## before it kept (`1.000000e-05`, not `1e-05`).
 ## The outcome tests fail with each outcome arm replaced on its own. The
 ## absent/text test fails with the report's interpretation omitted from its key.
+## A SEG-2 STACK without a stated DESCALING_FACTOR (none, 0, or only spaces)
+## fails when that STACK is named in `unused`. A blank DESCALING_FACTOR or
+## STACK fails when only spaces count as text. A SEG-Y value unit of V or mV
+## fails when a V or mV constant of another size replaces it and the value
+## unit is left out of `unused`.
 
 import std/[assertions, importutils, math, monotimes, options, os, random, strutils, times]
 import parseSEG, processSEG
@@ -244,7 +249,11 @@ proc main*() =
         @[weighting, valueUnit, constant]),
       (SegyCase(mantissa: 5, exponent: -1, units: 6), soPhysical, @[]),
       (SegyCase(n: 2000, mantissa: 5, exponent: -1, units: 2), soUnusable, @[weighting, constant]),
-      (SegyCase(valueUnit: 2, n: 1, mantissa: 4, units: 2), soVolts, @[])]
+      (SegyCase(valueUnit: 2, n: 1, mantissa: 4, units: 2), soVolts, @[valueUnit]),
+      (SegyCase(valueUnit: 3, mantissa: 1, units: 2), soVolts, @[valueUnit]),
+      (SegyCase(valueUnit: 3, mantissa: 1, exponent: -3, units: 2), soVolts, @[]),
+      (SegyCase(valueUnit: 2, mantissa: 1, units: 3), soVolts, @[valueUnit]),
+      (SegyCase(valueUnit: 2, mantissa: 1, units: 2), soVolts, @[])]
     let path = getTempDir() / "processseg_scale_outcomes.sgy"
     for revision in [SegyRevision(major: 0), SegyRevision(major: 2)]:
       var w = openSeismicWriter(path, SegyOutputOptions(revision: revision))
@@ -269,7 +278,11 @@ proc main*() =
           $h & ": unused " & $one[0].unused & ", expected " & $unused
         doAssert sameScale(one[0].scale, scales[i])
       doAssert report[7].scale.descale == 1
-      doAssert report[^1].scale.descale == 2 # both voltage factors are used
+      doAssert report[18].scale.descale == 2 # N and the constant: 2^-1 * 4 V
+      doAssert report[19].scale.descale == 1 # mV replaced by 1 V
+      doAssert report[20].scale.descale == 1e-3 # mV beside 0.001 V
+      doAssert report[21].scale.descale == 1e-3 # V replaced by 1 mV
+      doAssert report[22].scale.descale == 1 # V beside 1 V
       f.close()
       removeFile(path)
 
@@ -575,7 +588,14 @@ proc main*() =
       ("0.5", "4 shots", soVolts, @["trace.STACK"]),
       ("0.5", "4", soVolts, @[]),
       ("NaN", "NaN", soNothing, @[]),
-      ("", "4", soUnusable, @["trace.STACK"])]
+      ("", "4", soNothing, @[]),
+      ("0", "8", soNothing, @[]),
+      ("", "1", soNothing, @[]),
+      ("", "8", soNothing, @[]),
+      ("", "4 shots", soNothing, @[]),
+      ("   ", "", soNothing, @[]),
+      ("0.5", "   ", soVolts, @[]),
+      ("  ", "8", soNothing, @[])]
     fdb.traceCount = uint16(cases.len)
     var w = openSeg2Writer(path, fdb)
     for (factor, stack, _, _) in cases:
@@ -593,10 +613,19 @@ proc main*() =
     let scales = scalesOf(f)
     for i, (factor, stack, outcome, unused) in cases:
       let g = f.scaleReport(int(i)..int(i))[0]
-      doAssert g.outcome == outcome and g.unused == unused, $(factor, stack, outcome, g.unused)
+      doAssert g.outcome == outcome and g.unused == unused,
+        $(factor, stack) & " gave " & $g.outcome & " " & $g.unused &
+        ", expected " & $outcome & " " & $unused
       doAssert sameScale(g.scale, scales[i])
     for i in 5..7: doAssert scales[i].descale == 0.5e-3
     doAssert scales[8].descale == 0.125e-3
+    doAssert scales[16].descale == 0.5e-3 # blank STACK counts as 1
+    let blankFactor = f.findTraceField(15, "trace.DESCALING_FACTOR")
+    doAssert blankFactor.isSome and blankFactor.get.kind == fvText and
+      blankFactor.get.text.strip.len == 0
+    let blankStack = f.findTraceField(16, "trace.STACK")
+    doAssert blankStack.isSome and blankStack.get.kind == fvText and
+      blankStack.get.text.strip.len == 0
     f.close()
     removeFile(path)
 

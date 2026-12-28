@@ -50,12 +50,19 @@
 ##   is an assumption for Rev 1. `C` in Pa, m/s, m/s² or N gives the
 ##   sensitivity `v / C` (V per unit, `v` the volts of one value unit), or,
 ##   when the volts are unknown, makes the samples physical directly
-##   (`2^−N · C` per count); `C` in V or mV gives the descale; `C` with
-##   unknown units is ignored (the report shows it).
+##   (`2^−N · C` per count). `C` in V or mV gives the descale. A value unit
+##   of V or mV that this replaces is named in `unused` when the two give
+##   different sizes; the same size (mV beside 0.001 V) is not. Whether that
+##   pair contradicts is not decided here. `C` with unknown units is ignored
+##   (the report shows it). A transduction unit without a constant states no
+##   scale.
 ## - **SEG-2:** DESCALING_FACTOR (mV per count) and STACK: one shot's
-##   millivolts are `sample · DESCALING_FACTOR / STACK`. A missing or NaN STACK
-##   counts as 1. A stated STACK that is zero, negative, infinite or text
-##   also counts as 1 and appears in `ScaleGroup.unused`.
+##   millivolts are `sample · DESCALING_FACTOR / STACK`. A missing, blank
+##   (only spaces) or NaN STACK counts as 1. A DESCALING_FACTOR that is
+##   missing, blank or 0 states nothing. A STACK that is zero, negative,
+##   infinite or text counts as 1, and is named in `unused` only when a
+##   DESCALING_FACTOR is stated, usable or not. A stack count alone states
+##   no scale.
 ##
 ## The report adds the fields that tell whether a gain is inside the descale:
 ## SEG-Y bytes 119-124 (gain type, instrument gain constant and initial gain
@@ -236,6 +243,7 @@ func segyScale(n, valueUnit, mantissa, exponent, units: float64,
   when report:
     var constantUsed = false
     var valueUnitKnown = false
+    var valueUnitDisagrees = false
   if not n.isNaN and not valueUnit.isNaN:
     let base = pow(2.0, -n)
     let vu = int(valueUnit)
@@ -279,11 +287,17 @@ func segyScale(n, valueUnit, mantissa, exponent, units: float64,
           result.scale.descale = base * c * (if tu == 2: 1.0 else: 1e-3)
           when report:
             constantUsed = result.scale.descale.positive
+            if vu in [2, 3]:
+              let unitVolts = if vu == 2: 1.0 else: 1e-3
+              let constantVolts = c * (if tu == 2: 1.0 else: 1e-3)
+              # The constant replaced the value unit; name it when the sizes differ.
+              valueUnitDisagrees = unitVolts != constantVolts
 
   when report:
     if n.stated and not result.scale.descale.positive:
       result.unused.add segyScaleFields[0]
-    if valueUnit.stated and (not valueUnitKnown or result.reason.len > 0):
+    if valueUnit.stated and
+        (not valueUnitKnown or result.reason.len > 0 or valueUnitDisagrees):
       result.unused.add segyScaleFields[1]
     if mantissa.stated and not constantUsed:
       result.unused.add segyScaleFields[2]
@@ -302,9 +316,12 @@ func seg2Scale(df, stack: float64, report: static bool,
     result.scale.descale = df / (if stack.positive: stack else: 1.0) * 1e-3
   when report:
     let usable = result.scale.descale.positive
-    if factorIsText or (df.stated and not usable):
+    let factorStated = factorIsText or df.stated
+    if factorStated and not usable:
       result.unused.add seg2Fields[0]
-    if stackIsText or (not stack.isNaN and (not stack.positive or not usable)):
+    # A stack count states no scale: name it only when a factor is stated.
+    if factorStated and
+        (stackIsText or (not stack.isNaN and (not stack.positive or not usable))):
       result.unused.add seg2Fields[1]
     result.outcome = outcomeOf(result)
 
@@ -317,7 +334,8 @@ proc seg2FieldIsText(f: SeismicFile, trace: int, name: string, number: float64):
       if value.kind == fvText:
         let spelling = value.text.strip
         var parsed = NaN
-        result = spelling.len == 0 or parseFloat(spelling, parsed) != spelling.len
+        # A blank value states nothing: it counts as absent, not as text.
+        result = spelling.len > 0 and parseFloat(spelling, parsed) != spelling.len
 
 # ------------------------------------------------------------------ public --
 
