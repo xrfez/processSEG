@@ -1,7 +1,7 @@
 ## Designs and applies causal Wiener prediction filters to seismic traces.
 
 import std/math
-from parseSEG import numSamples
+from parseSEG import numSamples, traceOf
 import ../core/[mute, rows, types, workspace]
 
 type
@@ -267,11 +267,12 @@ proc checkDesign[T: SampleType](plan: DeconPlan[T]; b: RowBlock[T]; meta: ChunkM
   meta.checkShape(b)
   if meta.firstSample != 0 or b.cols != plan.samples:
     badDecon("deconvolution design needs whole traces of the planned width")
-  if meta.dtMs != plan.dtMs:
+  if not sameInterval(meta.dtMs, plan.dtMs):
     badDecon("deconvolution design sample interval does not match the plan")
   for i in 0..<b.len:
-    if meta.rows.numSamples(i) > b.cols:
-      badDecon("deconvolution design needs whole traces")
+    if meta.isLive(i) and meta.rows.numSamples(i) > b.cols:
+      badDecon("deconvolution design needs whole traces: trace " & $meta.rows.traceOf(i) &
+        " has " & $meta.rows.numSamples(i) & " samples, the block " & $b.cols)
 
 func applySpace(T: typedesc[SampleType]; cols: int): WorkspaceSize =
   when T is float32: WorkspaceSize(f32: cols)
@@ -360,7 +361,8 @@ proc design[T: SampleType](plan: DeconPlan[T]; b: RowBlock[T]; meta: ChunkMeta;
 proc designInto*[T: SampleType](plan: DeconPlan[T]; b: RowBlock[T]; meta: ChunkMeta;
     scope: DeconScope; ops: var DeconOperators[T]; ws: var Workspace) =
   ## Designs operators and fills per-row evidence without changing samples.
-  ## Raises `ValueError` for a sample window or a block that does not match the plan or metadata.
+  ## Raises `ValueError` for a sample window, a live trace longer than the block, or a block
+  ## that does not match the plan or metadata. Rows that are not live may be of any length.
   ## In block scope, the error ratio describes the shared design.
   design(plan, b, meta, scope, ops, ws, true)
 
@@ -373,7 +375,7 @@ proc apply*[T: SampleType](ops: DeconOperators[T]; b: RowBlock[T]; meta: ChunkMe
   ## Supply `reach - 1` leading samples for an exact window result and discard them
   ## after applying. Each call treats the samples before its first column as zero.
   meta.checkShape(b)
-  if ops.evidence.len != b.len or ops.dtMs != meta.dtMs or
+  if ops.evidence.len != b.len or not sameInterval(meta.dtMs, ops.dtMs) or
       b.cols > ops.samples - meta.firstSample:
     badDecon("deconvolution operators do not match the block")
   let cols = min(b.len, 1) * b.cols

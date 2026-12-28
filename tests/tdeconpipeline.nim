@@ -2,7 +2,9 @@
 ## Seen fail before deconOp, and with the kind, margin, whole-trace, calibration
 ## and specification checks removed individually. Also failed with the step
 ## disabled, a shared operator, undersized scratch, reversed steps, and
-## refused rows overwritten.
+## refused rows overwritten. `untouchedRows` failed with rows that are not live held
+## to the block's length, and `invalidBlock` with an exact interval, with no check of
+## the interval or of a live row's length, and with a message naming the row in the block.
 
 import std/[assertions, math, strutils]
 import processSEG
@@ -171,6 +173,34 @@ proc refusedRows() =
   for col in Cols div 2..<Cols:
     doAssert bits(dst[6, col]) == bits(preceding[6, col]), "changed padding of a designed row"
 
+proc untouchedRows[T: SampleType]() =
+  # Dead, auxiliary and failed traces may be longer than the block.
+  var raw = gather[T](Rows, mixed = true)
+  let plan = initPipeline([scaleOp(2), deconOp(spec())]).compile(T, Dt, Cols)
+  var ws = initWorkspace()
+  ws.reserve(plan)
+  var want = raw.data.clone()
+  plan.apply(want, initChunkMeta(raw.rows, Dt, failed = Failed), ws)
+  doAssert not sameBits(want, raw.data), "the flow changes the live rows"
+  let pool = newProcessPool(4)
+  for row in 0..2:
+    let length = raw.numSamples[row]
+    raw.numSamples[row] = Cols + 500
+    let meta = initChunkMeta(raw.rows, Dt, failed = Failed)
+    var actual = raw.data.clone()
+    plan.apply(actual, meta, ws)
+    doAssert sameBits(actual, want), "in place with a longer row " & $row
+    actual = zeros[T](Rows, Cols)
+    plan.apply(raw.data, actual, meta, ws)
+    doAssert sameBits(actual, want), "src to dst with a longer row " & $row
+    actual = raw.data.clone()
+    pool.apply(plan, actual, meta)
+    doAssert sameBits(actual, want), "pool in place with a longer row " & $row
+    actual = zeros[T](Rows, Cols)
+    pool.apply(plan, raw.data, actual, meta)
+    doAssert sameBits(actual, want), "pool src to dst with a longer row " & $row
+    raw.numSamples[row] = length
+
 proc contracts() =
   var flow = initPipeline([scaleOp(2), deconOp(spec())])
   doAssert flow[1].kind == opDecon
@@ -256,11 +286,22 @@ proc invalidBlock() =
   unchanged(plan, shortHeaders, shortRows.data, "whole traces")
   let displaced = initChunkMeta(raw.rows, Dt, firstSample = 1)
   unchanged(plan, displaced, raw.data, "whole traces")
-  let inexact = initChunkMeta(raw.rows, Dt + 1e-10)
-  unchanged(plan, inexact, raw.data, "the rows have")
+  let otherInterval = initChunkMeta(raw.rows, Dt + 1e-6)
+  unchanged(plan, otherInterval, raw.data, "the rows have")
+  var want = raw.data.clone()
+  plan.apply(want, initChunkMeta(raw.rows, Dt), ws)
+  let lastBits = initChunkMeta(raw.rows, Dt + 1e-10)
+  var actual = raw.data.clone()
+  plan.apply(actual, lastBits, ws)
+  doAssert sameBits(actual, want), "an interval equal but for its last bits"
+  pool.apply(plan, raw.data, actual, lastBits)
+  doAssert sameBits(actual, want), "pool with an interval equal but for its last bits"
   raw.numSamples[^1] = Cols + 1
   let truncated = initChunkMeta(raw.rows, Dt)
-  unchanged(plan, truncated, raw.data, "whole traces")
+  unchanged(plan, truncated, raw.data, "whole traces: trace 98 has 1801 samples, the block 1800")
+  let tail = 90..<Rows
+  refuses("whole traces: trace 98 has 1801 samples, the block 1800"):
+    plan.apply(rowBlock(raw.data).sub(tail), truncated.sub(tail), ws)
   let plain = initPipeline([scaleOp(2)]).compile(float32, Dt, Cols)
   var zoom = window.data.clone()
   plain.apply(zoom, head, ws)
@@ -300,6 +341,8 @@ proc main*() =
   order[float32]()
   order[float64]()
   refusedRows()
+  untouchedRows[float32]()
+  untouchedRows[float64]()
   impulseResponse()
 
 when isMainModule: main()

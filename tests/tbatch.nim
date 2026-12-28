@@ -24,6 +24,7 @@
 ## `stationStaticMs`, or `weatheringStaticMs` dividing by the refractor's velocity instead
 ## of the replacement velocity, they miss the values by hand. For a source in a hole the
 ## first way gives the value by hand and the second is depth * 1000 / vReplacement early.
+## `longer_dead_trace` failed when deconvolution held dead traces to the block's length.
 
 import std/[assertions, math, options, os, random, sequtils, strutils]
 import processSEG
@@ -1147,6 +1148,40 @@ proc main*() =
     opts.samples = 50 # 100 ms: every trace (none at zero offset) is muted
     let muted = bruteStack(f, float32, binning, vel, opts)
     doAssert muted.stacked == 0 and muted.skipped == flat.traces
+
+  block longer_dead_trace:
+    # Rows are as wide as the longest live trace. A longer dead one is not
+    # stacked, and does not stop a flow that needs whole traces.
+    let path = dir / "longer_dead.sgy"
+    block:
+      var w = openSeismicWriter(path, SegyOutputOptions())
+      for i in 0 ..< 6:
+        var x = newSeq[float32](if i == 2: 1500 else: 1000)
+        x.addNoise(1, seed = 40 + i)
+        var k = initTraceKeys()
+        k.ensemble = 1
+        k.offset = 10 * float64(i)
+        k.t0Ms = 0
+        k.intervalUs = 2000
+        k.status = if i == 2: tsDead else: tsLive
+        w.writeTrace(k, x)
+      doAssert not w.close().isFatal
+    var f = openSeismic(path, keys = true)
+    doAssert f.traceKeys(2).status == tsDead and f.rowsOf(0 ..< f.len).numSamples(2) == 1500
+    let bins = cdpBinning(1, 1)
+    var opts = initBruteStackOptions()
+    let plain = bruteStack(f, float32, [0, 1, 3, 4, 5], bins, constantVelocity(2000), opts)
+    opts.flow = initPipeline([deconOp(predictiveSpec(wpMinimum, 2, 14, timeMute(0)))])
+    for workers in [1, 4]:
+      opts.workers = workers
+      let want = bruteStack(f, float32, [0, 1, 3, 4, 5], bins, constantVelocity(2000), opts)
+      let res = bruteStack(f, float32, bins, constantVelocity(2000), opts)
+      doAssert want.stacked == 5 and res.stacked == 5 and res.data.shape == [1, 1000]
+      doAssert res.data != plain.data, "the flow deconvolves"
+      doAssert res.fold == want.fold
+      for j in 0 ..< 1000:
+        doAssert cast[uint32](res.data[0, j]) == cast[uint32](want.data[0, j])
+    f.close()
 
   block interval_kept_exact:
     # A whole-microsecond interval whose value in ms is not a binary fraction

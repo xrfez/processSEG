@@ -718,7 +718,8 @@ proc checkApply*[T](plan: PipelinePlan[T], src, dst: RowBlock[T],
   ## `dst` with `meta`, as `apply` does before touching a sample: the shapes,
   ## `dtMs`, the width, that `src` and `dst` are the same block or do not
   ## overlap, and that the rules of a `geophoneOp` reach every row's trace.
-  ## Deconvolution requires whole traces and exactly the planned interval.
+  ## Deconvolution requires whole traces: a live row's trace may not be longer
+  ## than the block. Rows that are not live may be of any length.
   ## Raises `ValueError` otherwise.
   if plan.parts.len == 0:
     badApply("a PipelinePlan must come from compile")
@@ -732,7 +733,7 @@ proc checkApply*[T](plan: PipelinePlan[T], src, dst: RowBlock[T],
     let d0 = cast[uint](dst.rowPtr(0))
     if s0 != d0 and s0 < d0 + uint(bytes) and d0 < s0 + uint(bytes):
       badApply("src and dst overlap without being the same block")
-  if not sameInterval(meta.dtMs, plan.dtMs) or (plan.wholeTraces and meta.dtMs != plan.dtMs):
+  if not sameInterval(meta.dtMs, plan.dtMs):
     badApply("the plan is for dtMs = " & $plan.dtMs & ", the rows have " & $meta.dtMs)
   if dst.cols > plan.samples:
     badApply("the block has " & $dst.cols & " columns, the plan takes " &
@@ -741,8 +742,9 @@ proc checkApply*[T](plan: PipelinePlan[T], src, dst: RowBlock[T],
     if meta.firstSample != 0 or dst.cols != plan.recordSamples:
       badApply("deconvolution needs whole traces of the planned record length")
     for row in 0 ..< dst.len:
-      if meta.rows.numSamples(row) > dst.cols:
-        badApply("deconvolution needs whole traces: row " & $row & " extends past the block")
+      if meta.isLive(row) and meta.rows.numSamples(row) > dst.cols:
+        badApply("deconvolution needs whole traces: trace " & $meta.rows.traceOf(row) & " has " &
+          $meta.rows.numSamples(row) & " samples, the block " & $dst.cols)
   for s in plan.steps:
     if s.kind == stGeophone:
       for row in 0 ..< dst.len:

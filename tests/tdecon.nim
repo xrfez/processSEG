@@ -5,6 +5,8 @@
 ## (a sum of 80 ms removed the ringing) and with one lag less (82 ms left it). `reused` failed
 ## with operators that only grow, with block sums that are not cleared, and with solver
 ## scratch reserved for an empty block.
+## `untouchedRows` failed with rows that are not live held to the block's length, and
+## `applyContracts` with an exact interval in the design or in `apply`.
 ## The lag sweep and the 4 ms ringing check failed with the unqualified millisecond sum rule.
 
 import std/[assertions, math, random]
@@ -367,8 +369,12 @@ proc windows() =
   var longer = original.clone()
   longer.numSamples[0] = n + 1
   let longerMeta = initChunkMeta(longer.rows, 2)
-  checkError("deconvolution design needs whole traces", proc() =
+  const tooLong = "deconvolution design needs whole traces: trace 0 has 601 samples, the block 600"
+  checkError(tooLong, proc() =
     plan.designInto(rowBlock(longer.data), longerMeta, dsTrace, ops, ws))
+  checkError(tooLong, proc() = plan.deconvolve(rowBlock(longer.data), longerMeta, ws))
+  for j in 0..<n:
+    doAssert bits(longer.data[0, j]) == bits(original.data[0, j]), "refused after a change"
   ops.apply(rowBlock(g.data), meta, ws)
   for missing in 0..1:
     let lead = plan.reach - 1 - missing
@@ -380,6 +386,37 @@ proc windows() =
       "exact window history needs the largest lag"
     for j in shown + 1..<n:
       doAssert bits(windowed.data[0, j - first]) == bits(g.data[0, j])
+
+proc untouchedRows() =
+  # Dead, auxiliary and failed traces may be longer than the block.
+  const n = 600
+  const failed = [2]
+  var g = cmpGather[float32](0, [25.0, 35, 45, 55], n, 2)
+  for row in 0..<g.len:
+    arTrace(rowBlock(g.data).row(row), 90 + row)
+  g.keys[0].status = tsDead
+  g.keys[1].status = tsAuxiliary
+  let plan = initDeconPlan(float32, predictiveSpec(wpMinimum, 6, 10, timeMute(0)), 2, n)
+  var ws = initWorkspace()
+  var ops: DeconOperators[float32]
+  let want = g.clone()
+  plan.deconvolve(rowBlock(want.data), initChunkMeta(g.rows, 2, failed = failed), ws)
+  doAssert bits(want.data[3, n - 1]) != bits(g.data[3, n - 1])
+  for longer in 0..2:
+    g.numSamples[longer] = n + 500
+    let meta = initChunkMeta(g.rows, 2, failed = failed)
+    let direct = g.clone()
+    plan.deconvolve(rowBlock(direct.data), meta, ws)
+    let stored = g.clone()
+    plan.designInto(rowBlock(stored.data), meta, dsTrace, ops, ws)
+    doAssert ops.evidence[longer].reason == drNotLive
+    doAssert ops.evidence[3].reason == drDesigned
+    ops.apply(rowBlock(stored.data), meta, ws)
+    for row in 0..<g.len:
+      for j in 0..<n:
+        doAssert bits(direct.data[row, j]) == bits(want.data[row, j])
+        doAssert bits(stored.data[row, j]) == bits(want.data[row, j])
+    g.numSamples[longer] = n
 
 proc applyContracts() =
   const n = 180
@@ -402,6 +439,17 @@ proc applyContracts() =
     ops.apply(b, otherDt, ws))
   checkError("deconvolution operators do not match the block", proc() =
     ops.apply(b, first, ws))
+  let lastBits = initChunkMeta(g.rows, 2 + 1e-10)
+  let want = g.clone()
+  plan.deconvolve(rowBlock(want.data), meta, ws)
+  let direct = g.clone()
+  plan.deconvolve(rowBlock(direct.data), lastBits, ws)
+  let stored = g.clone()
+  plan.designInto(rowBlock(stored.data), lastBits, dsTrace, ops, ws)
+  ops.apply(rowBlock(stored.data), lastBits, ws)
+  for j in 0..<n:
+    doAssert bits(direct.data[0, j]) == bits(want.data[0, j]), "interval equal but for last bits"
+    doAssert bits(stored.data[0, j]) == bits(want.data[0, j]), "interval equal but for last bits"
   var more = cmpGather[float32](0, [25.0, 35], n, 2)
   let moreMeta = initChunkMeta(more.rows, 2)
   checkError("deconvolution operators do not match the block", proc() =
@@ -567,6 +615,7 @@ proc main*() =
   reasons()
   allShort()
   windows()
+  untouchedRows()
   applyContracts()
   contamination()
   blockScope()

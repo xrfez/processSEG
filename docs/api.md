@@ -3238,7 +3238,7 @@ proc designInto[T: SampleType](plan: DeconPlan[T]; b: RowBlock[T];
                                ops: var DeconOperators[T]; ws: var Workspace)
 ```
 
-Designs operators and fills per-row evidence without changing samples. Raises `ValueError` for a sample window or a block that does not match the plan or metadata. In block scope, the error ratio describes the shared design.
+Designs operators and fills per-row evidence without changing samples. Raises `ValueError` for a sample window, a live trace longer than the block, or a block that does not match the plan or metadata. Rows that are not live may be of any length. In block scope, the error ratio describes the shared design.
 
 ### `apply`
 
@@ -6554,7 +6554,7 @@ Raises nothing.
 proc checkApply[T](plan: PipelinePlan[T]; src, dst: RowBlock[T]; meta: ChunkMeta)
 ```
 
-Checks that `plan` can be applied from `src` (no rows: in place) into `dst` with `meta`, as `apply` does before touching a sample: the shapes, `dtMs`, the width, that `src` and `dst` are the same block or do not overlap, and that the rules of a `geophoneOp` reach every row's trace. Deconvolution requires whole traces and exactly the planned interval. Raises `ValueError` otherwise.
+Checks that `plan` can be applied from `src` (no rows: in place) into `dst` with `meta`, as `apply` does before touching a sample: the shapes, `dtMs`, the width, that `src` and `dst` are the same block or do not overlap, and that the rules of a `geophoneOp` reach every row's trace. Deconvolution requires whole traces: a live row's trace may not be longer than the block. Rows that are not live may be of any length. Raises `ValueError` otherwise.
 
 ### `partCount`
 
