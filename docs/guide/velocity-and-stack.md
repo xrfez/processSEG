@@ -507,11 +507,11 @@ for p in found.peaks:
 ## A brute stack of a file
 
 `bruteStack` does all of this over a file: it reads through parseSEG's prefetcher
-(`uniform = true`) and, on each decode worker while the chunk is in cache, applies
-optional statics, the pre-stack flow (`opts.flow`, a `Pipeline`) and NMO onto the
-stack's time axis; the calling thread takes the corrected chunks in file order and stacks
-each trace into its bin. Velocities come from a function, or from a field read at each
-bin's location. `writeStack` saves the result as SEG-Y, one
+(`uniform = true`) and, on each decode worker while a chunk with the stack's sample
+interval is in cache, applies optional statics, the pre-stack flow (`opts.flow`, a `Pipeline`)
+and NMO onto the stack's time axis. The calling thread takes the corrected chunks in file
+order and stacks each trace into its bin. Velocities come from a function or from a field read
+at each bin's location. `writeStack` saves the result as SEG-Y, one
 trace per bin, whatever the input standard. To write it your own way (other options,
 extra header overrides, some bins only), give parseSEG's `writeTrace(w, keys, samples,
 overrides)` each bin's `stackKeys(res, bin)` and `stackOverrides(res, bin)`: processSEG

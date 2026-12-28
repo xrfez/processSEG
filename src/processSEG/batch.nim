@@ -44,7 +44,8 @@
 ## diagnostics are dropped: read them with parseSEG if needed). The live
 ## traces with an interval must all have the same one (a mixed SEG-D record:
 ## select the traces of one channel set), and the stack and the flow are
-## sized by the longest of them. The traces need not be sorted. `traces` is
+## sized by the longest of them. Chunks without the stack's interval bypass
+## trace corrections, statics and the flow. The traces need not be sorted. `traces` is
 ## a range of the file or a list of trace indices (a map selection, one
 ## component, one channel set), stacked in list order; a trace listed twice
 ## counts twice.
@@ -305,6 +306,9 @@ proc correctChunk[T](worker: int, samples: ptr UncheckedArray[T], rows, cols: in
   template s: untyped = job.states[worker]
   if s.failed or rows == 0 or job.samples == 0: return
   try:
+    if traces.keysAt(0).intervalUs != job.intervalUs:
+      for r in 0..<rows: zeroMem(addr samples[r * cols], job.samples * sizeof(T))
+      return
     let meta = initChunkMeta(traces, job.dtMs, 0, failed)
     let n = job.inSamples
     # A stack longer than the input widens the rows (cols > n). The flow

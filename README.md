@@ -13,7 +13,8 @@ time, from an interactive viewer or a batch job.
   Use `checkCycles` to compare picks with their neighbours. Above a reach of five,
   it reports “on another cycle” when both the near and wide checks agree.
 - Run predictive deconvolution in a whole-trace flow, or design per trace or per gather
-  and inspect the evidence.
+  and inspect the evidence. In a brute stack, the flow runs on chunks that have the stack's
+  sample interval.
 - Query the offset class and azimuth sector for individual traces. Find a cutoff for unusually
   low record scores with `lowOutlierLimit`.
 

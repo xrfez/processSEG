@@ -996,9 +996,9 @@ echo res.rule, " ", res.reasons, " ", res.excluded, " not judged"
 `bruteStack(f, T, [traces,] binning, velocity, opts, progress)` (`processSEG/batch`) reads
 the file through parseSEG's prefetcher (`uniform = true`); `traces` is a range or a list
 of trace indices (a map selection, one component, one channel set), the whole file when
-left out. On each chunk, the prefetcher's `transform` hook runs optional `bruteStackInto`
-polarity and whole-sample corrections on the decoded samples, then optional statics (the
-corrections' `staticMs` and the datum statics of
+left out. On chunks with the stack's sample interval, the prefetcher's `transform` hook runs
+optional `bruteStackInto` polarity and whole-sample corrections on the decoded samples,
+then optional statics (the corrections' `staticMs` and the datum statics of
 `opts.statics = some(datumStatics(datumZ, vReplacement))`, as one shift), the pre-stack flow
 (`opts.flow`, a `Pipeline` of mutes, filters and gain), and NMO with a stretch mute
 (`opts.nmo = initNmoParams(interp, maxStretch, taperMs)`) onto the stack's time axis. The

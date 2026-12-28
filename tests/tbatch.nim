@@ -25,6 +25,7 @@
 ## of the replacement velocity, they miss the values by hand. For a source in a hole the
 ## first way gives the value by hand and the second is depth * 1000 / vReplacement early.
 ## `longer_dead_trace` failed when deconvolution held dead traces to the block's length.
+## `longer_trace_without_interval` failed without the interval check before the flow.
 
 import std/[assertions, math, options, os, random, sequtils, strutils]
 import processSEG
@@ -1149,29 +1150,51 @@ proc main*() =
     let muted = bruteStack(f, float32, binning, vel, opts)
     doAssert muted.stacked == 0 and muted.skipped == flat.traces
 
-  block longer_dead_trace:
-    # Rows are as wide as the longest live trace. A longer dead one is not
-    # stacked, and does not stop a flow that needs whole traces.
-    let path = dir / "longer_dead.sgy"
+  type LongTrace = enum
+    ltLive, ltDead, ltAuxiliary, ltDecodeFailure, ltOutsideBin, ltNanOffset, ltNanT0,
+    ltNanStatic, ltNanDatum, ltNanSample, ltZero, ltUnknown
+
+  proc openLongTrace(kind: LongTrace): SeismicFile =
+    let path = dir / ($kind & ".sgy")
     block:
       var w = openSeismicWriter(path, SegyOutputOptions())
       for i in 0 ..< 6:
         var x = newSeq[float32](if i == 2: 1500 else: 1000)
-        x.addNoise(1, seed = 40 + i)
+        if i != 2 or kind != ltZero: x.addNoise(1, seed = 40 + i)
+        if i == 2 and kind == ltNanSample: x[300] = NaN
         var k = initTraceKeys()
         k.ensemble = 1
         k.offset = 10 * float64(i)
         k.t0Ms = 0
         k.intervalUs = 2000
-        k.status = if i == 2: tsDead else: tsLive
+        k.status = if i == 2 and kind == ltDead: tsDead else: tsLive
+        k.srcZ = 90 + float64(i)
+        k.rcvZ = 105 - float64(i)
         w.writeTrace(k, x)
       doAssert not w.close().isFatal
-    var f = openSeismic(path, keys = true)
-    doAssert f.traceKeys(2).status == tsDead and f.rowsOf(0 ..< f.len).numSamples(2) == 1500
+    result = openSeismic(path, keys = true)
+    doAssert result.rowsOf(0 ..< result.len).numSamples(2) == 1500
+    case kind
+    of ltAuxiliary: result.mindex.keys[2].status = tsAuxiliary
+    of ltDecodeFailure: result.mindex.entries[2].offset = int64(getFileSize(path))
+    of ltOutsideBin: result.mindex.keys[2].ensemble = 99
+    of ltNanOffset: result.mindex.keys[2].offset = NaN
+    of ltNanT0: result.mindex.keys[2].t0Ms = NaN
+    of ltNanDatum: result.mindex.keys[2].rcvZ = NaN
+    of ltUnknown: result.mindex.keys[2].status = tsUnknown
+    else: discard
+
+  let decon = initPipeline([deconOp(predictiveSpec(wpMinimum, 2, 14, timeMute(0)))])
+
+  block longer_dead_trace:
+    # Rows are as wide as the longest live trace. A longer dead one is not
+    # stacked, and does not stop a flow that needs whole traces.
+    var f = openLongTrace(ltDead)
+    doAssert f.traceKeys(2).status == tsDead
     let bins = cdpBinning(1, 1)
     var opts = initBruteStackOptions()
     let plain = bruteStack(f, float32, [0, 1, 3, 4, 5], bins, constantVelocity(2000), opts)
-    opts.flow = initPipeline([deconOp(predictiveSpec(wpMinimum, 2, 14, timeMute(0)))])
+    opts.flow = decon
     for workers in [1, 4]:
       opts.workers = workers
       let want = bruteStack(f, float32, [0, 1, 3, 4, 5], bins, constantVelocity(2000), opts)
@@ -1182,6 +1205,78 @@ proc main*() =
       for j in 0 ..< 1000:
         doAssert cast[uint32](res.data[0, j]) == cast[uint32](want.data[0, j])
     f.close()
+
+  block longer_trace_without_interval:
+    var f = openLongTrace(ltLive)
+    defer: f.close()
+    let bins = cdpBinning(1, 1)
+    var edits: array[6, TraceCorrection]
+    var keptEdits: seq[TraceCorrection] = @[]
+    for i in 0..<edits.len:
+      edits[i] = TraceCorrection(polarity: (if i == 4: -1 else: 1),
+        shiftSamples: i - 2, staticMs: 1.5 * float64(i))
+      if i != 2: keptEdits.add edits[i]
+    for (status, us) in [(tsLive, 0.0), (tsLive, NaN), (tsUnknown, 0.0)]:
+      f.mindex.keys[2].status = status
+      f.mindex.keys[2].intervalUs = us
+      for workers in [1, 4]:
+        var opts = initBruteStackOptions(flow = decon, workers = workers)
+        opts.statics = some(datumStatics(100, 2000))
+        var kept: StackAccumulator[float32]
+        kept.bruteStackInto(f, [0, 1, 3, 4, 5], bins, vel, opts, keptEdits)
+        var want = kept.finishBruteStack(bins)
+        doAssert want.stacked == 5 and want.skipped == 0 and want.failed == 0
+        doAssert want.data.shape == [1, 1000]
+        want.skipped = 1
+        for listed in [false, true]:
+          let res = stackWith(f, bins, opts, listed, edits)
+          doAssert res.sameBits(want) and res.failed == 0, $status & " at " & $us
+
+  block panel_with_interval_split:
+    var f = openLongTrace(ltLive)
+    defer: f.close()
+    f.mindex.keys[2].intervalUs = 0
+    let bins = cdpBinning(1, 1)
+    let opts = initBruteStackOptions(flow = initPipeline([normalizeOp(normRms, perPanel)]))
+    var kept: StackAccumulator[float32]
+    kept.bruteStackInto(f, [0, 1], bins, vel, opts)
+    kept.bruteStackInto(f, [3, 4, 5], bins, vel, opts)
+    var want = kept.finishBruteStack(bins)
+    doAssert want.stacked == 5 and want.skipped == 0 and want.failed == 0
+    want.skipped = 1
+    for listed in [false, true]:
+      let res = stackWith(f, bins, opts, listed, [])
+      doAssert res.sameBits(want) and res.failed == 0
+
+  block longer_trace_counts_and_width:
+    let bins = cdpBinning(1, 1)
+    var opts = initBruteStackOptions(flow = decon)
+    opts.statics = some(datumStatics(100, 2000))
+    var dead = openLongTrace(ltDead)
+    let narrow = bruteStack(dead, float32, bins, vel, opts)
+    var wideOpts = opts
+    wideOpts.samples = 1500
+    let wide = bruteStack(dead, float32, bins, vel, wideOpts)
+    dead.close()
+    for (kind, stacked, skipped, failed, width) in [
+        (ltDead, 5, 0, 0, 1000), (ltAuxiliary, 5, 0, 0, 1000),
+        (ltDecodeFailure, 5, 0, 1, 1500), (ltOutsideBin, 5, 1, 0, 1500),
+        (ltNanOffset, 5, 1, 0, 1500), (ltNanT0, 5, 1, 0, 1500),
+        (ltNanStatic, 5, 1, 0, 1500), (ltNanDatum, 5, 1, 0, 1500),
+        (ltNanSample, 5, 1, 0, 1500), (ltZero, 5, 1, 0, 1500),
+        (ltUnknown, 6, 0, 0, 1500)]:
+      var f = openLongTrace(kind)
+      defer: f.close()
+      var edits: array[6, TraceCorrection]
+      for i in 0..<edits.len:
+        edits[i] = TraceCorrection(staticMs: (if i == 2 and kind == ltNanStatic: NaN else: 0.0))
+      let res = stackWith(f, bins, opts, listed = false, edits)
+      doAssert (res.stacked, res.skipped, res.failed) == (stacked, skipped, failed), $kind
+      doAssert res.data.shape == [1, width], $kind
+      if kind != ltUnknown:
+        var want = if width == 1000: narrow else: wide
+        want.skipped = skipped
+        doAssert res.sameBits(want), $kind
 
   block interval_kept_exact:
     # A whole-microsecond interval whose value in ms is not a binary fraction
