@@ -22,12 +22,12 @@ type
     ## Window, search and comparison settings for `checkCycles`. Reach and
     ## `afterMs` are positive, `beforeMs` and `maxLagMs` are non-negative, and
     ## coherence and margin are in 0 .. 1. All times and thresholds are finite.
-    reach*: int = 15             ## Places in the receiver order on each side.
-    beforeMs*: float64 = 20      ## Window duration before the pick, in ms.
-    afterMs*: float64 = 60       ## Window duration from the pick forward, in ms.
-    maxLagMs*: float64 = 45      ## Largest tested lag in either direction, in ms.
+    reach*: int = 15 ## Places in the receiver order on each side.
+    beforeMs*: float64 = 20 ## Window duration before the pick, in ms.
+    afterMs*: float64 = 60 ## Window duration from the pick forward, in ms.
+    maxLagMs*: float64 = 45 ## Largest tested lag in either direction, in ms.
     minCoherence*: float64 = 0.5 ## Minimum normalized correlation to judge a wave.
-    margin*: float64 = 0.08      ## Required correlation advantage for another cycle.
+    margin*: float64 = 0.08 ## Required correlation advantage for another cycle.
 
   CycleRun* = object
     ## A span of one verdict in receiver order.
