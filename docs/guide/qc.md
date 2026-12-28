@@ -266,6 +266,38 @@ start), read whole traces: their `requiredMargin` is `plan.samples`, and their p
 change with the block's first sample. `pool.pickInto(plan, samples, meta, picks)`, or with
 `earlier` after `picks`, picks the rows on a `ProcessPool`'s workers, with the same results.
 
+### Cycle agreement along a receiver line
+
+Call `checkCycles(samples, meta, picks, modelMs, order, mask, CycleParams(), dst)`
+after picking and any `chooseByLine` call. Pass the samples used for picking, including
+any smoothing. Use one receiver line from `stationLines` or list its rows in receiver
+order. Use the same row mask as for `fitBreakLine`. A pick with confidence 0 can
+contribute when it has a usable waveform. The check leaves every pick and confidence intact.
+
+The check compares each pick's wave with a stack of its neighbours, each cut at its
+own pick. The default reach is 15 places on either side. The default window spans 20 ms
+before the pick and 60 ms from the pick forward, and the default search is within 45 ms
+in either direction. Fewer than eight usable neighbours give `cvUnsure` (eight is a
+heuristic threshold). A dead or failed row, a missing
+pick, or a row outside the order or mask gives `cvNone`. A window outside the live samples,
+a constant window or one with non-finite samples gives `cvUnsure`.
+
+Read `dst.verdict[row]` as agreement (`cvSame`), on another cycle than its neighbours
+(`cvOther`), upside down (`cvOpposite`), or late but alike (`cvLate`). Upside down can
+mean a half-cycle difference or reversed polarity. To see `cvLate`, pass a trusted
+`fitBreakLine` model or your own model in ms. This verdict means the wave agrees and
+its model residual differs from the local median by more than 0.3 of the stack's
+period. A real delay and a whole lost cycle look the same. Pass an empty model to omit
+this comparison.
+
+Each run lists the first and last places in `order` with the same `cvOther`, `cvOpposite`
+or `cvLate` verdict. A masked row or missing pick between them does not end the run.
+Reuse `dst` for the next line. It holds the verdicts for the latest call and the period
+estimated from that line's stack. Repeated calls at the same block size reuse their buffers.
+
+Synthetic data only. Most picks may be late together, half a line on another cycle can
+escape the check, and a stronger arrival crossing the first can change verdicts.
+
 ## A refraction fit per shot
 
 `fitShot` fits the confident picks of one shot (a `meta.sub` of its rows) against the

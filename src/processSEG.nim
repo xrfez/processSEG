@@ -60,6 +60,7 @@
 ## - `processSEG/qc/breakline`: trimmed first-break line with optional bend (`fitBreakLine`),
 ##   the choice between a doubtful pick and its earlier onset by that line (`chooseByLine`)
 ##   and interpolation of missing times (`fillGaps`);
+## - `processSEG/qc/breakcycle`: cycle agreement among neighbouring picks (`checkCycles`);
 ## - `processSEG/qc/breakrule`: per-trace first-break verdicts and model checks (`applyRule`);
 ## - `processSEG/qc/stationfit`: receiver position from gather first breaks (`fitStation`);
 ## - `processSEG/pipeline`: `Op`, `Pipeline`, `compile` → `PipelinePlan`, `apply`;
@@ -125,7 +126,7 @@ export places, semblance
 import processSEG/statics/[elevation, weathering]
 import processSEG/stack/[nmo, binning, stack]
 import processSEG/qc/[geometry, firstbreak, snr, shotfit, breakfit, breakrule, stationfit, fold, record]
-import processSEG/qc/[amplitude, breakline, exclusion, signalend]
+import processSEG/qc/[amplitude, breakline, breakcycle, exclusion, signalend]
 import processSEG/vibroseis/[taper, sweep, pilot, correlate, vstack, sweeptrack, sweepedge]
 import processSEG/vibroseis/[crosscorrelate, matchpeak, sweepmatch, vibqc, recfilter, sweepshape]
 import processSEG/continuous/slice
@@ -137,7 +138,7 @@ export types, rows, workspace, basic, mute, plan, spectrum, hilbert, spectrogram
     apply, iir, gain, curves, stats, pipeline, adapters, pool, shift, model,
     formats, moveout, elevation, weathering,
     nmo, binning, stack, batch, geometry, firstbreak, snr,
-    shotfit, breakfit, breakline, breakrule, stationfit, filescales
+    shotfit, breakfit, breakline, breakcycle, breakrule, stationfit, filescales
 export taper, sweep, pilot, correlate, vstack, slice, measuregrid, patch, fold, record,
     amplitude, units,
     calibrate, sweeptrack, sweepedge, crosscorrelate, matchpeak,

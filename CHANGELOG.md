@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `checkCycles` compares the waves around picks on one receiver line and reports picks
+  on another cycle than their neighbours, upside down, or late but alike, with their
+  runs. The check is opt-in and preserves pick times and confidences. Synthetic data only.
+
 ## 0.25.0
 
 - Built and tested with Nim 2.4.4 and against parseSEG 0.32.0 (the lock moved from 0.31.0).

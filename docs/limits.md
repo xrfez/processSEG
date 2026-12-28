@@ -30,6 +30,10 @@
   20 ms late. With a band-pass, noise takes the confidence of a few right picks in 200, with
   or without a search window. The search was tried on synthetic traces only. See
   [first breaks](guide/qc.md#first-breaks).
+- `checkCycles` compares picks relative to their neighbours. It can miss most picks late
+  together or half a line on another cycle. A stronger arrival crossing the first can change
+  verdicts. A real delay and a whole lost cycle look the same. Synthetic data only.
+  See [cycle agreement](guide/qc.md#cycle-agreement-along-a-receiver-line).
 - Keep synthetic traces in memory with `synth`; use parseSEG to save them.
 
 ## What an error or status means
