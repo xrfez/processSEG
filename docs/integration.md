@@ -294,7 +294,7 @@ flow[2].agc.windowMs = 300                # a slider moved: edit the op, recompi
 - **Ops** are plain data: an `Op` variant built by `calibrateOp`, `uncalibrateOp`,
   `demeanOp`, `detrendOp`, `scaleOp`, `gainDbOp`, `clipOp`, `polarityOp`, `muteTopOp`,
   `muteBottomOp`, `filterOp` (`bandPassOp` for the common case), `iirOp`, `agcOp`,
-  `normalizeOp`, `gainCurveOp` and `geophoneOp`.
+  `normalizeOp`, `gainCurveOp`, `geophoneOp` and `deconOp`.
   Their parameters are grouped per kind (`op.agc.windowMs`, `op.filter.spec`,
   `op.mute.taperMs`) and edited in place; asking an op for another kind's parameters
   raises `ValueError` (test `op.kind` when the user can reorder the flow). A `Pipeline`
@@ -518,7 +518,7 @@ For the viewer:
   columns stay valid. Cost: a 2000 × 2001 float32 panel converts in about 1.4 ms `src →
   dst` on one thread (0.8 ms in place, the memory baseline), its rows' rules resolved
   included (bench/README, "Calibration").
-- **Labels** `plan.amplitudeUnits` gives `paCalibrated` when the flow ends with calibrated
+- **Labels**: `plan.amplitudeUnits` gives `paCalibrated` when the flow ends with calibrated
   amplitudes, `paRelative` after a change such as gain or deconvolution, and `paRecorded`
   for recorded values. For calibrated
   output, `initCalibrationPlan(flow[0].calibration).resolveInto(meta, rows)` gives each row
@@ -1155,7 +1155,7 @@ The viewer does not build these itself. Each call fills a buffer the viewer alre
 | Spectrum averaged over several blocks | `initSpectrumAccumulator`, `acc.add` per block, `acc.amplitudesInto`. Same scale as `averageAmplitudeInto` |
 | Spectrum averaged over traces | `sp.averageAmplitudeInto` (`workspaceSize`), or `pool.averageAmplitudeInto` (no workspace; same rows left out; the grouped sum can differ from the serial running sum in the last bits, within about 1e-12 of the peak) |
 | Spectrogram averaged over traces | `sg.averageSpectrogramInto` (`averageWorkspace`), or `pool.averageSpectrogramInto` (no workspace, no `stop`; same rows dropped; the grouped sum can differ from the serial running sum in the last bits). A float64 row outside the safe range, or a NaN or infinity in the spectrogram, drops that trace. Pass `stop` to the serial form to abandon between traces (`Stopped` when abandoned, `amp` unspecified; otherwise the rows used; nil never stops) |
-| Response of the flow as applied, edges included | `appliedResponseInto(flow, float32, dtMs, samples, hz, gain, ws)`. Not `response()` |
+| Response of the flow as applied, edges included | `appliedResponseInto(flow, float32, dtMs, samples, hz, gain, ws)`. Not `response()`. For a flow with deconvolution the curve is that of an operator designed from an impulse and says nothing about the data: do not draw it as the flow's response |
 | Gain held flat after a time | `heldGain(curve, untilMs)` then `gainCurveOp` |
 | Shift a trace by whole samples, length kept | `timeShift` or `timeShiftInto`. `shift` is a whole number of samples; `wholeSamples` snaps milliseconds (round to nearest, ties away from zero). What leaves one end is clipped; the vacated end is zeros. `shiftSamples` remains the interpolator statics and LMO use |
 | Peak at N ms | `timeShift` the trace later by N snapped to a sample (`wholeSamples(-N, dtMs)`), then `CorrelationPlan.correlateInto` against the unshifted reference. Identical traces peak at that sample. Both lags around zero are already `CrossCorrelationPlan` |

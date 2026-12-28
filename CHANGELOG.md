@@ -5,6 +5,10 @@
 - `deconOp(spec)` brings per-trace predictive deconvolution into processing flows. Pass the
   record length to `flow.requiredMargin` to decode whole traces. When design is refused for
   a row, the flow passes its samples from the preceding step to the next one.
+- Predictive deconvolution of 0.25.0 refused a block for a dead or auxiliary row longer than
+  it. It no longer does: only a live trace longer than the block is refused, and the message
+  names the trace. An interval that differs from the plan's in its last bits is accepted, as by
+  the other operations.
 
 ## 0.26.0
 

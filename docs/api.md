@@ -5740,7 +5740,8 @@ The kind of an `Op`.
 PlanAmplitude = enum
   paRecorded = "recorded",  ## As recorded: no calibration op (or one undone).
   paCalibrated = "calibrated", ## In the per-row units of the calibration (`resolveInto`).
-  paRelative = "relative"    ## Calibrated amplitudes changed by processing.
+  paRelative = "relative"    ## Calibrated amplitudes changed by gain, AGC,
+                             ## normalization, scale, clip, gain curve or deconvolution.
 ```
 
 What a plan's output amplitudes are (`amplitudeUnits`), for input in recorded values.
@@ -6644,7 +6645,9 @@ proc appliedResponseInto(flow: Pipeline; T: typedesc[SampleType]; dtMs: float64;
 
 The response of `flow` as applied, not the design response: a unit impulse at sample `samples div 2` is run through `compile` and `apply`, and `gain[i]` is the modulus of that output's DFT at `hz[i]` Hz, `|Σ x[j] exp(−2πi·f·j·dt)|`, at arbitrary frequencies, not only bin centres. The sum is a complex rotation per sample, snapped onto that angle (Θ(`samples` · `hz.len`) arithmetic, one sine and cosine per frequency, not per sample). FFT and IIR ops are applied with `trNone`, so a trend removal does not bend the impulse; the caller's flow is not changed. Edges are in the result (a short trace's stop band is not `response()`).
 
-The impulse row is live, at `t0Ms = 0` and offset 0, with no file scales: a calibration uses the table alone, a mute sees offset 0, a gain curve sees time from 0. A geophone correction uses trace 0's rule and removes the fitted line. Deconvolution designs from the impulse after any preceding ops. Raises `ValueError` when the flow will not compile (`dtMs`, `samples`, or an op) or a `geophoneOp` has an empty list of rules. `hz` and `gain` have the same length (an `AssertionDefect` otherwise).
+The impulse row is live, at `t0Ms = 0` and offset 0, with no file scales: a calibration uses the table alone, a mute sees offset 0, a gain curve sees time from 0. A geophone correction uses trace 0's rule and removes the fitted line. Raises `ValueError` when the flow will not compile (`dtMs`, `samples`, or an op) or a `geophoneOp` has an empty list of rules. `hz` and `gain` have the same length (an `AssertionDefect` otherwise).
+
+For a flow with deconvolution, the curve is that of an operator designed from the impulse as the preceding ops leave it. It says nothing about the data, whose rows each get their own operator: do not draw it as the flow's response.
 
 This compiles a plan on every call, so it allocates the plan and the impulse trace. The rotation state stays in registers. `ws` is grown to the plan when it does not already hold it; a second call with a workspace that fits does not grow it, but the plan is still built.
 
