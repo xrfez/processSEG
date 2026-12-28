@@ -6807,11 +6807,13 @@ proc checkCycles[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
                                 params: CycleParams; dst: var CycleCheck)
 ```
 
-Says which picks sit on another cycle than their neighbours. Preserves every pick and its confidence. Pass the samples used for picking, including any smoothing. Give one receiver line in `order`, for example from `stationLines`. An unknown trace start is taken as 0 ms if a pick time is supplied. The mask selects rows as in `fitBreakLine`. A nonempty `modelMs` (for example `fitBreakLine`'s trusted model) lets the check recognise alike waves with local residual jumps as `cvLate`.
+Says which picks sit on another cycle than their neighbours. Preserves every pick and its confidence. Pass the samples used for picking, including any smoothing. Give one receiver line in `order`, for example from `stationLines`. An unknown trace start is taken as 0 ms if a pick time is supplied. The mask selects rows as in `fitBreakLine`. A nonempty `modelMs` (for example `fitBreakLine`'s trusted model) lets the check recognise alike waves with local residual jumps as `cvLate`: the residual, less the lag at which the wave fits best, is more than 0.3 of a period from the local median.
 
 Fewer than eight usable neighbours give `cvUnsure`. Eight is a heuristic choice. A run joins consecutive places in `order` with the same `cvOther`, `cvOpposite` or `cvLate`, skipping `cvNone` within the span.
 
-Most picks can be late together, and half a line on another cycle can escape the check. A stronger arrival crossing the first can change the verdicts. A real delay and a whole lost cycle look the same. Synthetic data only. Raises `ValueError` for mismatched row counts, repeated or out-of-range rows in `order`, or invalid parameters.
+Most picks can be late together, and half a line on another cycle can escape the check. Where about half the picks are on each cycle, the half named can be the earlier one. Where the breaks step by nearly the half width of a guided search window, its edge cuts the picks and right ones are named. A stronger arrival crossing the first can change the verdicts. A real delay and a whole lost cycle look the same. Synthetic data only.
+
+Raises `ValueError` for mismatched row counts, repeated or out-of-range rows in `order`, or invalid parameters. After a raise `dst` holds no valid result; the next call resets it.
 
 ### `checkCycles`
 

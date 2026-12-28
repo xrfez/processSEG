@@ -294,9 +294,54 @@ Each run lists the first and last places in `order` with the same `cvOther`, `cv
 or `cvLate` verdict. A masked row or missing pick between them does not end the run.
 Reuse `dst` for the next line. It holds the verdicts for the latest call and the period
 estimated from that line's stack. Repeated calls at the same block size reuse their buffers.
+After a `ValueError` it holds no valid result; the next call resets it.
+
+```nim
+import std/math
+import parseSEG, processSEG
+
+const dtMs = 2.0
+const ns = 200
+var keys = newSeq[TraceKeys](48)        # two receiver lines, their stations interleaved
+var numSamples = newSeq[int](48)
+var line, point, breakMs = newSeq[float64](48)
+var picks = newSeq[FirstBreakPick](48)  # from `pickInto`; made by hand here
+var mask = newSeq[bool](48)
+var samples = zeros[float32](48, ns)
+for r in 0 ..< keys.len:
+  keys[r] = initTraceKeys()
+  keys[r].t0Ms = 0
+  keys[r].intervalUs = dtMs * 1000
+  keys[r].status = tsLive
+  numSamples[r] = ns
+  mask[r] = true
+  line[r] = float64(1 + r mod 2)
+  point[r] = float64(100 - r div 2)     # the last row is the first station
+  breakMs[r] = 100 + 2 * float64(r div 2)
+  for j in 0 ..< ns:
+    let tau = (float64(j) * dtMs - breakMs[r]) / 1000
+    if tau >= 0: samples[r, j] = float32(sin(2 * PI * 30 * tau) * exp(-tau * 1000 / 65))
+  # four stations of line 2 are picked half a cycle late
+  let ms = breakMs[r] + (if r in [21, 23, 25, 27]: 16.0 else: 0.0)
+  picks[r] = FirstBreakPick(timeMs: ms, col: int(ms / dtMs), snrDb: 20, confidence: 1)
+let meta = initChunkMeta(rowsOf(keys, numSamples), dtMs)
+
+var dst: CycleCheck                     # reused line after line
+var named: seq[int]
+for order in stationLines(line, point, mask):
+  checkCycles(samples, meta, picks, breakMs, order, mask, CycleParams(), dst)
+  for run in dst.runs:
+    for place in run.first .. run.last: # places in `order`, not rows
+      let row = order[place]
+      if dst.verdict[row] == run.verdict: named.add row # skips a masked row in the run
+doAssert named == @[27, 25, 23, 21]     # in station order
+```
 
 Synthetic data only. Most picks may be late together, half a line on another cycle can
-escape the check, and a stronger arrival crossing the first can change verdicts.
+escape the check, and a stronger arrival crossing the first can change verdicts. Where about
+half the picks are on each cycle, the half named can be the earlier one. Where the breaks step
+by nearly the half width of a guided search window (`beforeMs`, `afterMs`), the window's edge
+cuts the picks at the step, and right picks are then named.
 
 ## A refraction fit per shot
 

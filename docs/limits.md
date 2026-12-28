@@ -21,6 +21,8 @@
   leaves the doubtful picks at 0 where two good lines disagree, unless the caller says which.
   It can be wrong, with confidence, when noise before the breaks lines up across the traces
   and only its line is good, and with a first arrival near the noise.
+- A confident first-break pick can sit on another cycle than its neighbours: the confidence
+  measures the SNR at the pick, not agreement along the line. `checkCycles` looks for such picks.
 - The search for the earlier onset misses an arrival less than about 40 ms before a stronger
   one, near the noise, with a strong event in the noise just before it (an event inside the
   search window may itself be returned as the onset), or within 30 ms of the first non-zero
@@ -31,8 +33,11 @@
   or without a search window. The search was tried on synthetic traces only. See
   [first breaks](guide/qc.md#first-breaks).
 - `checkCycles` compares picks relative to their neighbours. It can miss most picks late
-  together or half a line on another cycle. A stronger arrival crossing the first can change
-  verdicts. A real delay and a whole lost cycle look the same. Synthetic data only.
+  together or half a line on another cycle. Where about half the picks are on each cycle,
+  the half it names can be the earlier one. Where the breaks step by nearly the half width of
+  a guided search window, the window's edge cuts the picks and right picks are named.
+  A stronger arrival crossing the first can change verdicts. A real delay and a whole lost
+  cycle look the same. Synthetic data only.
   See [cycle agreement](guide/qc.md#cycle-agreement-along-a-receiver-line).
 - Keep synthetic traces in memory with `synth`; use parseSEG to save them.
 

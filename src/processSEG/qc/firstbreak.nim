@@ -68,6 +68,8 @@
 ## **Windows and noise.** Short windows follow the break closely; at low
 ## SNR the noise in a short "before" window sets the maximum, so lengthen
 ## `windowMs` (e.g. to 1–2 periods of the break) and high-cut the noise.
+## In a guided window wider than half a period either side, a longer `windowMs`
+## can make picks change cycle from trace to trace; compare the pick methods.
 ##
 ## **Search window.** The columns between `searchStartMs` and `searchEndMs`
 ## (trace times, `t0Ms` based; NaN: the trace's start or end) and, when
