@@ -4280,6 +4280,21 @@ Raises nothing.
 
 [Module doc comments](../src/processSEG/filescales.nim)
 
+### `ScaleOutcome`
+
+```nim fragment
+ScaleOutcome = enum
+  soNothing = "the file says nothing about its scale",
+  soUnusable = "the file states a scale that cannot be used",
+  soContradiction = "the file\'s headers contradict each other",
+  soNoVolts = "the sensor\'s unit or sensitivity, but no volts per count",
+  soVolts = "volts, no sensitivity",
+  soSensitivity = "volts, with the sensor\'s sensitivity",
+  soPhysical = "samples in a physical unit"
+```
+
+What the headers of a trace say about the scale of its samples.
+
 ### `ScaleGroup`
 
 ```nim fragment
@@ -4293,9 +4308,12 @@ ScaleGroup = object
                                   ## `sensorInfo.<field>`); NaN where the trace has no such field.
   scale*: FileScale          ## What `fileScalesInto` makes of them.
   reason*: string            ## Why contradictory headers give no scale. Empty otherwise.
+  outcome*: ScaleOutcome     ## What the file's headers give on their own.
+  unused*: seq[string] ## Stated scale headers excluded from the scale, named as in `fields`.
+                       ## A SEG-Y transduction constant is named by its mantissa.
 ```
 
-Traces whose scale headers hold the same values (`scaleReport`).
+Traces with matching scale headers and interpretations (`scaleReport`).
 
 ### `fileScalesInto`
 
@@ -4306,7 +4324,7 @@ proc fileScalesInto(f: SeismicFile; traces: openArray[int];
 
 Writes one `FileScale` per trace from the file headers. SEG-D uses the MP factor, Rev 3 descale and Sensor Info STY (assumed mV per physical unit). SEG-Y uses bytes 169–170 and 203–212. A count is 2 to the power of minus the trace weighting factor in the stated unit. When the trace value unit is Pa, m/s, m/s² or N, a finite nonzero transduction constant in another of those units, or in the same unit with a value other than 1, gives an unset scale. `scaleReport` explains the contradiction. All-zero SEG-Y headers also yield an unknown scale. SEG-2 uses DESCALING_FACTOR and STACK. Allocates scratch for the headers. Raises `ValueError` for a destination length different from the trace list, or a trace index outside the file.
 
-Raises ValueError, SegTruncatedError, IOError.
+Raises ValueError, IOError, SegTruncatedError.
 
 ### `fileScalesInto`
 
@@ -4317,7 +4335,7 @@ proc fileScalesInto(f: SeismicFile; traces: Slice[int];
 
 `fileScalesInto` for a range of traces.
 
-Raises ValueError, SegTruncatedError, IOError.
+Raises ValueError, IOError, SegTruncatedError.
 
 ### `fileScalesInto`
 
@@ -4328,7 +4346,7 @@ proc fileScalesInto(f: SeismicFile; rows: TraceRows;
 
 `fileScalesInto` for the traces of a view (a prefetch chunk's `rows`), one per row.
 
-Raises ValueError, SegTruncatedError, IOError.
+Raises ValueError, IOError, SegTruncatedError.
 
 ### `scaleReport`
 
@@ -4336,7 +4354,7 @@ Raises ValueError, SegTruncatedError, IOError.
 proc scaleReport(f: SeismicFile; traces: Slice[int]): seq[ScaleGroup]
 ```
 
-What the headers of `traces` say about their scale, grouped: one `ScaleGroup` per distinct combination of channel set, header values and resulting `FileScale`, in order of first appearance, with the raw values (`fields`) to check against a recorder's documentation or a sensor's spec sheet before calibrating. Includes gain fields for SEG-Y (bytes 119–124) and SEG-2 (FIXED_GAIN), and the SEG-D format code. `reason` explains conflicting SEG-Y headers. Costs a header read per trace: ask about a record, not a whole survey. Raises `ValueError` for traces outside the file or a closed file.
+What the headers of `traces` say about their scale, grouped: one `ScaleGroup` per distinct combination of channel set, header values and resulting `FileScale`, `outcome` and `unused`, in order of first appearance, with the raw values (`fields`) to check against a recorder's documentation or a sensor's spec sheet before calibrating. Includes gain fields for SEG-Y (bytes 119–124) and SEG-2 (FIXED_GAIN), and the SEG-D format code. `reason` explains conflicting SEG-Y headers. Costs a header read per trace: ask about a record, not a whole survey. Raises `ValueError` for traces outside the file or a closed file.
 
 Raises ValueError, IOError, SegTruncatedError.
 

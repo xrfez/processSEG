@@ -14,13 +14,17 @@
 ## subnormal and the constant loses digits (1.5e-9 relative at 2e-306).
 ## The header value cases with an exponent were seen to fail with the zeros
 ## before it kept (`1.000000e-05`, not `1e-05`).
+## The outcome tests fail with each outcome arm replaced on its own. The
+## absent/text test fails with the report's interpretation omitted from its key.
 
-import std/[assertions, math, monotimes, options, os, random, strutils, times]
+import std/[assertions, importutils, math, monotimes, options, os, random, strutils, times]
 import parseSEG, processSEG
 import processSEG/filescales {.all.}
 import utils/calibfiles
 
 proc main*() =
+  privateAccess(filescales.ScaleReading)
+
   func closeTo(a, b: float64, rel = 1e-6): bool = abs(a - b) <= rel * max(abs(a), abs(b))
 
   func sameScale(a, b: FileScale): bool =
@@ -56,6 +60,20 @@ proc main*() =
     doAssert "cs.mpFactor = -10" in line and "→ 9.76563e-07 V/count, no sensitivity" in line, line
     f.close()
 
+  block segd_rev1:
+    let path = getTempDir() / "processseg_scale_rev1.sgd"
+    writeRev2(path)
+    # The Rev 1 and Rev 2 fixture share their MP and trace layouts.
+    var bytes = readFile(path)
+    bytes[SegdBlockSize + 10] = '\x01' # GH2 byte 11, major revision
+    writeFile(path, bytes)
+    var f = openSeismic(path, keys = true)
+    doAssert f.index.segdRecords[0].revision.major == 1
+    let g = f.scaleReport(0..0)[0]
+    doAssert g.outcome == soVolts and g.unused.len == 0 and g.scale.descale == 1e-3
+    f.close()
+    removeFile(path)
+
   block segd_rev3:
     writeRev3()
     var f = openSeismic(rev3Path(), keys = true)
@@ -72,6 +90,10 @@ proc main*() =
     doAssert $s[4] == "2e-07 V/count, no sensitivity (the headers name Pa)", $s[4]
     let rep = f.scaleReport()
     doAssert rep.len == 4, $rep.len
+    doAssert rep[0].outcome == soNothing and rep[0].unused.len == 0
+    doAssert rep[1].outcome == soSensitivity and rep[1].unused.len == 0
+    doAssert rep[2].outcome == soSensitivity and rep[2].unused.len == 0
+    doAssert rep[3].outcome == soVolts and rep[3].unused.len == 0
     doAssert rep[1].count == 2 and ("sensorInfo.sensorSensitivity", 20.0) in rep[1].fields
     doAssert ("ext1.physicalUnit", 3.0) in rep[1].fields
     doAssert ("cs.physicalUnit", 18.0) in rep[2].fields and rep[2].first == 3
@@ -114,6 +136,47 @@ proc main*() =
     doAssert rc[1].sensitivityFrom == fsFile and rc[1].descaleFrom == fsFile
     f.close()
 
+  block segd_rev3_outcomes:
+    const
+      dsmField = "cs.descaleMultiplier"
+      csUnit = "cs.physicalUnit"
+      extUnit = "ext1.physicalUnit"
+      styField = "sensorInfo.sensorSensitivity"
+    let path = getTempDir() / "processseg_scale_rev3.sgd"
+    writeRev3(path)
+    var f = openSeismic(path, keys = true)
+    let ext = int(f.traceEntry(1).offset) + SegdTraceHeaderSize
+    f.close()
+    let original = readFile(path)
+    # GH1–3, first CSD (three blocks), then this trace's CSD. DSM starts at byte 17.
+    let cs = 6 * SegdBlockSize
+    let sty = ext + SegdBlockSize + 8 # Sensor Info byte 9
+    let cases = [
+      ("\x00\x00\x00\x00", 3, 3, "\x41\xa0\x00\x00", soNoVolts, newSeq[string]()),
+      ("\xbf\x80\x00\x00", 0, 0, "\x00\x00\x00\x00", soUnusable, @[dsmField]),
+      ("\x7f\x80\x00\x00", 0, 0, "\x00\x00\x00\x00", soUnusable, @[dsmField]),
+      ("\x7f\xc0\x00\x00", 0, 0, "\x00\x00\x00\x00", soNothing, @[]),
+      ("\x3f\x80\x00\x00", 18, 3, "\x41\xa0\x00\x00", soSensitivity, @[csUnit]),
+      ("\x3f\x80\x00\x00", 18, 0x99, "\x41\xa0\x00\x00", soVolts,
+        @[csUnit, extUnit, styField]),
+      ("\x3f\x80\x00\x00", 0x0f, 0, "\x41\xa0\x00\x00", soVolts, @[csUnit, styField]),
+      ("\x3f\x80\x00\x00", 3, 3, "\xc1\xa0\x00\x00", soVolts, @[styField]),
+      ("\x3f\x80\x00\x00", 3, 3, "\x7f\x80\x00\x00", soVolts, @[styField]),
+      ("\x3f\x80\x00\x00", 3, 3, "\x7f\xc0\x00\x00", soVolts, @[])]
+    for (dsm, channelUnit, traceUnit, sensitivity, outcome, unused) in cases:
+      var bytes = original
+      bytes[cs + 16 .. cs + 19] = dsm
+      bytes[cs + 61] = char(channelUnit)
+      bytes[ext + 30] = char(traceUnit)
+      bytes[sty .. sty + 3] = sensitivity
+      writeFile(path, bytes)
+      f = openSeismic(path, keys = true)
+      let g = f.scaleReport(1..1)[0]
+      doAssert g.outcome == outcome and g.unused == unused, $outcome & ": " & $g
+      doAssert sameScale(g.scale, scalesOf(f)[1])
+      f.close()
+    removeFile(path)
+
   block segd_rev3_newton:
     # SEG-D Rev 3 physical unit 0x07 is the newton: a ground-force channel set
     # so marked is force, its STY in mV/N (before: unknown, the STY dropped).
@@ -155,6 +218,60 @@ proc main*() =
     let part = f.scaleReport(2 .. 3)
     doAssert part.len == 2 and part[0].first == 2
     f.close()
+
+  block segy_outcomes:
+    const
+      weighting = "trace.traceWeightingFactor"
+      valueUnit = "trace.traceValueUnit"
+      constant = "trace.transductionMantissa"
+    let cases = [
+      (SegyCase(), soNothing, newSeq[string]()),
+      (SegyCase(valueUnit: 5), soUnusable, @[valueUnit]),
+      (SegyCase(n: 2000, valueUnit: 2), soUnusable, @[weighting]),
+      (SegyCase(n: -2000, valueUnit: 1), soUnusable, @[weighting]),
+      (SegyCase(n: 10, valueUnit: 5), soUnusable, @[weighting, valueUnit]),
+      (SegyCase(mantissa: 1024), soUnusable, @[constant]),
+      (SegyCase(valueUnit: 6, mantissa: 2, units: 7), soContradiction, @[valueUnit, constant]),
+      (SegyCase(valueUnit: 2), soVolts, @[]),
+      (SegyCase(n: -3), soVolts, @[]),
+      (SegyCase(valueUnit: 2, mantissa: -50, units: 6), soVolts, @[constant]),
+      (SegyCase(valueUnit: 2, mantissa: 1, exponent: -320, units: 6), soVolts, @[constant]),
+      (SegyCase(valueUnit: 2, mantissa: 50, units: 6), soSensitivity, @[]),
+      (SegyCase(valueUnit: 1, n: 3), soPhysical, @[]),
+      (SegyCase(valueUnit: 6, mantissa: 20, units: 2), soPhysical, @[constant]),
+      (SegyCase(valueUnit: 6, mantissa: 1, units: 6), soPhysical, @[]),
+      (SegyCase(valueUnit: 6, n: 3, mantissa: 2, units: 7), soContradiction,
+        @[weighting, valueUnit, constant]),
+      (SegyCase(mantissa: 5, exponent: -1, units: 6), soPhysical, @[]),
+      (SegyCase(n: 2000, mantissa: 5, exponent: -1, units: 2), soUnusable, @[weighting, constant]),
+      (SegyCase(valueUnit: 2, n: 1, mantissa: 4, units: 2), soVolts, @[])]
+    let path = getTempDir() / "processseg_scale_outcomes.sgy"
+    for revision in [SegyRevision(major: 0), SegyRevision(major: 2)]:
+      var w = openSeismicWriter(path, SegyOutputOptions(revision: revision))
+      var k = initTraceKeys()
+      k.intervalUs = 2000
+      k.t0Ms = 0
+      for (h, _, _) in cases:
+        w.writeTrace(k, [1'f32, -1], [headerOverride(weighting, h.n),
+          headerOverride(valueUnit, h.valueUnit), headerOverride(constant, h.mantissa),
+          headerOverride("trace.transductionExponent", h.exponent),
+          headerOverride("trace.transductionUnits", h.units)])
+      doAssert w.close().len == 0
+      var f = openSeismic(path, keys = true)
+      let scales = scalesOf(f)
+      let report = f.scaleReport()
+      doAssert report.len == cases.len
+      for i, (h, outcome, unused) in cases:
+        let one = f.scaleReport(int(i) .. int(i))
+        doAssert one.len == 1 and one[0].first == i
+        doAssert report[i].outcome == outcome and one[0].outcome == outcome, $outcome & ": " & $h
+        doAssert report[i].unused == unused and one[0].unused == unused,
+          $h & ": unused " & $one[0].unused & ", expected " & $unused
+        doAssert sameScale(one[0].scale, scales[i])
+      doAssert report[7].scale.descale == 1
+      doAssert report[^1].scale.descale == 2 # both voltage factors are used
+      f.close()
+      removeFile(path)
 
   block segy_transduction:
     type ScaleCase = object
@@ -361,6 +478,13 @@ proc main*() =
     var r = initRand(20)
     proc unitCode(r: var Rand): int =
       if r.rand(9) == 0: r.rand(-32768 .. 32767) else: r.rand(-2 .. 11)
+    let path = getTempDir() / "processseg_random_scales.sgy"
+    var w = openSeismicWriter(path, SegyOutputOptions())
+    var k = initTraceKeys()
+    k.intervalUs = 2000
+    k.t0Ms = 0
+    var expected: seq[tuple[header: SegyCase, scale: FileScale, reason: string]] = @[]
+    const conflict = "trace value unit contradicts the transduction constant"
     var otherUnit, otherConstant, same = 0
     for i in 0 ..< 200_000:
       let n = (if r.rand(1) == 0: 0 else: r.rand(-40 .. 40))
@@ -388,17 +512,44 @@ proc main*() =
         float64(exponent), float64(units))
       let header = SegyCase(n: n, valueUnit: valueUnit, mantissa: mantissa,
         exponent: exponent, units: units)
-      if stated and (units != valueUnit or not isOne):
+      let contradicts = stated and (units != valueUnit or not isOne)
+      var old = initFileScale()
+      if contradicts:
         if units != valueUnit: inc otherUnit
         else: inc otherConstant
-        doAssert sameScale(got.scale, initFileScale()) and got.reason.len > 0, $header
+        doAssert sameScale(got.scale, old) and got.reason == conflict, $header
       else:
         inc same
-        let old = scale0200(float64(n), float64(valueUnit), float64(mantissa),
+        old = scale0200(float64(n), float64(valueUnit), float64(mantissa),
           float64(exponent), float64(units))
         doAssert sameScale(got.scale, old) and got.reason.len == 0, $header & ": " & $got
+      if i < 512:
+        expected.add (header, old, (if contradicts: conflict else: ""))
+        w.writeTrace(k, [1'f32, -1], [headerOverride("trace.traceWeightingFactor", n),
+          headerOverride("trace.traceValueUnit", valueUnit),
+          headerOverride("trace.transductionMantissa", mantissa),
+          headerOverride("trace.transductionExponent", exponent),
+          headerOverride("trace.transductionUnits", units)])
     doAssert otherUnit > 1000 and otherConstant > 1000 and same > 100_000,
       $(otherUnit, otherConstant, same)
+
+    doAssert w.close().len == 0
+    var f = openSeismic(path, keys = true)
+    let scales = scalesOf(f)
+    for i, (h, old, reason) in expected:
+      doAssert sameScale(scales[i], old), $h
+      let g = f.scaleReport(i..i)[0]
+      doAssert sameScale(g.scale, old) and g.reason == reason, $h
+      let line = "1 trace from " & $i & ": trace.traceWeightingFactor = " & $h.n &
+        ", trace.traceValueUnit = " & $h.valueUnit & ", trace.transductionMantissa = " &
+        filescales.headerValueText(float64(h.mantissa), false) &
+        ", trace.transductionExponent = " & $h.exponent & ", trace.transductionUnits = " &
+        $h.units & ", trace.gainType = 0, trace.instrumentGainConstant = 0, " &
+        "trace.instrumentInitialGain = 0 → " & $old &
+        (if reason.len > 0: " (" & reason & ")" else: "")
+      doAssert $g == line, $g
+    f.close()
+    removeFile(path)
 
   block seg2:
     writeSeg2()
@@ -409,6 +560,45 @@ proc main*() =
     doAssert rep.len == 3 and ("trace.STACK", 2.0) in rep[0].fields
     doAssert rep[1].fields[0][1].isNaN # no DESCALING_FACTOR
     f.close()
+
+  block seg2_outcomes:
+    let path = getTempDir() / "processseg_scale_outcomes.seg2"
+    var fdb = initSeg2File(boLittle)
+    let cases = [
+      ("", "", soNothing, newSeq[string]()),
+      ("0.5 mV", "", soUnusable, @["trace.DESCALING_FACTOR"]),
+      ("0", "", soNothing, @[]),
+      ("-1", "", soUnusable, @["trace.DESCALING_FACTOR"]),
+      ("Inf", "", soUnusable, @["trace.DESCALING_FACTOR"]),
+      ("0.5", "0", soVolts, @["trace.STACK"]),
+      ("0.5", "-4", soVolts, @["trace.STACK"]),
+      ("0.5", "4 shots", soVolts, @["trace.STACK"]),
+      ("0.5", "4", soVolts, @[]),
+      ("NaN", "NaN", soNothing, @[]),
+      ("", "4", soUnusable, @["trace.STACK"])]
+    fdb.traceCount = uint16(cases.len)
+    var w = openSeg2Writer(path, fdb)
+    for (factor, stack, _, _) in cases:
+      var t = Seg2Trace(formatCode: 4)
+      t["SAMPLE_INTERVAL"] = "0.001"
+      if factor.len > 0: t["DESCALING_FACTOR"] = factor
+      if stack.len > 0: t["STACK"] = stack
+      w.writeTrace(t, [1'f32, -1])
+    w.close()
+    doAssert w.log.len == 0
+    var f = openSeismic(path, keys = true)
+    let absentAndText = f.scaleReport(0..1)
+    doAssert absentAndText.len == 2, "absent and text DESCALING_FACTOR form two groups"
+    for g in absentAndText: doAssert g.fields[0][1].isNaN
+    let scales = scalesOf(f)
+    for i, (factor, stack, outcome, unused) in cases:
+      let g = f.scaleReport(int(i)..int(i))[0]
+      doAssert g.outcome == outcome and g.unused == unused, $(factor, stack, outcome, g.unused)
+      doAssert sameScale(g.scale, scales[i])
+    for i in 5..7: doAssert scales[i].descale == 0.5e-3
+    doAssert scales[8].descale == 0.125e-3
+    f.close()
+    removeFile(path)
 
   block write_physical_and_read_back:
     # m/s samples written with their unit: read back as physical, so the

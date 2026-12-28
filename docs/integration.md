@@ -494,8 +494,13 @@ A calibration turns counts into volts or into ground motion and pressure, per ro
 For the viewer:
 
 - **On opening a file**, show `f.scaleReport(traces)` for one record's traces (what the
-  headers say, grouped per channel set or per distinct header combination) so the user can
-  check it against the recorder's and the sensor's documentation before choosing a table.
+  headers say, grouped by channel set, header values and interpretation). Display
+  `$g.outcome`, any `g.reason`, and the names in `g.unused` alongside their values from
+  `g.fields`. Sum `g.count` by outcome when traces differ, or ask for `t..t` to inspect
+  one trace. For `soVolts` with a descale of exactly 1, show “1 V per count, as the file
+  states”. The outcome describes the file alone. Use `RowCalibration.descaleFrom`,
+  `sensitivityFrom` and `conflict` to show the sources calibration chose and any
+  disagreement.
   A SEG-Y trace whose value unit is Pa, m/s, m/s² or N contradicts itself when its
   transduction constant is finite, not zero, and in another of these units, or in the same unit and not 1: the
   report gives the reason and `fileScalesInto` supplies an unset `FileScale` for that

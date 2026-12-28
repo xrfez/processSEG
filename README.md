@@ -12,6 +12,8 @@ time, from an interactive viewer or a batch job.
   Compare paired station positions for a feet/metres mismatch or a common shift.
   Use `checkCycles` to compare picks with their neighbours. Above a reach of five,
   it reports “on another cycle” when both the near and wide checks agree.
+- Inspect what the file's scale headers provide and which values went unused with
+  `scaleReport`. See the [calibration guide](docs/guide/calibration.md#the-files-own-factors).
 - Run predictive deconvolution in a whole-trace flow, or design per trace or per gather
   and inspect the evidence. In a brute stack, the flow runs on chunks that have the stack's
   sample interval.

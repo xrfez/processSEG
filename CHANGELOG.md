@@ -10,6 +10,9 @@
   longer than it. It no longer does: only a live trace longer than the block is refused, and the message
   names the trace. An interval that differs from the plan's in its last bits is accepted, as by
   the other operations.
+- `scaleReport` groups traces by what their SEG-D, SEG-Y or SEG-2 scale headers provide.
+  `ScaleGroup.outcome` describes the file scale and `unused` names the stated scale headers
+  excluded from it.
 
 ## 0.26.0
 

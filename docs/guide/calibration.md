@@ -159,6 +159,29 @@ grouped, so you can check them against the recorder's documentation and the sens
 sheet before applying anything; `fileScalesInto` turns them into a per-row `FileScale`
 column that a meta points at.
 
+Each group has a `ScaleOutcome`. Display `$g.outcome` with the details for that outcome.
+
+| Outcome | What to show |
+|---|---|
+| `soNothing` | The file says nothing about its scale. |
+| `soUnusable` | The file states a scale that cannot be used. Show the unused headers. |
+| `soContradiction` | The headers contradict each other. Show `g.reason`. |
+| `soNoVolts` | Show the unit and any usable sensitivity. Volts per count are unknown. |
+| `soVolts` | Show `g.scale.descale` in volts per count. |
+| `soSensitivity` | Show the volts per count and sensitivity in volts per `g.scale.unit`. |
+| `soPhysical` | Show the physical unit and `g.scale.descale` in that unit per count. |
+
+For `soVolts` with a descale of exactly 1, say “1 V per count, as the file states”.
+For any outcome with entries in `g.unused`, show them as “not used” alongside their values
+from `g.fields`. For SEG-2 text where the numeric report shows `none`, the raw string is
+available through parseSEG's `findTraceField`. Sum `g.count` by outcome for traces that
+differ. To inspect one trace, use `f.scaleReport(t..t)`.
+
+The outcome describes the file alone. `RowCalibration.descaleFrom`,
+`RowCalibration.sensitivityFrom` and `RowCalibration.conflict` describe which sources
+calibration chose and whether those sources disagree. A rule can supply factors after a
+file-header contradiction, so show the file outcome alongside the calibration result.
+
 ```nim
 import std/math
 import parseSEG, processSEG
@@ -177,7 +200,7 @@ for i in 0 ..< 3:
 doAssert w.close().len == 0
 
 var f = openSeismic("calib_demo.sgy", keys = true)
-for g in f.scaleReport(): echo g   # 3 traces from 0: trace.traceWeightingFactor = 10, ...
+for g in f.scaleReport(): echo $g.outcome, ": ", g
 
 var scales = newSeq[FileScale](f.len)              # once per chunk, reused
 f.fileScalesInto(0 ..< f.len, scales)

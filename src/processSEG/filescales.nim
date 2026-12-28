@@ -63,11 +63,21 @@ import parseSEG
 import core/units
 
 type
+  ScaleOutcome* = enum
+    ## What the headers of a trace say about the scale of its samples.
+    soNothing = "the file says nothing about its scale"
+    soUnusable = "the file states a scale that cannot be used"
+    soContradiction = "the file's headers contradict each other"
+    soNoVolts = "the sensor's unit or sensitivity, but no volts per count"
+    soVolts = "volts, no sensitivity"
+    soSensitivity = "volts, with the sensor's sensitivity"
+    soPhysical = "samples in a physical unit"
+
   ScaleGroup* = object
-    ## Traces whose scale headers hold the same values (`scaleReport`).
-    first*: int       ## The first of them.
-    count*: int       ## How many of the traces asked about.
-    channelSet*: int  ## The 0-based SEG-D channel set; -1 for SEG-Y and SEG-2.
+    ## Traces with matching scale headers and interpretations (`scaleReport`).
+    first*: int            ## The first of them.
+    count*: int            ## How many of the traces asked about.
+    channelSet*: int       ## The 0-based SEG-D channel set; -1 for SEG-Y and SEG-2.
     fields*: seq[(string, float64)]
       ## The header values as read, named as parseSEG names them
       ## (`trace.transductionMantissa`, `ext1.physicalUnit`; channel set
@@ -75,6 +85,16 @@ type
       ## `sensorInfo.<field>`); NaN where the trace has no such field.
     scale*: FileScale ## What `fileScalesInto` makes of them.
     reason*: string ## Why contradictory headers give no scale. Empty otherwise.
+    outcome*: ScaleOutcome ## What the file's headers give on their own.
+    unused*: seq[string]
+      ## Stated scale headers excluded from the scale, named as in `fields`.
+      ## A SEG-Y transduction constant is named by its mantissa.
+
+  ScaleReading = object
+    scale: FileScale
+    reason: string
+    outcome: ScaleOutcome
+    unused: seq[string]
 
 func physicalUnitOf(code: int): (AmplitudeUnit, float64) =
   # A SEG-D Rev 3 physical unit (CSD byte 62, THE#1 byte 31): the quantity and
@@ -103,37 +123,73 @@ func segyQuantity(code: int): AmplitudeUnit =
 func positive(x: float64): bool {.inline.} =
   x.classify notin {fcNan, fcInf, fcNegInf} and x > 0
 
+func stated(x: float64): bool {.inline.} = not x.isNaN and x != 0
+
+func outcomeOf(r: ScaleReading, unitWithoutDescale = false): ScaleOutcome =
+  if r.reason.len > 0: soContradiction
+  elif r.scale.descale.positive:
+    if r.scale.physical: soPhysical
+    elif r.scale.sensitivity.positive: soSensitivity
+    else: soVolts
+  elif unitWithoutDescale: soNoVolts
+  elif r.unused.len > 0: soUnusable
+  else: soNothing
+
 # ------------------------------------------------------------------ SEG-D --
 
+func readSegd(layout: SegdLayout, multiplier: float64, report: static bool,
+    csUnit = 0.0, extUnit = NaN, sty = NaN): ScaleReading =
+  result.scale = initFileScale()
+  case layout
+  of slRev2:
+    result.scale.descale = pow(2.0, multiplier) * 1e-3
+    when report:
+      result.outcome = soVolts
+  of slRev3:
+    let dsm = multiplier
+    if dsm.positive: result.scale.descale = dsm * 1e-3
+    let code = if extUnit.positive: int(extUnit) else: int(csUnit)
+    let (q, si) = physicalUnitOf(code)
+    result.scale.unit = q
+    if sty.positive and q != auRecorded:
+      result.scale.sensitivity = sty * 1e-3 / si # mV per unit → V per SI unit
+    when report:
+      if dsm.stated and not dsm.positive: result.unused.add "cs.descaleMultiplier"
+      if csUnit.stated and (int(csUnit) != code or q == auRecorded):
+        result.unused.add "cs.physicalUnit"
+      if extUnit.stated and q == auRecorded: result.unused.add "ext1.physicalUnit"
+      if sty.stated and not result.scale.sensitivity.positive:
+        result.unused.add "sensorInfo.sensorSensitivity"
+      result.outcome = outcomeOf(result, unitWithoutDescale = q != auRecorded)
+
 proc segdScale(f: SeismicFile, t: int, fields: var seq[(string, float64)],
-    report: bool): (FileScale, int) =
+    report: static bool): (ScaleReading, int) =
   # The scale of SEG-D trace `t` and its channel set (-1 if unknown).
-  var s = initFileScale()
+  let unknown = ScaleReading(scale: initFileScale())
   let e = f.traceEntry(t)
   let rec = f.index.segdRecords[e.record]
   let st = int(e.scanType)
   let cs = e.channelSetIndex
-  if report:
+  when report:
     fields.add ("gh1.formatCode", float64(rec.gh1.formatCode))
   if st < 0 or st >= rec.scanTypes.len or cs < 0:
-    return (s, -1)
-  if report:
+    return (unknown, -1)
+  when report:
     let sensor = f.findTraceField(t, "ext1.sensorType")
     fields.add ("ext1.sensorType", (if sensor.isSome: sensor.get.toFloat else: NaN))
   case rec.scanTypes[st].layout
   of slRev2:
-    if cs >= rec.scanTypes[st].descriptors.len: return (s, -1)
+    if cs >= rec.scanTypes[st].descriptors.len: return (unknown, -1)
     let mp = rec.scanTypes[st].descriptors[cs].mpFactor
-    if report: fields.add ("cs.mpFactor", mp)
-    s.descale = pow(2.0, mp) * 1e-3
+    when report: fields.add ("cs.mpFactor", mp)
+    result = (readSegd(slRev2, mp, report), cs)
   of slRev3:
-    if cs >= rec.scanTypes[st].descriptorsRev3.len: return (s, -1)
+    if cs >= rec.scanTypes[st].descriptorsRev3.len: return (unknown, -1)
     let d = rec.scanTypes[st].descriptorsRev3[cs]
     let dsm = float64(d.descaleMultiplier)
-    if report:
+    when report:
       fields.add ("cs.descaleMultiplier", dsm)
       fields.add ("cs.physicalUnit", float64(d.physicalUnit))
-    if dsm.positive: s.descale = dsm * 1e-3
     var unit = NaN
     var sty = NaN
     if int(e.headerBytes) > SegdTraceHeaderSize + SegdBlockSize:
@@ -146,15 +202,10 @@ proc segdScale(f: SeismicFile, t: int, fields: var seq[(string, float64)],
     else:
       let u = f.findTraceField(t, "ext1.physicalUnit")
       if u.isSome: unit = u.get.toFloat
-    if report:
+    when report:
       fields.add ("ext1.physicalUnit", unit)
       fields.add ("sensorInfo.sensorSensitivity", sty)
-    let code = (if unit.positive: int(unit) else: int(d.physicalUnit))
-    let (q, si) = physicalUnitOf(code)
-    s.unit = q # the quantity the headers name, with or without a sensitivity
-    if sty.positive and q != auRecorded:
-      s.sensitivity = sty * 1e-3 / si # mV per unit → V per SI unit
-  (s, cs)
+    result = (readSegd(slRev3, dsm, report, float64(d.physicalUnit), unit, sty), cs)
 
 # ------------------------------------------------------------------ SEG-Y --
 
@@ -168,43 +219,6 @@ func decimalConstant(mantissa, exponent: float64): float64 =
       let half = trunc(exponent / 2)
       mantissa * pow(10.0, half) * pow(10.0, exponent - half)
 
-func segyScale(n, valueUnit, mantissa, exponent, units: float64): tuple[
-    scale: FileScale, reason: string] =
-  result.scale = initFileScale()
-  if n.isNaN or valueUnit.isNaN: return
-  let base = pow(2.0, -n)
-  let vu = int(valueUnit)
-  let q = segyQuantity(vu)
-  let c = decimalConstant(mantissa, exponent)
-  # A NaN unit names no code: it is one the library does not know, like -1.
-  let tu = if units.isNaN: -1 else: int(units)
-  let tq = segyQuantity(tu)
-  if q != auRecorded:
-    # A constant to volts can be the sensor's sensitivity, and other unit codes
-    # name no quantity known here: neither contradicts the value unit.
-    if abs(c).positive and tq != auRecorded and (tq != q or c != 1):
-      result.reason = "trace value unit contradicts the transduction constant"
-    else:
-      result.scale = FileScale(descale: base, sensitivity: NaN, unit: q, physical: true)
-  else:
-    let volts = case vu
-      of 2: 1.0
-      of 3: 1e-3
-      of 0: (if n != 0: 1.0 else: NaN) # Rev 1: the LSB is 2^−N volts
-      else: NaN
-    if not volts.isNaN: result.scale.descale = base * volts
-    if c.positive:
-      if tq != auRecorded:
-        if volts.isNaN:
-          # physical = sample · 2^−N · C, with the volts unknown: already physical.
-          (result.scale.descale, result.scale.unit, result.scale.physical) = (base * c, tq, true)
-        else:
-          # V per unit = (volts of one value unit) / C.
-          (result.scale.sensitivity, result.scale.unit) = (volts / c, tq)
-      elif tu in [2, 3]:
-        # A transduction to volts or millivolts: the descale itself.
-        result.scale.descale = base * c * (if tu == 2: 1.0 else: 1e-3)
-
 const
   segyScaleFields = ["trace.traceWeightingFactor", "trace.traceValueUnit",
     "trace.transductionMantissa", "trace.transductionExponent", "trace.transductionUnits"]
@@ -213,16 +227,94 @@ const
   seg2Fields = ["trace.DESCALING_FACTOR", "trace.STACK"]
   seg2GainFields = ["trace.FIXED_GAIN"]
 
+func segyScale(n, valueUnit, mantissa, exponent, units: float64,
+    report: static bool = true): ScaleReading =
+  result.scale = initFileScale()
+  when report:
+    var constantUsed = false
+    var valueUnitKnown = false
+  if not n.isNaN and not valueUnit.isNaN:
+    let base = pow(2.0, -n)
+    let vu = int(valueUnit)
+    let q = segyQuantity(vu)
+    when report:
+      valueUnitKnown = q != auRecorded or vu in [2, 3]
+    let c = decimalConstant(mantissa, exponent)
+    # A NaN unit names no code: it is one the library does not know, like -1.
+    let tu = if units.isNaN: -1 else: int(units)
+    let tq = segyQuantity(tu)
+    if q != auRecorded:
+      # A constant to volts can be the sensor's sensitivity, and other unit codes
+      # name no quantity known here: neither contradicts the value unit.
+      if abs(c).positive and tq != auRecorded and (tq != q or c != 1):
+        result.reason = "trace value unit contradicts the transduction constant"
+      else:
+        result.scale = FileScale(descale: base, sensitivity: NaN, unit: q, physical: true)
+        when report:
+          constantUsed = tq == q and c == 1
+    else:
+      let volts = case vu
+        of 2: 1.0
+        of 3: 1e-3
+        of 0: (if n != 0: 1.0 else: NaN) # Rev 1: the LSB is 2^−N volts
+        else: NaN
+      if not volts.isNaN: result.scale.descale = base * volts
+      if c.positive:
+        if tq != auRecorded:
+          if volts.isNaN:
+            # physical = sample · 2^−N · C, with the volts unknown: already physical.
+            (result.scale.descale, result.scale.unit, result.scale.physical) = (base * c, tq, true)
+            when report:
+              constantUsed = result.scale.descale.positive
+          else:
+            # V per unit = (volts of one value unit) / C.
+            (result.scale.sensitivity, result.scale.unit) = (volts / c, tq)
+            when report:
+              constantUsed = result.scale.sensitivity.positive
+        elif tu in [2, 3]:
+          # A transduction to volts or millivolts: the descale itself.
+          result.scale.descale = base * c * (if tu == 2: 1.0 else: 1e-3)
+          when report:
+            constantUsed = result.scale.descale.positive
+
+  when report:
+    if n.stated and not result.scale.descale.positive:
+      result.unused.add segyScaleFields[0]
+    if valueUnit.stated and (not valueUnitKnown or result.reason.len > 0):
+      result.unused.add segyScaleFields[1]
+    if mantissa.stated and not constantUsed:
+      result.unused.add segyScaleFields[2]
+    result.outcome = outcomeOf(result)
+
 proc columns(f: SeismicFile, names: openArray[string], traces: openArray[int]): seq[seq[float64]] =
   for name in names:
     var col = newSeq[float64](traces.len)
     f.traceFieldColumnInto(name, traces, col)
     result.add col
 
-func seg2Scale(df, stack: float64): FileScale =
-  result = initFileScale()
+func seg2Scale(df, stack: float64, report: static bool,
+    factorIsText = false, stackIsText = false): ScaleReading =
+  result.scale = initFileScale()
   if df.positive:
-    result.descale = df / (if stack.positive: stack else: 1.0) * 1e-3
+    result.scale.descale = df / (if stack.positive: stack else: 1.0) * 1e-3
+  when report:
+    let usable = result.scale.descale.positive
+    if factorIsText or (df.stated and not usable):
+      result.unused.add seg2Fields[0]
+    if stackIsText or (not stack.isNaN and (not stack.positive or not usable)):
+      result.unused.add seg2Fields[1]
+    result.outcome = outcomeOf(result)
+
+proc seg2FieldIsText(f: SeismicFile, trace: int, name: string, number: float64): bool =
+  # The numeric column uses NaN for absent keywords, numbers spelled NaN, and text.
+  if number.isNaN:
+    let field = f.findTraceField(trace, name)
+    if field.isSome:
+      let value = field.get
+      if value.kind == fvText:
+        let spelling = value.text.strip
+        var parsed = NaN
+        result = spelling.len == 0 or parseFloat(spelling, parsed) != spelling.len
 
 # ------------------------------------------------------------------ public --
 
@@ -246,14 +338,14 @@ proc fileScalesInto*(f: SeismicFile, traces: openArray[int], dst: var openArray[
   case f.kind
   of skSegd:
     var none: seq[(string, float64)]
-    for i, t in traces: dst[i] = f.segdScale(t, none, report = false)[0]
+    for i, t in traces: dst[i] = f.segdScale(t, none, report = false)[0].scale
   of skSegy:
     let c = f.columns(segyScaleFields, traces)
     for i in 0 ..< traces.len:
-      dst[i] = segyScale(c[0][i], c[1][i], c[2][i], c[3][i], c[4][i]).scale
+      dst[i] = segyScale(c[0][i], c[1][i], c[2][i], c[3][i], c[4][i], report = false).scale
   of skSeg2:
     let c = f.columns(seg2Fields, traces)
-    for i in 0 ..< traces.len: dst[i] = seg2Scale(c[0][i], c[1][i])
+    for i in 0 ..< traces.len: dst[i] = seg2Scale(c[0][i], c[1][i], report = false).scale
   of skUnknown:
     for i in 0 ..< traces.len: dst[i] = initFileScale()
 
@@ -276,7 +368,7 @@ proc fileScalesInto*(f: SeismicFile, rows: TraceRows, dst: var openArray[FileSca
 proc scaleReport*(f: SeismicFile, traces: Slice[int]): seq[ScaleGroup] =
   ## What the headers of `traces` say about their scale, grouped: one
   ## `ScaleGroup` per distinct combination of channel set, header values and
-  ## resulting `FileScale`, in order of first appearance, with the raw
+  ## resulting `FileScale`, `outcome` and `unused`, in order of first appearance, with the raw
   ## values (`fields`) to check against a recorder's documentation or a
   ## sensor's spec sheet before calibrating. Includes gain fields for SEG-Y
   ## (bytes 119–124) and SEG-2 (FIXED_GAIN), and the SEG-D format code.
@@ -299,27 +391,32 @@ proc scaleReport*(f: SeismicFile, traces: Slice[int]): seq[ScaleGroup] =
   if names.len > 0: cols = f.columns(names, list)
   for i, t in list:
     var fields: seq[(string, float64)]
-    var s = initFileScale()
-    var reason = ""
+    var reading = ScaleReading(scale: initFileScale())
     var cs = -1
     case f.kind
     of skSegd:
-      (s, cs) = f.segdScale(t, fields, report = true)
+      (reading, cs) = f.segdScale(t, fields, report = true)
     of skSegy:
       for k, n in names: fields.add (n, cols[k][i])
-      (s, reason) = segyScale(cols[0][i], cols[1][i], cols[2][i], cols[3][i], cols[4][i])
+      reading = segyScale(cols[0][i], cols[1][i], cols[2][i], cols[3][i], cols[4][i])
     of skSeg2:
       for k, n in names: fields.add (n, cols[k][i])
-      s = seg2Scale(cols[0][i], cols[1][i])
+      let df = cols[0][i]
+      let stack = cols[1][i]
+      reading = seg2Scale(df, stack, report = true,
+        factorIsText = f.seg2FieldIsText(t, seg2Fields[0], df),
+        stackIsText = f.seg2FieldIsText(t, seg2Fields[1], stack))
     of skUnknown: discard
-    let key = $cs & "|" & $fields & "|" & $s & "|" & $s.physical
+    let key = $cs & "|" & $fields & "|" & $reading.scale & "|" & $reading.scale.physical &
+      "|" & $ord(reading.outcome) & "|" & $reading.unused
     let g = groups.getOrDefault(key, -1)
     if g >= 0:
       inc result[g].count
     else:
       groups[key] = result.len
-      result.add ScaleGroup(first: t, count: 1, channelSet: cs, fields: fields, scale: s,
-        reason: reason)
+      result.add ScaleGroup(first: t, count: 1, channelSet: cs, fields: fields,
+        scale: reading.scale, reason: reading.reason, outcome: reading.outcome,
+        unused: reading.unused)
 
 proc scaleReport*(f: SeismicFile): seq[ScaleGroup] =
   ## `scaleReport` of every trace of the file.
