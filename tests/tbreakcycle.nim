@@ -5,8 +5,9 @@
 ## every shift, one sweep, shifts not centred, no margin or near limit on an upside
 ## down wave, the line's median for the local one, an unknown trace start left NaN,
 ## and a run that goes on past a trace that cannot be judged.
-## Removing the half-period sweep cap names too many right picks where arrivals
-## cross. Using zero lag when the picks' stack has no period loses the verdicts.
+## Removing the half-period sweep cap leaves 27 right picks unjudged where arrivals
+## cross, against 7 with the cap. Using zero lag when the picks' stack has no period
+## loses the verdicts.
 ## Skipping confirmation or reusing wide windows names right picks and a 15-pick jump.
 ## Confirming at reach 4 can erase a verdict. Erasing every candidate loses genuine
 ## swaps, and applying confirmation to other verdicts erases late ones.
@@ -86,10 +87,12 @@ proc main*() =
     let s = scene[float32]()
     s.addCrossing(1, 1.5)
     s.check(dst)
-    var other = 0
+    var other, unsure = 0
     for v in dst.verdict:
       if v == cvOther: inc other
-    doAssert other <= 5, "crossing arrival names " & $other & " right picks"
+      elif v == cvUnsure: inc unsure
+    doAssert other == 0, "crossing arrival names " & $other & " right picks"
+    doAssert unsure == 7, "crossing arrival leaves " & $unsure & " right picks unjudged"
 
   block crossingConfirmation:
     let s = scene[float32]()
