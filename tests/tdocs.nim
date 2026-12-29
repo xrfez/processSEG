@@ -1,5 +1,6 @@
 ## The documentation's runnable examples compile and run.
 ## Seen to fail with the README example's fence changed to `nim fragment`.
+## The file-based lineqc command is compiled without its field data.
 ##
 ## Every fenced code block in the guides, README, index and limits whose info
 ## string is `nim` is a complete program and is
@@ -138,6 +139,10 @@ proc main*() =
     discard run(quoteShell(exe), "running the guide examples (module doc_<page>_<fence line>)",
       runDir)
     echo "tdocs: ", all.len, " examples of ", pages.len, " documentation pages ok"
+
+  discard run(getCurrentCompilerExe().quoteShell & " c --compileOnly --hints:off --warnings:off" &
+    nimPaths() & modeFlags() & " --nimcache:" & quoteShell(tmp / "lineqc") & " " &
+    quoteShell(root / "examples" / "lineqc.nim"), "compiling examples/lineqc.nim")
 
   removeDir(tmp)
 
