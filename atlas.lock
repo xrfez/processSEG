@@ -3,7 +3,7 @@
     "parseSEG": {
       "dir": "$deps/parseSEG",
       "url": "https://github.com/xrfez/parseSEG",
-      "commit": "6dc84d19d54d6962d88b64fd7e85d0dc744ef8d5",
+      "commit": "8191b6403e5cd3446e5e739877df027e4436c941",
       "version": ""
     },
     "Arraymancer": {
@@ -89,7 +89,7 @@
     "content": [
       "# Package",
       "",
-      "version       = \"0.25.0\"",
+      "version       = \"0.26.0\"",
       "author        = \"Joshua Fenner\"",
       "description   = \"Seismic SEG-Y / SEG-D processing built on parseSEG\"",
       "license       = \"MIT\"",

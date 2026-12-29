@@ -1,14 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.26.0
 
+- Built and tested with Nim 2.4.4 and against parseSEG 0.33.0 (the lock moved from 0.32.0).
+  `requires` still names parseSEG 0.31.0 or newer.
 - `checkCycles` compares the waves around picks on one receiver line and reports picks
   on another cycle than their neighbours, upside down, or late but alike, with their
   runs. The alignment search is held to half the period of the stack cut at the picks
   when that stack has a period. With reach above five, “on another cycle” requires
   agreement from both the wide check and a fresh check with five places on each side.
-  If they disagree, the verdict is “cannot judge”. The check is opt-in and preserves
-  pick times and confidences. Tried on synthetic data and on one real record only.
+  If they disagree, the verdict is “cannot judge”. “On another cycle” says that a pick
+  differs from its neighbours, not that it is the wrong one. Where a stronger arrival
+  closes in on the first, right picks can still be named, with `pmCoppens` picks more often
+  than with `pmEnergyRatio`. The check is opt-in and preserves pick times and confidences.
+  Tried on synthetic data and on one real record only.
 
 ## 0.25.0
 
