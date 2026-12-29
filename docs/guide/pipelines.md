@@ -133,7 +133,7 @@ leading context. This path also gives you the per-row design evidence. See the
 
 ## Spectral whitening
 
-`whitenOp(band, bands = 6, windowMs = 500.0, epsilon = 0.01)` applies complementary
+`whitenOp(band, bands = 6, windowMs = 500.0, epsilon = 1e-9)` applies complementary
 zero-phase band-passes with a centred RMS AGC in each band and sums the results.
 Supply all four corners in Hz. The flow reports relative amplitudes and keeps dead,
 auxiliary and failed rows as they arrived. Whitening adds its longest filter

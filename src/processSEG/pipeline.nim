@@ -162,7 +162,8 @@ type
     band*: Corners     ## Whitening band edges in Hz, with both cuts.
     bands*: int        ## Number of overlapping band-passes.
     windowMs*: float64 ## Centred RMS AGC window length in milliseconds.
-    epsilon*: float64  ## Multiplier of each band's trace RMS used to limit gain.
+    epsilon*: float64 = DefaultAgcEpsilon
+      ## Multiplier of each band's trace RMS used to limit gain.
 
   NormalizeParams* = object
     ## An `opNormalize`; see `initNormalizePlan`.
@@ -347,7 +348,7 @@ func iirOp*(spec: FilterSpec, phase = ipZero, trend = trLinear): Op =
   Op(tag: opIir, iirParams: IirParams(spec: spec, phase: phase, trend: trend))
 
 func agcOp*(windowMs: float64, mode = agcRms, target = 1.0,
-    epsilon = 1e-9): Op =
+    epsilon = DefaultAgcEpsilon): Op =
   ## AGC over a centred window of about `windowMs` (`AgcPlan`).
   Op(tag: opAgc, agcParams: AgcParams(windowMs: windowMs, mode: mode,
     target: target, epsilon: epsilon))
@@ -399,10 +400,13 @@ func deconOp*(spec: DeconSpec): Op =
   ## design is refused retain the samples they had at the start of the step.
   Op(tag: opDecon, deconSpec: spec)
 
-func whitenOp*(band: Corners; bands = 6; windowMs = 500.0; epsilon = 0.01): Op =
+func whitenOp*(band: Corners; bands = 6; windowMs = 500.0;
+    epsilon = DefaultAgcEpsilon): Op =
   ## Whitens live traces within `band` using complementary zero-phase filters
   ## and a centred RMS AGC per band. The summed amplitudes have a relative scale.
-  ## `compile` validates the parameters; see `initWhitenPlan`.
+  ## A larger `epsilon` keeps quiet stretches quieter, and a zoom then differs
+  ## from the whole trace when a stronger event lies outside it. `compile`
+  ## validates the parameters; see `initWhitenPlan`.
   Op(tag: opWhiten, whitenParams: WhitenParams(band: band, bands: bands,
     windowMs: windowMs, epsilon: epsilon))
 
@@ -642,6 +646,8 @@ proc requiredMargin*(p: Pipeline, dtMs: float64, recordSamples = 0): int =
   ## Raises `ValueError` for a nonpositive record length with deconvolution
   ## or an invalid op that sets a margin, as in `compile`. For geophone
   ## correction only the interval and lowest frequency determine the margin.
+  ## With an `epsilon` above the default, a stronger event outside the window
+  ## changes whitening whatever the margin (see `whitenOp`).
   if not dtMs.finite or dtMs <= 0:
     raise newException(ValueError, "dtMs must be finite and positive, got " & $dtMs)
   var wholeMargin = 0
@@ -1012,8 +1018,8 @@ proc appliedResponseInto*(flow: Pipeline, T: typedesc[SampleType],
   ##
   ## The impulse row is live, at `t0Ms = 0` and offset 0, with no file
   ## scales: a calibration uses the table alone, a mute sees offset 0, a gain
-  ## curve sees time from 0. A geophone correction uses trace 0's rule and
-  ## removes the fitted line. Raises `ValueError` when the flow will not
+  ## curve sees time from 0. A geophone correction uses trace 0's rule. It and
+  ## whitening remove the fitted line. Raises `ValueError` when the flow will not
   ## compile (`dtMs`, `samples`, or an op) or a `geophoneOp` has an empty list
   ## of rules. `hz` and `gain` have the same length (an `AssertionDefect`
   ## otherwise).

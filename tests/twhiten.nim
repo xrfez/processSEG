@@ -2,6 +2,8 @@
 ## disabled, the last band's stop moved, the AGC skipped for later bands, the
 ## window half-width omitted from the margin, an allocated row buffer, and
 ## whitening skipped in the impulse response. Removed each validation guard alone.
+## The ends failed with `trNone` in the bank, the zoom beside a stronger event and
+## the shared default with an `epsilon` of 0.01.
 
 import std/[assertions, importutils, math, random, strutils]
 import processSEG
@@ -172,6 +174,81 @@ proc peakAndWindow[T: SampleType]() =
       elif r == 1:
         doAssert relative > 0.01, "half margin zoom RMS error: " & $relative
 
+proc processed(flow: Pipeline; g: SynthGather[float64]; firstSample = 0;
+    recordSamples = 0): Tensor[float64] =
+  let plan = flow.compile(float64, Dt, g.cols, recordSamples = recordSamples)
+  var ws = initWorkspace()
+  ws.reserve(plan)
+  result = g.data.clone()
+  plan.apply(result, initChunkMeta(g.rows, Dt, firstSample = firstSample), ws)
+
+proc misfit(part: Tensor[float64]; first: int; whole: Tensor[float64];
+    span: Slice[int]): float64 =
+  ## RMS difference over `span` of all rows, relative to `whole`. Column 0 of
+  ## `part` is column `first` of `whole`.
+  var err, energy: float64
+  for r in 0..<whole.shape[0]:
+    for j in span:
+      err += (part[r, j - first] - whole[r, j]) ^ 2
+      energy += whole[r, j] ^ 2
+  sqrt(err / energy)
+
+proc ends() =
+  const
+    First = 2000
+    Cols = 2001
+  var longer = cmpGather[float64](0, newSeq[float64](8), 6001, Dt)
+  let b = rowBlock(longer.data)
+  for r in 0..<b.len:
+    b.row(r).addNoise(0.1, seed = 700 + r)
+  let whiten = initPipeline([whitenOp(Band)])
+  let filter = initPipeline([bandPassOp(Band)])
+  let wholeWhite = whiten.processed(longer)
+  let wholeFilter = filter.processed(longer)
+  var cut = cmpGather[float64](0, newSeq[float64](8), Cols, Dt)
+  for r in 0..<b.len:
+    for j in 0..<Cols:
+      cut.data[r, j] = longer.data[r, First + j]
+  let white = whiten.processed(cut)
+  let filtered = filter.processed(cut)
+  for span in [First..First + 49, First + Cols - 50..First + Cols - 1]:
+    let error = misfit(white, First, wholeWhite, span)
+    let reference = misfit(filtered, First, wholeFilter, span)
+    doAssert error < 2 * reference, "whitening is off by " & $error & " at the end " & $span &
+      ", the filter alone by " & $reference
+  for r in 0..<b.len:
+    rowBlock(cut.data).row(r).addDc(100)
+  let offset = whiten.processed(cut)
+  for span in [0..49, Cols - 50..Cols - 1]:
+    let error = misfit(offset, 0, white, span)
+    doAssert error < 1e-6, "an offset changed the end " & $span & " by " & $error
+
+proc quietZoom() =
+  ## A window over quiet noise, with an arrival and its coda outside the margin.
+  const
+    Cols = 4001
+    At = 900
+  let shown = 2200..2500
+  for stronger in [40.0, 60.0]:
+    var g = cmpGather[float64](0, [0.0], Cols, Dt)
+    let x = rowBlock(g.data)
+    let amp = 0.1 * pow(10.0, stronger / 20)
+    x.row(0).addNoise(0.1, seed = 41)
+    x.row(0).addRicker(Dt, float64(At) * Dt, 30, amp = amp)
+    var rng = initRand(141)
+    for i in 0..<400:
+      x.row(0)[At + i] += 0.5 * amp * exp(-float64(i) / 60) * rng.gauss()
+    proc zoomError(op: Op): float64 =
+      let flow = initPipeline([op])
+      let window = decodeWindow(shown, flow.requiredMargin(Dt), Cols)
+      doAssert window.a > At + 400, "the arrival reaches the decoded window"
+      let zoom = flow.processed(g.window(window.a, window.len), window.a, Cols)
+      misfit(zoom, window.a, flow.processed(g), shown)
+    let error = zoomError(whitenOp(Band))
+    doAssert error < 0.01, "zoom beside an arrival " & $stronger & " dB stronger: " & $error
+    let limited = zoomError(whitenOp(Band, epsilon = 0.01))
+    doAssert limited > 0.05, "a larger epsilon should make the zoom differ: " & $limited
+
 proc gather[T: SampleType](rows, cols: int): SynthGather[T] =
   result = cmpGather[T](0, newSeq[float64](rows), cols, Dt)
   let b = rowBlock(result.data)
@@ -222,9 +299,9 @@ proc applyPaths[T: SampleType]() =
     doAssert not sameRow(serial, src, 7), "whitening did not change a live row"
     var nanRow = src.clone()
     let b = rowBlock(nanRow)
-    let filter = initFilterPlan(T, bandPass(Band), Dt, Cols, trNone)
+    let filter = initFilterPlan(T, bandPass(Band), Dt, Cols)
     filter.applyFilter(b.row(6), ws)
-    initAgcPlan(500, Dt, Cols, epsilon = 0.01).agc(b.row(6), ws)
+    initAgcPlan(500, Dt, Cols).agc(b.row(6), ws)
     for j in 0..<Cols:
       doAssert serial[6, j].isNaN and nanRow[6, j].isNaN, "NaN propagation in one row"
     var clean = raw.data.clone()
@@ -302,6 +379,11 @@ proc contracts() =
   flow[1].whiten.bands = 3
   let op = flow[1]
   doAssert op.kind == opWhiten and op.whiten.bands == 3
+  privateAccess(WhitenPlan[float64])
+  let epsilon = agcOp(500).agc.epsilon
+  doAssert op.whiten.epsilon == epsilon and WhitenParams().epsilon == epsilon and
+    initWhitenPlan(float64, Band, Dt, 2001).agc.epsilon == epsilon and
+    initAgcPlan(500, Dt, 2001).epsilon == epsilon, "whitening and AGC share the default epsilon"
   let cal = calibrateOp(initCalibration())
   refuses("a calibration must come before"):
     discard initPipeline([op, cal]).compile(float32, Dt, 2001)
@@ -344,6 +426,8 @@ proc main*() =
   partition()
   peakAndWindow[float32]()
   peakAndWindow[float64]()
+  ends()
+  quietZoom()
   applyPaths[float32]()
   applyPaths[float64]()
   order[float32]()

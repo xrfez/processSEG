@@ -68,6 +68,8 @@ import parseSEG
 import ../core/[basic, rows, types, workspace]
 import stats
 
+const DefaultAgcEpsilon* = 1e-9 ## The `epsilon` of AGC and whitening when none is given.
+
 type
   NormStat* = enum
     ## The statistic `normalize` brings to its target.
@@ -273,7 +275,7 @@ proc normalize*[T: SampleType](plan: NormalizePlan, samples: var Tensor[T],
 # ---------------------------------------------------------------------- AGC --
 
 proc initAgcPlan*(windowMs, dtMs: float64, samples: int, mode = agcRms,
-    target = 1.0, epsilon = 1e-9): AgcPlan =
+    target = 1.0, epsilon = DefaultAgcEpsilon): AgcPlan =
   ## An AGC over a centred window of about `windowMs` (`2h + 1` samples,
   ## `h = round(windowMs / (2·dtMs))`) for traces of up to `samples` samples
   ## at `dtMs`, bringing the window level (`mode`) to `target`, with

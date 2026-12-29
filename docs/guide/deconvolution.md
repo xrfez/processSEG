@@ -205,13 +205,19 @@ synthetic traces.
 passband into complementary cosine-squared filters, applies a centred RMS AGC to each
 one, then sums them. The result has a relative amplitude scale. Use the frequencies
 that carry useful signal. In a synthetic narrowing trace, the late 12–68 Hz range
-fell from 19.2 to 2.1 dB. A 110 Hz interference tone started 18.4 dB below the
-40 Hz signal. With an upper stop at 76 Hz it fell to 71.4 dB below the signal.
+fell from 19.2 to 2.0 dB. A 110 Hz interference tone started 18.4 dB below the
+40 Hz signal. With an upper stop at 76 Hz it fell to 71.3 dB below the signal.
 Widening the upper stop to 140 Hz brought that same tone to 16.1 dB above it.
 
-For zooms, include the plan's margin on each side. The AGC gain floor depends on the
-band's RMS across the decoded trace, so a strong event farther away can still affect
-the whole-trace result.
+For zooms, include the plan's margin on each side. `epsilon` limits the gain relative to
+each band's RMS across the decoded samples. With the default, that of `agcOp`, a quiet
+window differed from the whole trace by under 0.1 % beside an arrival 30 to 60 dB stronger
+outside the decoded samples. A larger `epsilon` keeps quiet stretches quieter, and the zoom
+then differs from the whole trace: with 0.01 by 2.7, 9.4, 27 and 71 % rms for arrivals 30,
+40, 50 and 60 dB stronger.
+
+Mute after whitening. A stretch muted before it fills with the filters' ringing, raised in
+a synthetic noise trace to 4 dB below the data (3 dB for a band-pass followed by `agcOp`).
 
 ```nim
 import parseSEG, processSEG

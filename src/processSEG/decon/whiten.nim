@@ -13,14 +13,21 @@ type
     scratch: WorkspaceSize
 
 proc initWhitenPlan*(T: typedesc[SampleType]; band: Corners; dtMs: float64; samples: int;
-    bands = 6; windowMs = 500.0; epsilon = 0.01): WhitenPlan[T] =
+    bands = 6; windowMs = 500.0; epsilon = DefaultAgcEpsilon): WhitenPlan[T] =
   ## Splits the passband into overlapping filters whose responses add up to
   ## `band`. Crossovers are spaced equally in Hz. On a synthetic narrowing
-  ## spectrum the late 12–68 Hz range was 2.1 dB, versus 5.4 dB with octave
-  ## spacing. Each band uses an RMS AGC of `windowMs` milliseconds. `epsilon`
-  ## multiplies that band's trace RMS to limit gain. The sum has an arbitrary
-  ## overall level. Raises `ValueError` for fewer than one band, a missing
-  ## low or high cut, or parameters refused by the filter or AGC.
+  ## spectrum the late 12–68 Hz range was 2.0 dB, versus 5.3 dB with octave
+  ## spacing. Each band uses an RMS AGC of `windowMs` milliseconds. The sum has
+  ## an arbitrary overall level.
+  ##
+  ## `epsilon` times a band's RMS over the block is added to that band's window
+  ## level, which limits the gain. The default is that of `agcOp`. A larger one
+  ## keeps quiet stretches quieter, and a zoom then differs from the whole trace
+  ## when a stronger event lies outside it: with 0.01 by 9 % for an event 40 dB
+  ## stronger and by 71 % for 60 dB (synthetic noise).
+  ##
+  ## Raises `ValueError` for fewer than one band, a missing low or high cut, or
+  ## parameters refused by the filter or AGC.
   if bands < 1:
     raise newException(ValueError, "whitening needs at least one band, got " & $bands)
   if band.f2 == 0 or band.f3 == Inf:
@@ -36,8 +43,7 @@ proc initWhitenPlan*(T: typedesc[SampleType]; band: Corners; dtMs: float64; samp
                    elif i == bands - 2: band.f3
                    else: band.f2 + (band.f3 - band.f2) * (float64(i + 1) / float64(bands - 1))
     let spec = bandPass(Corners(f1: lowStop, f2: lowPass, f3: highPass, f4: highStop))
-    # Preserve the local convolution on a zoom window without fitting a trace-wide trend.
-    let filter = initFilterPlan(T, spec, dtMs, samples, trNone)
+    let filter = initFilterPlan(T, spec, dtMs, samples)
     result.margin = max(result.margin, filter.requiredMargin)
     result.scratch = max(result.scratch, filter.workspaceSize)
     result.filters.add filter
@@ -47,7 +53,9 @@ proc initWhitenPlan*(T: typedesc[SampleType]; band: Corners; dtMs: float64; samp
 
 func requiredMargin*[T](plan: WhitenPlan[T]): int {.inline, raises: [].} =
   ## Samples per side for a zoom window: the largest filter margin plus the
-  ## half-width of the AGC window.
+  ## half-width of the AGC window. It is enough with the default `epsilon`. With
+  ## a larger one a stronger event outside the window still changes the result,
+  ## whatever the margin (see `initWhitenPlan`).
   plan.margin
 
 func workspaceSize*[T](plan: WhitenPlan[T]): WorkspaceSize {.raises: [].} =
