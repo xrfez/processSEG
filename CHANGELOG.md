@@ -1,22 +1,27 @@
 # Changelog
 
-## Unreleased
+## 0.27.0
 
-- Bottom-node component rotation: `Rotation` (from a heading with pitch and roll, a
-  matrix or three angles) and `rotate` turn one node's three components into north, east,
-  down or radial, transverse, down; `groupComponents` and `rotateInto` do it for a block
-  of many nodes and records. See [the guide](docs/guide/nodes.md).
-- `whitenOp(band)` whitens live traces with complementary zero-phase filters and per-band
-  RMS AGC. It supports zoom windows with a filter and AGC margin and reports relative
-  amplitudes. Its `epsilon` defaults to that of `agcOp`, now named `DefaultAgcEpsilon`.
-- `deconOp(spec)` brings per-trace predictive deconvolution into processing flows. Pass the
-  record length to `flow.requiredMargin` to decode whole traces. When design is refused for
-  a row, the flow passes its samples from the preceding step to the next one.
-  A brute stack skips chunks without the stack's interval before running statics and the flow.
+- Built and tested with Nim 2.4.4 and against parseSEG 0.33.0, as 0.26.0 was. `requires`
+  still names parseSEG 0.31.0 or newer.
 - Predictive deconvolution of 0.25.0 and 0.26.0 refused a block for a dead or auxiliary row
   longer than it. It no longer does: only a live trace longer than the block is refused, and the message
   names the trace. An interval that differs from the plan's in its last bits is accepted, as by
   the other operations.
+- `deconOp(spec)` brings per-trace predictive deconvolution into processing flows. Pass the
+  record length to `flow.requiredMargin` to decode whole traces. When design is refused for
+  a row, the flow passes its samples from the preceding step to the next one.
+  A brute stack skips chunks without the stack's interval before running statics and the flow.
+  Tried on synthetic data only.
+- `whitenOp(band)` whitens live traces with complementary zero-phase filters and per-band
+  RMS AGC. It supports zoom windows with a filter and AGC margin and reports relative
+  amplitudes. Its `epsilon` defaults to that of `agcOp`, now named `DefaultAgcEpsilon`.
+  Keep the band inside the signal and mute after whitening. Tried on synthetic data only.
+- Bottom-node component rotation: `Rotation` (from a heading with pitch and roll, a
+  matrix or three angles) and `rotate` turn one node's three components into north, east,
+  down or radial, transverse, down; `groupComponents` and `rotateInto` do it for a block
+  of many nodes and records. See [the guide](docs/guide/nodes.md). Tried on synthetic
+  data only.
 - `scaleReport` groups traces by what their SEG-D, SEG-Y or SEG-2 scale headers provide.
   `ScaleGroup.outcome` describes the file scale and `unused` names the stated scale headers
   excluded from it.
