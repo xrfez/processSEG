@@ -304,9 +304,7 @@ or reversed polarity. To see `cvLate`, pass a trusted
 `fitBreakLine` model or your own model in ms. This verdict means the wave agrees within
 0.3 of the stack's period of the pick, and the pick's model residual, less the lag at which
 the wave agrees best, differs from the local median by more than that share. A real delay and a whole lost cycle look the same. Pass an empty model to omit
-this comparison. “On another cycle” says the pick differs from its neighbours, not
-that it is the wrong one. Where a stronger arrival closes in on the first, right
-picks can still be named, with `pmCoppens` more often than with `pmEnergyRatio`.
+this comparison.
 
 Each run lists the first and last places in `order` with the same `cvOther`, `cvOpposite`
 or `cvLate` verdict. A masked row or missing pick between them does not end the run.
