@@ -5919,15 +5919,15 @@ First-motion evidence for one shot. Holds no trace data.
 ```nim fragment
 HeadingWhy = enum
   hfTooFew,                 ## Too few usable shots to judge the heading.
-  hfOneSided,               ## The geometry cannot separate heading from a once-round term.
+  hfOneSided,               ## The shots lie to one side, where a once-round term can turn the heading.
   hfScattered,              ## The individual headings have insufficient agreement.
   hfDeadComponent,          ## At least one shot was left out for a dead or nonfinite component.
-  hfAlongLine,              ## A two-ended line gives a heading with an unmeasured sensitivity bias.
+  hfAlongLine,              ## Bearings gather along one axis, so unequal X and Y turn it unseen.
   hfMirrored,               ## The opposite handedness fits, and the requested handedness does not.
   hfPolarityMismatch,       ## The hydrophone and vertical do not reliably oppose on steep shots.
   hfAxisOnly,               ## No hydrophone sense is usable. The result is an unoriented axis.
   hfFewSteep,               ## Pressure supplies the sense, with too few steep shots to check it.
-  hfHandednessOpen           ## Both handedness hypotheses fit.
+  hfHandednessOpen           ## Both handednesses fit. The heading holds only if `handed` is right.
 ```
 
 Refusals and reservations can occur together.
@@ -5951,7 +5951,7 @@ HeadingFit = object
   errorDeg*: float64         ## Standard error with a free once-round term, NaN if unresolved.
   spreadDeg*: float64        ## RMS angular residual of retained shots under the requested frame.
   otherSpreadDeg*: float64   ## RMS under the opposite handedness, NaN if unavailable.
-  onceRoundDeg*: float64     ## Amplitude of the fitted cosine and sine term, or NaN.
+  onceRoundDeg*: float64     ## Once-round amplitude. A tilt or wrong position raises it. Or NaN.
   spanDeg*: float64          ## Retained bearing coverage, 360° minus the largest gap, or NaN.
   used*, leftOut*: int       ## Counts kept for the reported evidence and left out of it.
   steepShots*: int           ## Kept shots strictly nearer than the water depth.

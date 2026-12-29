@@ -6,7 +6,8 @@
 ## Without the MaxReach check the tilted and misplaced half circles and the 240 degree
 ## ring answer unmarked. With hfAlongLine only on narrow lines, four parallel lines and
 ## lines crossing at 30 degrees do. Without the standard error in that check the half
-## circle with alternating errors answers.
+## circle with alternating errors answers. Dropping the length of any one trace from
+## motionOf's window check fails that component's short trace.
 
 import std/[algorithm, assertions, math, random, strformat]
 import processSEG/nodes/[frame, heading]
@@ -125,8 +126,14 @@ proc windows() =
     "the window can touch either end"
   doAssert motionOf(shot[0], shot[1], shot[2], shot[3], Dt, 5, 45).why == smOk,
     "absolute arrival includes trace start"
-  doAssert motionOf(shot[0], shot[1], shot[2], shot[3].toOpenArray(0, 30), Dt, 0,
-    Arrival).why == smWindowOutside, "window ends after pressure"
+  for short in 0..3:
+    template trace(c: int): untyped =
+      shot[c].toOpenArray(0, if c == short: 30 else: Samples - 1)
+    doAssert motionOf(trace(0), trace(1), trace(2), trace(3), Dt, 0, Arrival).why ==
+      smWindowOutside, "window ends after component " & $short
+    if short < 3:
+      doAssert motionOf(trace(0), trace(1), trace(2), [], Dt, 0, Arrival).why ==
+        smWindowOutside, "without pressure, window ends after component " & $short
   doAssert motionOf(shot[0], shot[1], shot[2], shot[3], Dt, 0, Arrival, 0, 0).why ==
     smWindowOutside, "a single sample cannot give a covariance"
   doAssertRaises ValueError:

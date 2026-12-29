@@ -32,7 +32,7 @@ type
     hfPolarityMismatch ## The hydrophone and vertical do not reliably oppose on steep shots.
     hfAxisOnly         ## No hydrophone sense is usable. The result is an unoriented axis.
     hfFewSteep         ## Pressure supplies the sense, with too few steep shots to check it.
-    hfHandednessOpen   ## Both handedness hypotheses fit.
+    hfHandednessOpen   ## Both handednesses fit. The heading holds only if `handed` is right.
 
   HeadingParams* = object
     ## The sensor frame hypothesis. The default is right-handed.
@@ -46,7 +46,7 @@ type
     errorDeg*: float64       ## Standard error with a free once-round term, NaN if unresolved.
     spreadDeg*: float64      ## RMS angular residual of retained shots under the requested frame.
     otherSpreadDeg*: float64 ## RMS under the opposite handedness, NaN if unavailable.
-    onceRoundDeg*: float64   ## Amplitude of the fitted cosine and sine term, or NaN.
+    onceRoundDeg*: float64   ## Once-round amplitude. A tilt or wrong position raises it. Or NaN.
     spanDeg*: float64        ## Retained bearing coverage, 360° minus the largest gap, or NaN.
     used*, leftOut*: int     ## Counts kept for the reported evidence and left out of it.
     steepShots*: int         ## Kept shots strictly nearer than the water depth.

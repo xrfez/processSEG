@@ -374,8 +374,10 @@ For a [heading estimate](guide/nodes.md#estimating-the-heading-from-first-arriva
 call `motionOf` on each calibrated shot with the picked arrival and optional pressure.
 Keep its `ShotMotion` and matching source-to-node bearing and offset across chunks,
 then call `fitHeading` for the node. Show `why`, `used`, `leftOut`, `steepShots`,
-the standard error and any second heading. Let the user compare those bearings with
-the stated one and choose which orientation to apply.
+the standard error, `onceRoundDeg` and any second heading. `onceRoundDeg` is the part of
+the shot headings that swings once as the bearing goes round: several degrees mean a tilt
+or a wrong node position. Let the user compare those bearings with the stated one and
+choose which orientation to apply.
 
 1. Put the three rows of a node in one block: a group split across two chunks lacks
    components and becomes NaN.

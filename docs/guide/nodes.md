@@ -2,8 +2,9 @@
 
 A bottom node records three components along the sensor's own arrows X, Y and Z, however
 it came to rest. A `Rotation` turns them into north, east and down, or into radial,
-transverse and down for one shot. processSEG does not estimate the orientation: you state
-it, and nothing is rotated unless you ask.
+transverse and down for one shot. You state the orientation. processSEG can
+[estimate the heading](#estimating-the-heading-from-first-arrivals) from many shots, but
+never the tilt, and nothing is rotated unless you ask.
 
 North is **grid** north (+y of the survey coordinates, east +x), angles are in degrees,
 bearings run clockwise from above. The **heading** is the bearing of the X arrow. A
@@ -178,12 +179,24 @@ doAssert abs(turn.matrix[0][0] - cos(degToRad(statedDeg))) < 0.001
 ```
 
 - A refused fit has a NaN heading. `hfTooFew`, `hfOneSided` and `hfScattered` report too
-  few usable shots, insufficient bearing coverage and poor agreement. `hfDeadComponent`
+  few usable shots, shots too much to one side and poor agreement. `hfDeadComponent`
   says one or more shots had a constant or nonfinite component. Check `used` and `leftOut`.
+- `onceRoundDeg` is the size of the part of the shot headings that swings once as the
+  bearing goes round. Several degrees mean a tilt or a wrong node position. On synthetic
+  nodes in 100 m of water it stayed near 2° or less with 200 shots all round, and a
+  position 20 m wrong gave about 4°. With 40 shots, scatter alone can give 5°.
+- Shots all round average that swing out. Shots on one side do not, so `hfOneSided` also
+  refuses a layout where the fitted swing or its uncertainty can turn the heading by
+  several degrees. This refuses some sound headings too: a half circle with few shots or
+  unequal horizontal sensitivities, for example. Add shots from the other side.
 - `hfMirrored` means the opposite handedness fits. One reversed horizontal and a
   left-handed set have the same signature. If that frame is appropriate, fit again with
   the other `HeadingParams.handed` and use the same handedness in `initRotation`.
-  `hfHandednessOpen` says the fitted shots leave both frames possible.
+  `hfHandednessOpen` says the fitted shots leave both frames possible. The heading then
+  holds only if the requested handedness is right. The other one has a heading of its
+  own, which can lie far from the first: fit again with it to see that heading. Two lines
+  crossing at right angles also give this reservation when only some of the shots have a
+  hydrophone, because a shot without one gives an axis, and there axes fit both frames.
 - On shots nearer than the water depth, pressure and vertical motion should oppose.
   `hfPolarityMismatch` gives both headings when they fail that check. With fewer than
   eight usable steep shots for the check, `hfFewSteep` says that the sign rests on the
@@ -193,6 +206,8 @@ doAssert abs(turn.matrix[0][0] - cos(degToRad(statedDeg))) < 0.001
   either reversal.
 - `errorDeg` is the standard error from scatter with a cosine and sine of bearing left
   free. It excludes systematic bias from tilt, receiver position and sensitivity.
-  A two-ended line still yields a bearing with `hfAlongLine`. Its error is undefined
-  because the geometry cannot separate a once-round term, and unequal horizontal
-  sensitivities can turn the result.
+- `hfAlongLine` marks a heading from bearings that gather along one axis: a two-ended
+  line, a few parallel lines, or lines crossing at a small angle. Unequal horizontal
+  sensitivities can turn it unseen, by up to 6.4° when one is 0.8 of the other, and
+  `errorDeg` does not include that. Where all bearings lie within 15° of each other along
+  the axis, `errorDeg` and `onceRoundDeg` are NaN.
