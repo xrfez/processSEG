@@ -314,7 +314,8 @@ proc checkCycles*[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
   ## can be the earlier one. Where the breaks step by nearly the half width of a guided
   ## search window, its edge cuts the picks and right ones are named. A stronger
   ## arrival crossing the first within the window can still cause right picks to
-  ## be named. A real delay and a whole lost cycle look the same.
+  ## be named. A real delay and a whole lost cycle look the same. Tried on synthetic
+  ## data and on one real record only.
   ##
   ## Raises `ValueError` for mismatched row counts, repeated or out-of-range
   ## rows in `order`, or invalid parameters. After a raise `dst` holds no valid

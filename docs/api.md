@@ -6815,7 +6815,7 @@ With `reach` above five, a wave is on another cycle only when the wide neighbour
 
 Fewer than eight usable neighbours give `cvUnsure`. Eight is a heuristic choice. A run joins consecutive places in `order` with the same `cvOther`, `cvOpposite` or `cvLate`, skipping `cvNone` within the span.
 
-About eight or more picks that jump together can read "cannot judge", as can jumps near line ends or dead traces. Most picks can be late together, and half a line on another cycle can escape the check. Where about half the picks are on each cycle, the half named can be the earlier one. Where the breaks step by nearly the half width of a guided search window, its edge cuts the picks and right ones are named. A stronger arrival crossing the first within the window can still cause right picks to be named. A real delay and a whole lost cycle look the same.
+About eight or more picks that jump together can read "cannot judge", as can jumps near line ends or dead traces. Most picks can be late together, and half a line on another cycle can escape the check. Where about half the picks are on each cycle, the half named can be the earlier one. Where the breaks step by nearly the half width of a guided search window, its edge cuts the picks and right ones are named. A stronger arrival crossing the first within the window can still cause right picks to be named. A real delay and a whole lost cycle look the same. Tried on synthetic data and on one real record only.
 
 Raises `ValueError` for mismatched row counts, repeated or out-of-range rows in `order`, or invalid parameters. After a raise `dst` holds no valid result; the next call resets it.
 

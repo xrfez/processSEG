@@ -8,7 +8,7 @@
   when that stack has a period. With reach above five, “on another cycle” requires
   agreement from both the wide check and a fresh check with five places on each side.
   If they disagree, the verdict is “cannot judge”. The check is opt-in and preserves
-  pick times and confidences.
+  pick times and confidences. Tried on synthetic data and on one real record only.
 
 ## 0.25.0
 

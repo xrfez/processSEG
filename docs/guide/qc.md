@@ -343,6 +343,7 @@ for order in stationLines(line, point, mask):
 doAssert named == @[27, 25, 23, 21]     # in station order
 ```
 
+Tried on synthetic data and on one real record only.
 About eight or more picks that jump together can read “cannot judge”, as can jumps
 at the end of a line or beside dead traces. Most picks may be late together, and half a
 line on another cycle can escape the check. Where a stronger arrival crosses the first

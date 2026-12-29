@@ -39,7 +39,8 @@
   Where about half the picks are on each cycle, the half it names can be the earlier one. Where the breaks step by nearly the half width of
   a guided search window, the window's edge cuts the picks and right picks are named.
   Where a stronger arrival crosses the first within the window, right picks can still be
-  named. A real delay and a whole lost cycle look the same.
+  named. A real delay and a whole lost cycle look the same. Tried on synthetic data and
+  on one real record only.
   See [cycle agreement](guide/qc.md#cycle-agreement-along-a-receiver-line).
 - Keep synthetic traces in memory with `synth`; use parseSEG to save them.
 

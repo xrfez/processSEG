@@ -880,7 +880,8 @@ processSEG's QC modules score this automatically (experimental for land data):
   agree to report `cvOther`. Jumps together, at line ends or beside dead traces can read
   “cannot judge”. A pick retains its time and confidence. A real delay and a whole lost
   cycle give the same evidence. When the stack at the picks has a
-  period, the alignment search is held to half that period.
+  period, the alignment search is held to half that period. Tried on synthetic data and
+  on one real record only.
   See [cycle agreement](guide/qc.md#cycle-agreement-along-a-receiver-line).
 - `fitShot([samples,] meta, picks, params, fit)` (`qc/shotfit`), per shot (a `meta.sub`
   of its rows): a two-segment (crossover) L1 fit or an offset-binned one on the confident
