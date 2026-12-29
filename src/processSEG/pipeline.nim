@@ -410,6 +410,8 @@ func whitenOp*(band: Corners; bands = 6; windowMs = 500.0;
     epsilon = DefaultAgcEpsilon): Op =
   ## Whitens live traces within `band` using complementary zero-phase filters
   ## and a centred RMS AGC per band. The summed amplitudes have a relative scale.
+  ## Keep `band` inside the signal and mute after this op: frequencies that hold
+  ## only noise, and a stretch muted before, are raised towards the signal's level.
   ## A larger `epsilon` keeps quiet stretches quieter, and a zoom then differs
   ## from the whole trace when a stronger event lies outside it. `compile`
   ## validates the parameters; see `initWhitenPlan`.

@@ -3283,7 +3283,7 @@ proc initWhitenPlan(T: typedesc[SampleType]; band: Corners; dtMs: float64;
 
 Splits the passband into overlapping filters whose responses add up to `band`. Crossovers are spaced equally in Hz. On a synthetic narrowing spectrum the late 12–68 Hz range was 2.0 dB, versus 5.3 dB with octave spacing. Each band uses an RMS AGC of `windowMs` milliseconds. The sum has an arbitrary overall level.
 
-`epsilon` times a band's RMS over the block is added to that band's window level, which limits the gain. The default is that of `agcOp`. A larger one keeps quiet stretches quieter, and a zoom then differs from the whole trace when a stronger event lies outside it: with 0.01 by 9 % for an event 40 dB stronger and by 71 % for 60 dB (synthetic noise). No value protects a band that holds only rounding noise from being raised towards the level of the others, since the RMS is that band's own.
+`epsilon` times a band's RMS over the block is added to that band's window level, which limits the gain. The default is that of `agcOp`. A larger one keeps quiet stretches quieter, and a zoom then differs from the whole trace when a stronger event lies outside it: with 0.01 by 9 % for an event 40 dB stronger and by 71 % for 60 dB (synthetic noise). No value protects a band that holds only rounding noise from being raised towards the level of the others, since the RMS is that band's own: keep `band` inside the signal. Mute after whitening, which raises the filters' ringing in a muted stretch.
 
 Raises `ValueError` for corners that `bandPass` or `validate` refuses, a missing low or high cut, fewer than one band, more bands than the passband has room for, or an AGC window or `epsilon` that `initAgcPlan` refuses.
 
@@ -6648,7 +6648,7 @@ func whitenOp(band: Corners; bands = 6; windowMs = 500.0;
               epsilon = DefaultAgcEpsilon): Op
 ```
 
-Whitens live traces within `band` using complementary zero-phase filters and a centred RMS AGC per band. The summed amplitudes have a relative scale. A larger `epsilon` keeps quiet stretches quieter, and a zoom then differs from the whole trace when a stronger event lies outside it. `compile` validates the parameters; see `initWhitenPlan`.
+Whitens live traces within `band` using complementary zero-phase filters and a centred RMS AGC per band. The summed amplitudes have a relative scale. Keep `band` inside the signal and mute after this op: frequencies that hold only noise, and a stretch muted before, are raised towards the signal's level. A larger `epsilon` keeps quiet stretches quieter, and a zoom then differs from the whole trace when a stronger event lies outside it. `compile` validates the parameters; see `initWhitenPlan`.
 
 Raises nothing.
 

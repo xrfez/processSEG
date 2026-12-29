@@ -488,7 +488,9 @@ What the margin does and does not promise:
 - a larger `epsilon` in `whitenOp` keeps quiet stretches quieter, and a zoom then differs
   from the whole trace when a stronger event lies outside it: with 0.01, a quiet window was
   off by 2.7, 9.4, 27 and 71 % rms for arrivals 30, 40, 50 and 60 dB stronger, and by under
-  0.1 % with the default, that of `agcOp` (synthetic noise).
+  0.1 % with the default, that of `agcOp` (synthetic noise). Let the user mute after whitening
+  and keep the band inside the signal: a stretch muted before it, and frequencies that hold
+  only noise, are raised towards the signal's level.
 
 ## Physical units: calibration
 

@@ -216,7 +216,8 @@ frequencies still rose to 37 dB below the tones.
 For zooms, include the plan's margin on each side. `epsilon` limits the gain relative to
 each band's RMS across the decoded samples. With the default, that of `agcOp`, a quiet
 window differed from the whole trace by under 0.1 % beside an arrival 30 to 60 dB stronger
-outside the decoded samples. A larger `epsilon` keeps quiet stretches quieter, and the zoom
+outside the decoded samples (at the first and last samples of the trace by 5 to 7 %, as for
+a band-pass followed by `agcOp`). A larger `epsilon` keeps quiet stretches quieter, and the zoom
 then differs from the whole trace: with 0.01 by 2.7, 9.4, 27 and 71 % rms for arrivals 30,
 40, 50 and 60 dB stronger.
 

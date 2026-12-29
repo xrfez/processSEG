@@ -26,7 +26,8 @@ proc initWhitenPlan*(T: typedesc[SampleType]; band: Corners; dtMs: float64; samp
   ## when a stronger event lies outside it: with 0.01 by 9 % for an event 40 dB
   ## stronger and by 71 % for 60 dB (synthetic noise). No value protects a
   ## band that holds only rounding noise from being raised towards the level of
-  ## the others, since the RMS is that band's own.
+  ## the others, since the RMS is that band's own: keep `band` inside the signal.
+  ## Mute after whitening, which raises the filters' ringing in a muted stretch.
   ##
   ## Raises `ValueError` for corners that `bandPass` or `validate` refuses, a
   ## missing low or high cut, fewer than one band, more bands than the passband
