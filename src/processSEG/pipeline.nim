@@ -94,7 +94,7 @@
 import std/[atomics, math]
 import parseSEG
 import core/[basic, calibrate, mute, rows, types, workspace]
-import decon/predictive
+import decon/[predictive, whiten]
 import fft/plan
 import filter/[apply, design, geophone, iir]
 import gain/[curves, gain]
@@ -119,14 +119,15 @@ type
     opUncalibrate ## the inverse, back to recorded values (`uncalibrateOp`)
     opGeophone    ## per-trace geophone correction (`geophoneOp`)
     opDecon       ## per-trace predictive deconvolution (`deconOp`)
+    opWhiten      ## spectral whitening by bands (`whitenOp`)
 
   PlanAmplitude* = enum
     ## What a plan's output amplitudes are (`amplitudeUnits`), for input in
     ## recorded values.
     paRecorded = "recorded" ## As recorded: no calibration op (or one undone).
     paCalibrated = "calibrated" ## In the per-row units of the calibration (`resolveInto`).
-    paRelative = "relative" ## Calibrated amplitudes changed by gain, AGC,
-                              ## normalization, scale, clip, gain curve or deconvolution.
+    paRelative = "relative" ## Amplitudes on a relative scale after whitening or
+                              ## after an amplitude change to calibrated values.
 
   ClipParams* = object
     ## The limits of an `opClip`.
@@ -155,6 +156,13 @@ type
     mode*: AgcMode     ## Selects RMS or mean absolute amplitude for the window level.
     target*: float64   ## Desired level of the selected amplitude statistic after AGC.
     epsilon*: float64  ## Multiplier of the trace RMS added to the window level to limit gain.
+
+  WhitenParams* = object
+    ## An `opWhiten`; see `initWhitenPlan`.
+    band*: Corners     ## Whitening band edges in Hz, with both cuts.
+    bands*: int        ## Number of overlapping band-passes.
+    windowMs*: float64 ## Centred RMS AGC window length in milliseconds.
+    epsilon*: float64  ## Multiplier of each band's trace RMS used to limit gain.
 
   NormalizeParams* = object
     ## An `opNormalize`; see `initNormalizePlan`.
@@ -196,6 +204,7 @@ type
     of opCalibrate, opUncalibrate: calibrationParams: Calibration
     of opGeophone: geophoneParams: GeophoneParams
     of opDecon: deconSpec: DeconSpec
+    of opWhiten: whitenParams: WhitenParams
 
   Pipeline* = object
     ## An ordered list of `Op`s; see the module documentation.
@@ -204,7 +213,7 @@ type
   StepKind = enum
     stDemean, stDetrend, stScale, stClip, stPolarity, stMuteTop, stMuteBottom,
     stFilter, stIir, stAgc, stNormTrace, stNormPanel, stGainCurve, stCalibrate,
-    stUncalibrate, stGeophone, stDecon
+    stUncalibrate, stGeophone, stDecon, stWhiten
 
   GeophoneStep[T: SampleType] = object
     plans: seq[GeophonePlan[T]]
@@ -226,6 +235,7 @@ type
     of stCalibrate, stUncalibrate: calib: CalibrationPlan
     of stGeophone: geophone: GeophoneStep[T]
     of stDecon: decon: DeconPlan[T]
+    of stWhiten: whiten: WhitenPlan[T]
 
   PipelinePlan*[T: SampleType] = object
     ## A compiled `Pipeline` for one `dtMs` and trace length; see the module
@@ -285,6 +295,7 @@ accessors(calibration, calibrationParams, Calibration, {opCalibrate, opUncalibra
   "calibration")
 accessors(geophone, geophoneParams, GeophoneParams, {opGeophone}, "geophone correction")
 accessors(decon, deconSpec, DeconSpec, {opDecon}, "deconvolution spec")
+accessors(whiten, whitenParams, WhitenParams, {opWhiten}, "whitening parameters")
 
 # ----------------------------------------------------------------- builders --
 
@@ -358,15 +369,15 @@ func calibrateOp*(cal: Calibration): Op =
   ## Converts recorded samples to volts or physical units per row using `cal`
   ## and the file factors in `meta.scales`. Converts dead rows and converts
   ## auxiliary rows to volts. Compile at most one calibration and one inverse
-  ## calibration, both before scale, gain, clip, AGC, normalization, gain curve
-  ## or deconvolution.
+  ## calibration, both before scale, gain, clip, AGC, normalization, gain curve,
+  ## deconvolution or whitening.
   Op(tag: opCalibrate, calibrationParams: cal)
 
 func uncalibrateOp*(cal: Calibration): Op =
   ## Converts rows from the calibration units back to recorded values, using the
   ## file factors in `meta.scales`. Dead and auxiliary rows are also converted.
   ## Compile at most one inverse calibration, before scale, gain, clip, AGC,
-  ## normalization, gain curve or deconvolution.
+  ## normalization, gain curve, deconvolution or whitening.
   Op(tag: opUncalibrate, calibrationParams: cal)
 
 func geophoneOp*(geophones: openArray[Geophone], rowRules: openArray[uint8],
@@ -387,6 +398,13 @@ func deconOp*(spec: DeconSpec): Op =
   ## `compile` validates `spec` for the interval and record length. Rows where
   ## design is refused retain the samples they had at the start of the step.
   Op(tag: opDecon, deconSpec: spec)
+
+func whitenOp*(band: Corners; bands = 6; windowMs = 500.0; epsilon = 0.01): Op =
+  ## Whitens live traces within `band` using complementary zero-phase filters
+  ## and a centred RMS AGC per band. The summed amplitudes have a relative scale.
+  ## `compile` validates the parameters; see `initWhitenPlan`.
+  Op(tag: opWhiten, whitenParams: WhitenParams(band: band, bands: bands,
+    windowMs: windowMs, epsilon: epsilon))
 
 # ----------------------------------------------------------------- pipeline --
 
@@ -513,12 +531,17 @@ proc compileOp[T](op: Op, dtMs: float64, samples, recordSamples: int): Step[T] =
     Step[T](kind: stGeophone, geophone: GeophoneStep[T](plans: plans, rowRules: params.rowRules))
   of opDecon:
     Step[T](kind: stDecon, decon: initDeconPlan(T, op.decon, dtMs, recordSamples))
+  of opWhiten:
+    let w = op.whiten
+    Step[T](kind: stWhiten, whiten: initWhitenPlan(T, w.band, dtMs, samples, w.bands,
+      w.windowMs, w.epsilon))
 
 func margin[T](s: Step[T]): int =
   case s.kind
   of stFilter: s.filter.requiredMargin
   of stIir: s.iir.requiredMargin
   of stAgc: s.agc.requiredMargin
+  of stWhiten: s.whiten.requiredMargin
   of stGeophone:
     # All sensors in the stage share one cutoff and therefore one margin.
     var padding = 0
@@ -537,6 +560,7 @@ func workspaceSize[T](s: Step[T]): WorkspaceSize =
   of stNormPanel: s.norm.workspaceSize # panelStatsWorkspace for a percentile
   of stGainCurve: s.curve.workspaceSize
   of stDecon: s.decon.workspaceSize
+  of stWhiten: s.whiten.workspaceSize
   of stGeophone:
     var scratch = WorkspaceSize()
     for plan in s.geophone.plans:
@@ -576,7 +600,8 @@ proc compile*(p: Pipeline, T: typedesc[SampleType], dtMs: float64,
   result.samples = samples
   result.recordSamples = record
   result.steps = newSeqOfCap[Step[T]](p.ops.len)
-  const changesAmplitudes = {opScale, opGainDb, opClip, opAgc, opNormalize, opGainCurve, opDecon}
+  const changesAmplitudes = {opScale, opGainDb, opClip, opAgc, opNormalize, opGainCurve, opDecon,
+    opWhiten}
   var changedAt = -1
   var seen: array[opCalibrate .. opUncalibrate, int] = [-1, -1]
   for i, op in p.ops:
@@ -590,7 +615,7 @@ proc compile*(p: Pipeline, T: typedesc[SampleType], dtMs: float64,
       result.units = (if op.kind == opCalibrate: paCalibrated else: paRecorded)
     elif op.kind in changesAmplitudes:
       if changedAt < 0: changedAt = i
-      if result.units == paCalibrated: result.units = paRelative
+      if result.units == paCalibrated or op.kind == opWhiten: result.units = paRelative
     try:
       result.steps.add compileOp[T](op, dtMs, samples, record)
     except ValueError as e:
@@ -638,6 +663,10 @@ proc requiredMargin*(p: Pipeline, dtMs: float64, recordSamples = 0): int =
           a.epsilon).requiredMargin
       of opDecon:
         wholeMargin = initDeconPlan(float64, op.decon, dtMs, recordSamples).requiredMargin
+      of opWhiten:
+        let w = op.whiten
+        result += initWhitenPlan(float64, w.band, dtMs, 1, w.bands, w.windowMs,
+          w.epsilon).requiredMargin
       else: discard
     except ValueError as e:
       badOp(i, op.kind, e.msg)
@@ -668,9 +697,9 @@ func dtMs*[T](plan: PipelinePlan[T]): float64 {.inline, raises: [].} =
 func amplitudeUnits*[T](plan: PipelinePlan[T]): PlanAmplitude {.inline, raises: [].} =
   ## What the plan's output amplitudes are for input in recorded values:
   ## `paCalibrated` after a calibration op with nothing after it that changes
-  ## amplitudes (label each row with `resolveInto`'s unit), `paRelative` when
-  ## a gain, AGC, normalization, scale, clip or deconvolution follows it, `paRecorded`
-  ## without one (or when an `uncalibrateOp` undoes it).
+  ## amplitudes (label each row with `resolveInto`'s unit). A change to those
+  ## amplitudes gives `paRelative`. Whitening always gives `paRelative`.
+  ## Without calibration or whitening (or after `uncalibrateOp`), `paRecorded`.
   plan.units
 
 func samples*[T](plan: PipelinePlan[T]): int {.inline, raises: [].} =
@@ -803,6 +832,7 @@ proc runStep[T](s: Step[T], b: RowBlock[T], meta: ChunkMeta,
   of stCalibrate: discard calibrate(s.calib, b, meta)
   of stUncalibrate: discard uncalibrate(s.calib, b, meta)
   of stDecon: s.decon.deconvolve(b, meta, ws)
+  of stWhiten: s.whiten.whiten(b, meta, ws)
   of stGeophone:
     for row in 0 ..< b.len:
       let trace = meta.rows.traceOf(row)
@@ -991,7 +1021,8 @@ proc appliedResponseInto*(flow: Pipeline, T: typedesc[SampleType],
   ## For a flow with deconvolution, the curve is that of an operator designed
   ## from the impulse as the preceding ops leave it. It says nothing about the
   ## data, whose rows each get their own operator: do not draw it as the
-  ## flow's response.
+  ## flow's response. With whitening the curve represents per-band AGC on
+  ## that impulse and depends on the input trace in the same way.
   ##
   ## This compiles a plan on every call, so it allocates the plan and the
   ## impulse trace. The rotation state stays in registers. `ws` is grown to the

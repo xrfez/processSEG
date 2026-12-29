@@ -91,6 +91,8 @@ proc main*() =
         doAssert false, "per-trace geophone rules are exercised by tgeophone"
       of opDecon:
         initDeconPlan(T, op.decon, dt, n).deconvolve(rowBlock(x), meta, ws)
+      of opWhiten:
+        doAssert false, "spectral whitening is exercised by twhiten"
 
   proc maxDiff[T](a, b: Tensor[T]): float64 =
     for r in 0..<a.shape[0]:
