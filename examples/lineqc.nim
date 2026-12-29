@@ -1,6 +1,6 @@
 ## Field QC of shot records in a SEG-Y file against an SPS survey.
 
-import std/[algorithm, math, monotimes, strformat, tables, times]
+import std/[algorithm, math, monotimes, sets, strformat, strutils, tables, times]
 import parseSEG, processSEG
 
 const
@@ -10,18 +10,32 @@ const
   WorstRecords = 5        # Keep the lowest-SNR end of the report short.
   Inputs = 4              # SEG-Y, source points, receiver points, and X relations.
 
-type
-  PositionError = object
-    trace, station: string
-    dx, dy: float64
+func lengthUnit(stated, other: int64): tuple[metres: float64; text: string] =
+  ## The unit of a SEG-Y measurement system: 1 metres, 2 feet, else the other file's or metres.
+  let known = stated in 1..2
+  result = if (if known: stated else: other) == 2: (MetresPerFoot, "feet") else: (1.0, "metres")
+  if not known:
+    result.text = &"unit not stated ({result.text} assumed, " &
+      (if other in 1..2: "as the other file states)" else: "neither file states one)")
 
-func isFinite(x: float64): bool = abs(x) < Inf
-
-func metresPerUnit(system: int64): float64 =
-  case system
-  of 1: 1.0
-  of 2: MetresPerFoot
-  else: NaN
+proc comparePositions(names: seq[string]; header, survey: seq[StationPosition]; output: File) =
+  ## Reports a unit mix-up, or a common shift and the stations off it. Positions are in metres.
+  let units = positionUnitMismatch(header, survey)
+  if units.kind != pumNone:
+    let ratio = if units.kind == pumHeaderFeet: 1 / MetresPerFoot else: MetresPerFoot
+    output.writeLine(&"FEET/METRES MIX-UP: header positions are {ratio:.4f} times the survey's " &
+      &"at {units.count} of {units.compared} stations. Correct the unit to compare stations.")
+  else:
+    let shift = commonShift(header, survey, StationToleranceM)
+    var odd: seq[string]
+    for i, name in names:
+      let error = hypot(header[i].x - survey[i].x - shift.dx, header[i].y - survey[i].y - shift.dy)
+      if error > StationToleranceM: odd.add &"{name} shifted station residual={error:.2f} m"
+    if odd.len * 2 > names.len: # No shift fits most stations: none can be called the odd one.
+      odd = @[&"{odd.len} stations disagree: check the map projection and the survey files"]
+    output.writeLine(&"Header minus survey shift=({shift.dx:.2f}, {shift.dy:.2f}) m " &
+      &"stations={shift.compared}")
+    for line in odd: output.writeLine("  ", line)
 
 proc inspect(args: openArray[string]; output: File) =
   let started = getMonoTime()
@@ -36,9 +50,9 @@ proc inspect(args: openArray[string]; output: File) =
   defer: f.close()
   if f.log.hasErrors or f.len == 0:
     raise newException(ValueError, "SEG-Y index is incomplete or invalid: " & $f.log)
-  let fileMetres = metresPerUnit(f.fileField("binary.measurementSystem").intVal)
-  let surveyMetres = if g.gridUnit.metres > 0: g.gridUnit.metres
-    else: metresPerUnit(g.gridUnit.measurementSystem)
+  let fileSystem = f.fileField("binary.measurementSystem").intVal
+  let headerUnit = lengthUnit(fileSystem, g.gridUnit.measurementSystem)
+  let surveyUnit = lengthUnit(g.gridUnit.measurementSystem, fileSystem)
   var shots: OrderedTable[float64, seq[int]]
   for i in 0..<f.len: shots.mgetOrPut(f.traceKeys(i).record, @[]).add i
 
@@ -49,11 +63,12 @@ proc inspect(args: openArray[string]; output: File) =
   var
     checks: seq[RecordCompleteness]
     ranking: seq[tuple[snr: float64; ffid: float64]]
-    positions: seq[PositionError]
-    east, north: seq[float64]
+    unranked, wrongPoints, names: seq[string]
+    headerAt, surveyAt: seq[StationPosition]
+    placed: HashSet[tuple[station: string; x, y: float64]]
     ws = initWorkspace()
     failed: seq[int]
-    inferredAux, pointOnly, confidentTotal, changedTotal, chosenTotal: int
+    inferredAux, pointsCompared, confidentTotal, changedTotal, chosenTotal: int
     joins: array[JoinMatch, int]
     flags: array[AmplitudeFlag, int]
 
@@ -61,52 +76,54 @@ proc inspect(args: openArray[string]; output: File) =
     let raw = f.rowsOf(traces)
     var keys = newSeq[TraceKeys](raw.len)
     var counts = newSeq[int](raw.len)
-    var cols = 0
     for i in 0..<raw.len:
       keys[i] = raw.keysAt(i)
       counts[i] = raw.numSamples(i)
-      cols = max(cols, counts[i])
-      if keys[i].status == tsUnknown and keys[i].channel.isNaN:
-        let channel = f.traceField(traces[i], "trace.traceNumberInField").intVal
-        if channel < 0:
-          keys[i].status = tsAuxiliary
-          inc inferredAux
+      if keys[i].status == tsUnknown and keys[i].channel.isNaN and
+          f.traceField(traces[i], "trace.traceNumberInField").intVal < 0:
+        keys[i].status = tsAuxiliary
+        inc inferredAux
+    let cols = max(counts)
     var samples = newTraceTensor[float32](raw.len, cols)
     discard f.readTracesInto(traces, samples, failed)
     let meta = initChunkMeta(rowsOf(keys, counts), intervalMs(raw), failed = failed)
-    let check = recordCompleteness(g, meta)
+    # By record number first: a wrong header source point would find another X record.
+    var check = recordCompleteness(g, meta, rmFieldRecord)
+    if check.xpsRecord < 0: check = recordCompleteness(g, meta)
     checks.add check
     output.writeLine(check)
     for station in check.missingStations: output.writeLine("  missing station ", station)
 
+    let point = check.xpsSource.point
+    var hasPoint = false
+    var wrong = "" # The last header point of the record that is not the survey's.
     for i, k in keys.mpairs:
       if k.isSeismic:
-        let rawKey = k
-        let label = &"record {ffid:g} channel {k.channel:g}"
+        let header = k
+        let trace = &"record {ffid:g} channel {k.channel:g}"
+        if check.xpsRecord >= 0 and not k.srcPoint.isNaN:
+          hasPoint = true
+          # A whole-number header field holds point 99.5 as 100.
+          if round(k.srcPoint) != round(point):
+            wrong = &"record {ffid:g}: header {k.srcPoint:g}, survey {point:g}"
+            (k.srcLine, k.srcPoint, k.srcIndex) = (NaN, NaN, 0'i16)
         (k.srcX, k.srcY, k.rcvX, k.rcvY, k.cmpX, k.cmpY) = (NaN, NaN, NaN, NaN, NaN, NaN)
-        # A point-only SEG-Y key can be an energy-source number with no survey line.
-        var joined = k.joinStations(g)
-        if joined == jmConflict and k.srcLine.isNaN and k.srcPoint.isFinite:
-          k.srcPoint = NaN
-          joined = k.joinStations(g)
-          pointOnly += int(joined in {jmSource, jmReceiver, jmRecord})
+        let joined = k.joinStations(g)
         inc joins[joined]
         discard k.applySurvey(g, overwrite = true)
         if joined in {jmConflict, jmAmbiguous, jmUnmatched}:
-          output.writeLine(label, " station join: ", joined)
-        if not (fileMetres.isNaN or surveyMetres.isNaN) and
-            (rawKey.hasSourceXY or rawKey.hasReceiverXY):
-          if f.traceField(traces[i], "trace.coordinateUnits").intVal == 1:
-            for (hx, hy, sx, sy, station) in [
-                (rawKey.srcX, rawKey.srcY, k.srcX, k.srcY, &"source {k.srcLine:g}/{k.srcPoint:g}"),
-                (rawKey.rcvX, rawKey.rcvY, k.rcvX, k.rcvY,
-                    &"receiver {k.rcvLine:g}/{k.rcvPoint:g}")]:
-              if hx.isFinite and hy.isFinite and sx.isFinite and sy.isFinite:
-                let dx = hx * fileMetres - sx * surveyMetres
-                let dy = hy * fileMetres - sy * surveyMetres
-                positions.add PositionError(trace: label, station: station, dx: dx, dy: dy)
-                east.add dx
-                north.add dy
+          output.writeLine(trace, " station join: ", joined)
+        # Coordinate units 2 to 4 are angles, which have no length to compare.
+        if f.traceField(traces[i], "trace.coordinateUnits").intVal in 0'i64..1'i64:
+          for (station, hx, hy, sx, sy) in [
+              (&"source {k.srcLine:g}/{k.srcPoint:g}", header.srcX, header.srcY, k.srcX, k.srcY),
+              (&"receiver {k.rcvLine:g}/{k.rcvPoint:g}", header.rcvX, header.rcvY, k.rcvX, k.rcvY)]:
+            if abs(hx + hy + sx + sy) < Inf and not placed.containsOrIncl((station, hx, hy)):
+              names.add &"{trace} ({station})"
+              headerAt.add StationPosition(x: hx * headerUnit.metres, y: hy * headerUnit.metres)
+              surveyAt.add StationPosition(x: sx * surveyUnit.metres, y: sy * surveyUnit.metres)
+    pointsCompared += int(hasPoint)
+    if wrong.len > 0: wrongPoints.add wrong
 
     let plan = initFirstBreakPlan(float32, FirstBreakParams(), meta.dtMs, cols)
     ws.reserve(plan.workspaceSize)
@@ -141,9 +158,10 @@ proc inspect(args: openArray[string]; output: File) =
     samples.windowPowersInto(meta, WindowSnrParams(), refs, powers)
     var used: seq[int]
     for i, p in powers:
-      if p.signal.isFinite and p.noise.isFinite: used.add i
+      if abs(p.signal) < Inf and abs(p.noise) < Inf: used.add i
     let snr = unitSnrDb(powers, used)
-    if snr.isFinite: ranking.add (snr, ffid)
+    if abs(snr) < Inf: ranking.add (snr, ffid)
+    else: unranked.add &"{ffid:g}"
     confidentTotal += confident
     changedTotal += changed
     chosenTotal += choice.chosen
@@ -152,45 +170,47 @@ proc inspect(args: openArray[string]; output: File) =
 
   let summary = summarize(g, checks)
   output.writeLine(&"Records={summary.records} matched={summary.matched} " &
-    &"traces={f.len} present={summary.present} expected-in-matched={summary.expected}")
+    &"traces={f.len} present={summary.present} expected-in-matched={summary.expected} " &
+    &"unknown negative-channel auxiliary={inferredAux}")
   output.writeLine("Missing records: ", summary.xpsWithoutData)
-  output.writeLine(&"Unknown negative-channel auxiliary={inferredAux} " &
-    &"point-only header conflicts using FFID/channel={pointOnly}")
+  let allWrong = pointsCompared > 1 and wrongPoints.len == pointsCompared
+  output.writeLine("Header source points unlike the survey's, joined by record and channel: ",
+    &"{wrongPoints.len} of {pointsCompared} records",
+    if allWrong: &", all of them, as in {wrongPoints[0]}" else: "")
+  if not allWrong:
+    for wrong in wrongPoints: output.writeLine("  WRONG SOURCE POINT ", wrong)
   for kind in jmStations..jmUnmatched: output.writeLine("Station joins ", kind, "=", joins[kind])
   output.writeLine(&"First breaks confident={confidentTotal} " &
     &"line-chosen={chosenTotal} moved={changedTotal}")
+  output.writeLine("  Confidence is not accuracy: the default picker runs without a guide here. " &
+    "Check picks by eye; SNR and the worst records rest on them.")
   for flag in AmplitudeFlag: output.writeLine(flag, " traces=", flags[flag])
-  if positions.len == 0:
-    output.writeLine("Header position comparison unavailable (coordinates or length units absent)")
+  if names.len == 0:
+    output.writeLine("Header positions: none to compare (absent, or given as angles)")
   else:
-    east.sort()
-    north.sort()
-    let (dx, dy) = (east[east.len div 2], north[north.len div 2])
-    output.writeLine(&"Header minus survey shift=({dx:.2f}, {dy:.2f}) m pairs={positions.len}")
-    for p in positions:
-      let error = hypot(p.dx - dx, p.dy - dy)
-      if error > StationToleranceM:
-        output.writeLine(&"  {p.trace} shifted station residual={error:.2f} m ({p.station})")
+    output.writeLine(&"Header positions: {headerUnit.text}; survey: {surveyUnit.text}")
+    comparePositions(names, headerAt, surveyAt, output)
 
   let diff = foldDifference(planned, actual)
-  var expected, live, different = 0
+  var different = 0
   for i in 0..<grid.inlines:
     for j in 0..<grid.crosslines:
       let (pre, seen) = (planned.fold[i, j], actual.fold[i, j])
       if pre != 0 or seen != 0:
         output.writeLine(&"Bin {i + 1}/{j + 1} planned={pre} live={seen} delta={diff[i, j]}")
-      expected += pre
-      live += seen
       different += int(diff[i, j] != 0)
-  output.writeLine(&"Fold planned={expected} live={live} differing bins={different} " &
-    &"outside={planned.outside}/{actual.outside} no position={planned.noCoordinates}/" &
-    &"{actual.noCoordinates} grid={grid.inlines}x{grid.crosslines} " &
+  output.writeLine(&"Fold planned={planned.binned} live={actual.binned} " &
+    &"differing bins={different} outside={planned.outside}/{actual.outside} " &
+    &"no position={planned.noCoordinates}/{actual.noCoordinates} " &
+    &"grid={grid.inlines}x{grid.crosslines} " &
     &"along/across={grid.crosslineSpacing:.12f}/{grid.inlineSpacing:.12f} " &
-    &"azimuth={grid.azimuthDeg:.12f} origin=({origin.x:.12f}, {origin.y:.12f})")
+    &"azimuth={grid.azimuthDeg:.12f} origin=({origin.x:.12f}, {origin.y:.12f}) {surveyUnit.text}")
   ranking.sort()
   output.writeLine("Worst records by measurable SNR")
   for (db, ffid) in ranking[0..<min(ranking.len, WorstRecords)]:
     output.writeLine(&"  record {ffid:g} SNR={db:.2f} dB")
+  if unranked.len > 0:
+    output.writeLine("  no SNR (no live trace or no usable pick): records ", unranked.join(", "))
   output.writeLine(&"Elapsed {(getMonoTime() - started).inMilliseconds} ms")
 
 proc run*(args: openArray[string]; output = stdout; errors = stderr): int =
@@ -201,7 +221,6 @@ proc run*(args: openArray[string]; output = stdout; errors = stderr): int =
   else:
     try:
       inspect(args, output)
-      result = 0
     except CatchableError as e:
       errors.writeLine("lineqc: ", e.msg)
       result = 1
