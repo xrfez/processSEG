@@ -294,7 +294,7 @@ flow[2].agc.windowMs = 300                # a slider moved: edit the op, recompi
 - **Ops** are plain data: an `Op` variant built by `calibrateOp`, `uncalibrateOp`,
   `demeanOp`, `detrendOp`, `scaleOp`, `gainDbOp`, `clipOp`, `polarityOp`, `muteTopOp`,
   `muteBottomOp`, `filterOp` (`bandPassOp` for the common case), `iirOp`, `agcOp`,
-  `normalizeOp`, `gainCurveOp`, `geophoneOp` and `deconOp`.
+  `normalizeOp`, `gainCurveOp`, `geophoneOp`, `deconOp` and `whitenOp`.
   Their parameters are grouped per kind (`op.agc.windowMs`, `op.filter.spec`,
   `op.mute.taperMs`) and edited in place; asking an op for another kind's parameters
   raises `ValueError` (test `op.kind` when the user can reorder the flow). A `Pipeline`
@@ -384,14 +384,15 @@ orientation they state.
 
 ## Sample windows and edge effects
 
-Filters, geophone correction and AGC need context beyond the samples on screen. A zoomed
-view that decodes only samples `a..b` would show edge artefacts at both ends of the window.
+Filters, geophone correction, whitening and AGC need context beyond the samples on screen.
+A zoomed view that decodes only samples `a..b` can show artefacts at both ends.
 
 - For a flow without deconvolution, `plan.requiredMargin` gives the extra samples to
   decode on each side: the sum of the
   filters' impulse-response lengths, the geophone corrections' margins (2.4 cycles at the
-  lowest frequency) and the half AGC windows. `flow.requiredMargin(dtMs)` gives the same
-  number from the `Pipeline` without compiling it.
+  lowest frequency) and the half AGC windows. For `whitenOp`, add its longest filter margin
+  and half its AGC window. `flow.requiredMargin(dtMs)` gives the same number from the
+  `Pipeline` before compilation.
 - `decodeWindow(a .. b, m, traceLen)` is `max(0, a − m) .. min(traceLen − 1, b + m)`.
   The viewer decodes it (the prefetcher's `firstSample` and `cols`, or
   `readTracesInto`'s sample window; columns past a shorter trace's end come back zero
@@ -534,16 +535,16 @@ For the viewer:
   example files, `tests/tfilescales.nim`). Fill it when a chunk enters the cache, not per
   frame.
 - **Per panel**, put `calibrateOp(cal)` first in the panel's flow. `compile` refuses it after
-  gain, AGC, normalization, scale, clipping, gain curves or deconvolution. Statistics and
-  QC on calibrated output see physical values. Only the panel's traces are processed, as for
-  any op. A table edit is a recompile (the rules are indexed in microseconds) and a
+  gain, AGC, normalization, scale, clipping, gain curves, deconvolution or whitening.
+  Statistics and QC on calibrated output see physical values. The op processes the panel's
+  traces. A table edit is a recompile (the rules are indexed in microseconds) and a
   reprocess of the panel's processed buffers (a new `generation`); the raw cache and its
   columns stay valid. Cost: a 2000 × 2001 float32 panel converts in about 1.4 ms `src →
   dst` on one thread (0.8 ms in place, the memory baseline), its rows' rules resolved
   included (bench/README, "Calibration").
 - **Labels**: `plan.amplitudeUnits` gives `paCalibrated` when the flow ends with calibrated
-  amplitudes, `paRelative` after a change such as gain or deconvolution, and `paRecorded`
-  for recorded values. For calibrated
+  amplitudes, `paRelative` after a change to those amplitudes and `paRecorded` for recorded
+  values. Whitening always gives `paRelative`. For calibrated
   output, `initCalibrationPlan(flow[0].calibration).resolveInto(meta, rows)` gives each row
   its unit (V, m/s, m/s², Pa or recorded), its factor, where each factor came from, and the
   counts of unresolved rows, conflicts and sensor-type mismatches to warn about. It touches
@@ -1178,7 +1179,7 @@ The viewer does not build these itself. Each call fills a buffer the viewer alre
 | Spectrum averaged over several blocks | `initSpectrumAccumulator`, `acc.add` per block, `acc.amplitudesInto`. Same scale as `averageAmplitudeInto` |
 | Spectrum averaged over traces | `sp.averageAmplitudeInto` (`workspaceSize`), or `pool.averageAmplitudeInto` (no workspace; same rows left out; the grouped sum can differ from the serial running sum in the last bits, within about 1e-12 of the peak) |
 | Spectrogram averaged over traces | `sg.averageSpectrogramInto` (`averageWorkspace`), or `pool.averageSpectrogramInto` (no workspace, no `stop`; same rows dropped; the grouped sum can differ from the serial running sum in the last bits). A float64 row outside the safe range, or a NaN or infinity in the spectrogram, drops that trace. Pass `stop` to the serial form to abandon between traces (`Stopped` when abandoned, `amp` unspecified; otherwise the rows used; nil never stops) |
-| Response of the flow as applied, edges included | `appliedResponseInto(flow, float32, dtMs, samples, hz, gain, ws)`. Not `response()`. For a flow with deconvolution the curve is that of an operator designed from an impulse and says nothing about the data: do not draw it as the flow's response |
+| Response of the flow as applied, edges included | `appliedResponseInto(flow, float32, dtMs, samples, hz, gain, ws)`. A deconvolution operator or whitening gain is derived from the impulse. Use the curve to inspect that impulse only. `response()` gives the designed response of an individual filter. |
 | Gain held flat after a time | `heldGain(curve, untilMs)` then `gainCurveOp` |
 | Shift a trace by whole samples, length kept | `timeShift` or `timeShiftInto`. `shift` is a whole number of samples; `wholeSamples` snaps milliseconds (round to nearest, ties away from zero). What leaves one end is clipped; the vacated end is zeros. `shiftSamples` remains the interpolator statics and LMO use |
 | Peak at N ms | `timeShift` the trace later by N snapped to a sample (`wholeSamples(-N, dtMs)`), then `CorrelationPlan.correlateInto` against the unshifted reference. Identical traces peak at that sample. Both lags around zero are already `CrossCorrelationPlan` |

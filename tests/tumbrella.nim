@@ -1,6 +1,7 @@
 ## Smoke test: the umbrella module compiles and imports cleanly.
 ## Seen fail: removing the breakrule export made RuleGeometry undeclared.
 ## Without the measuregrid export, LonLat was undeclared.
+## Without the whitening export, WhitenPlan was undeclared.
 
 import std/assertions
 {.warning[UnusedImport]: off.}
@@ -30,5 +31,11 @@ proc main*() =
     initRotation(180).rotate(x, y, z)
     doAssert x[0] < -0.99 and rotationFromAngles(0, 0, 0, aoXYZ).matrix == Rotation().matrix
     doAssert declared(groupComponents) and declared(rotateInto)
+  block whitening:
+    let band = Corners(f1: 6, f2: 12, f3: 68, f4: 76)
+    let plan: WhitenPlan[float32] = initWhitenPlan(float32, band, 2, 2001)
+    let flow = initPipeline([whitenOp(band)])
+    doAssert plan.requiredMargin == flow.requiredMargin(2)
+    doAssert plan.workspaceSize == flow.compile(float32, 2, 2001).workspaceSize
 
 when isMainModule: main()

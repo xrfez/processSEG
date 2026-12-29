@@ -1,5 +1,6 @@
 ## API review: a viewer loop written from the docs only (docs/integration.md,
 ## the module doc comments and parseSEG's prefetch docs).
+## Without the whitening export, initWhitenPlan was undeclared.
 
 import std/[assertions, math, os, strutils]
 import parseSEG, processSEG
@@ -237,6 +238,31 @@ proc main*() =
       turned = rowBlock(shown).rotateInto(groups, turns)
     doAssert turned == 1 and n == 0
     doAssert abs(shown[0, 0] - 1) < 1e-6 and abs(shown[1, 0]) < 1e-6
+  block whitening:
+    let band = Corners(f1: 6, f2: 12, f3: 68, f4: 76)
+    var flow = initPipeline([whitenOp(band)])
+    flow[0].whiten.bands = 3
+    let plan = flow.compile(float32, 2, ns)
+    doAssert plan.amplitudeUnits == paRelative
+    doAssert plan.requiredMargin == flow.requiredMargin(2)
+    let e = addr cache[0]
+    let shown = 900..1100
+    let window = decodeWindow(shown, plan.requiredMargin, ns)
+    var raw = zeros[float32](e.count, window.len)
+    var failed: seq[int]
+    let traces = e.first..<(e.first + e.count)
+    discard f.readTracesInto(traces, window, raw, failed)
+    let meta = chunkMeta(f, traces, window, failed)
+    let zoom = flow.compile(float32, 2, window.len, recordSamples = ns)
+    var expected = raw.clone()
+    let standalone = initWhitenPlan(float32, band, 2, window.len, bands = 3)
+    var ws = initWorkspace()
+    ws.reserve(standalone)
+    standalone.whiten(rowBlock(expected), meta, ws)
+    var output = zeros[float32](raw.shape[0], raw.shape[1])
+    pool.apply(zoom, raw, output, meta)
+    doAssert maxAbsDiff(raw, output) > 0
+    doAssert maxAbsDiff(expected, output) == 0
 
   echo "tapireview: ok"
 

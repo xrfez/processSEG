@@ -6,6 +6,10 @@
   matrix or three angles) and `rotate` turn one node's three components into north, east,
   down or radial, transverse, down; `groupComponents` and `rotateInto` do it for a block
   of many nodes and records. See [the guide](docs/guide/nodes.md).
+- `whitenOp(band)` whitens live traces with complementary zero-phase filters and per-band
+  RMS AGC. It supports zoom windows with a filter and AGC margin and reports relative
+  amplitudes.
+
 - `deconOp(spec)` brings per-trace predictive deconvolution into processing flows. Pass the
   record length to `flow.requiredMargin` to decode whole traces. When design is refused for
   a row, the flow passes its samples from the preceding step to the next one.

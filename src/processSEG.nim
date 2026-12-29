@@ -32,6 +32,7 @@
 ## - `processSEG/gain/curves`: time-variant gain (`GainCurve`, `GainCurvePlan`);
 ## - `processSEG/gain/stats`: per-trace and panel RMS, max and percentile clip;
 ## - `processSEG/decon/predictive`: predictive deconvolution with per-row evidence;
+## - `processSEG/decon/whiten`: spectral whitening with complementary band-passes;
 ## - `processSEG/core/shift`: fractional time shifts of a row (`shiftSamples`,
 ##   `sincInto`, `SincHalf`); a stored trace placed later (`placedWhole`, `placedSinc`);
 ## - `processSEG/core/timeshift`: a whole-sample shift of a trace (`timeShift`,
@@ -120,7 +121,7 @@ import processSEG/core/leaptime
 import processSEG/fft/[plan, spectrum, hilbert, spectrogram, fk]
 import processSEG/filter/[design, apply, iir]
 import processSEG/filter/geophone
-import processSEG/decon/predictive
+import processSEG/decon/[predictive, whiten]
 import processSEG/gain/[gain, curves, stats]
 import processSEG/[pipeline, adapters, batch, filescales]
 import processSEG/core/pool
@@ -149,5 +150,5 @@ export taper, sweep, pilot, correlate, vstack, slice, measuregrid, patch, fold, 
     calibrate, sweeptrack, sweepedge, crosscorrelate, matchpeak,
     sweepmatch, vibqc, recfilter, synth,
     exclusion, signalend, leaptime, sweepshape
-export midpoints, geophone, predictive
+export midpoints, geophone, predictive, whiten
 export frame, rotate
