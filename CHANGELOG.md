@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Bottom-node component rotation: `Rotation` (from a heading with pitch and roll, a
+  matrix or three angles) and `rotate` turn one node's three components into north, east,
+  down or radial, transverse, down; `groupComponents` and `rotateInto` do it for a block
+  of many nodes and records. See [the guide](docs/guide/nodes.md).
 - `deconOp(spec)` brings per-trace predictive deconvolution into processing flows. Pass the
   record length to `flow.requiredMargin` to decode whole traces. When design is refused for
   a row, the flow passes its samples from the preceding step to the next one.

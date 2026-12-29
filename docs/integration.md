@@ -364,6 +364,24 @@ flow[2].agc.windowMs = 300                # a slider moved: edit the op, recompi
   one thread if `partNeedsPanel`, then `runPart` on every thread's rows), as the pool
   does.
 
+## Node components
+
+A bottom node's X, Y and Z traces can be shown as north, east, down or as radial,
+transverse, down ([guide](guide/nodes.md)). Only do this when the user asks, with an
+orientation they state.
+
+1. Put the three rows of a node in one block: a group split across two chunks lacks
+   components and becomes NaN.
+2. Calibrate the block first, and apply AGC, normalization or deconvolution only after
+   the rotation.
+3. `groups = groupComponents(meta, roles)`, with one `ComponentRole` per row from the
+   user. Make them again when the keys change. Show each group whose `fault` is not
+   `cfNone`.
+4. Fill one `Rotation` per group. For radial and transverse use `toRadial` with the
+   bearing from the source to the node, from the keys of one of `g.rows`.
+5. `rowBlock(buffer).rotateInto(groups, turns)` on a copy of the recorded samples,
+   never on rows already rotated. It allocates nothing.
+
 ## Sample windows and edge effects
 
 Filters, geophone correction and AGC need context beyond the samples on screen. A zoomed

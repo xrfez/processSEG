@@ -211,6 +211,33 @@ proc main*() =
     echo "spectrum peak processed=", sp.binHz(kp), " Hz raw=", sp.binHz(kr), " Hz"
     doAssert sp.binHz(kp) in 4.0 .. 80.0 and sp.binHz(kr) in 4.0 .. 80.0
 
+  # "Node components": one node's three rows, rotated for one shot.
+  block node_components:
+    var keys = newSeq[TraceKeys](3)
+    var counts = @[4, 4, 4]
+    for k in keys.mitems:
+      k = initTraceKeys()
+      (k.rcvLine, k.rcvPoint, k.record, k.status) = (1.0, 2.0, 3.0, tsLive)
+      (k.srcX, k.srcY, k.rcvX, k.rcvY) = (0.0, 0.0, 500.0, 0.0)
+    let meta = initChunkMeta(rowsOf(keys, counts), 2.0)
+    var recorded = zeros[float32](3, 4)
+    recorded[0, 0] = 1
+    var shown = recorded.clone
+    let groups = groupComponents(meta, [crX, crY, crZ])
+    var turns = newSeq[Rotation](groups.len)
+    for i, g in groups:
+      doAssert g.fault == cfNone
+      for row, role in g.rows:
+        if role == crX:
+          let k = meta.keys(row)
+          let bearing = radToDeg(arctan2(k.rcvX - k.srcX, k.rcvY - k.srcY))
+          turns[i] = initRotation(90).toRadial(bearing) # the stated heading
+    var turned = 0
+    let n = allocsIn:
+      turned = rowBlock(shown).rotateInto(groups, turns)
+    doAssert turned == 1 and n == 0
+    doAssert abs(shown[0, 0] - 1) < 1e-6 and abs(shown[1, 0]) < 1e-6
+
   echo "tapireview: ok"
 
 when isMainModule: main()

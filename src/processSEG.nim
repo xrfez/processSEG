@@ -95,6 +95,10 @@
 ##   `recordedPct`); recorded against formed ground force (`forceAgreement`);
 ## - `processSEG/continuous/slice`: continuous recordings cut into records at shot times
 ##   (`planSlices`, `extractInto`);
+## - `processSEG/nodes/frame`: how a bottom node's sensor lies, and three components turned into
+##   north, east, down or radial, transverse, down (`Rotation`, `initRotation`, `rotate`);
+## - `processSEG/nodes/rotate`: the component rows of each node in a block, turned
+##   (`groupComponents`, `rotateInto`);
 ## - `processSEG/survey/measuregrid`: local transverse Mercator in metres
 ##   (`initMeasureGrid`, `toGridInto`, `toLonLat`, `convergence`);
 ## - `processSEG/survey/midpoints`: gathers at map positions and offset selection
@@ -133,6 +137,7 @@ import processSEG/continuous/slice
 import processSEG/survey/[measuregrid, patch]
 import processSEG/survey/midpoints
 import processSEG/synth
+import processSEG/nodes/[frame, rotate]
 export types, rows, workspace, basic, mute, plan, spectrum, hilbert, spectrogram, fk,
     timeshift, design,
     apply, iir, gain, curves, stats, pipeline, adapters, pool, shift, model,
@@ -145,3 +150,4 @@ export taper, sweep, pilot, correlate, vstack, slice, measuregrid, patch, fold, 
     sweepmatch, vibqc, recfilter, synth,
     exclusion, signalend, leaptime, sweepshape
 export midpoints, geophone, predictive
+export frame, rotate

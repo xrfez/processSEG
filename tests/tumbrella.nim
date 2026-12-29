@@ -25,4 +25,10 @@ proc main*() =
     doAssert g.convergence(p) == 0.0
     doAssert abs(g.toLonLat(x[0], y[0]).lat - p.lat) < 1e-10
 
+  block node_rotation:
+    var x, y, z = [1.0'f32]
+    initRotation(180).rotate(x, y, z)
+    doAssert x[0] < -0.99 and rotationFromAngles(0, 0, 0, aoXYZ).matrix == Rotation().matrix
+    doAssert declared(groupComponents) and declared(rotateInto)
+
 when isMainModule: main()

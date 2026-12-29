@@ -27,6 +27,7 @@ is a complete program. The documentation tests compile and run those examples.
 | Correlate vibroseis records, or deconvolve the sweep | [vibroseis.md](guide/vibroseis.md#correlation-and-sweep-deconvolution) |
 | Stack repeated sweeps (vertical, diversity) | [vibroseis.md](guide/vibroseis.md#stacking-repeated-sweeps) |
 | Cut continuous node recordings into records at shot times | [vibroseis.md](guide/vibroseis.md#continuous-recordings) |
+| Rotate a bottom node's components to north, east, down or radial, transverse | [nodes.md](guide/nodes.md) |
 | QC a vibrator's wireline signals (reference, ground force, mass, baseplate): every plot's values, limits, the ground force from mass and baseplate | [vibrator-qc.md](guide/vibrator-qc.md) |
 | Track phase, force and harmonic distortion against sweep time | [vibrator-qc.md](guide/vibrator-qc.md#against-sweep-time) |
 | Correlate a signal with its reference; compare two signals; a time-frequency picture | [vibrator-qc.md](guide/vibrator-qc.md#correlation-with-the-reference) |
