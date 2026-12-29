@@ -42,6 +42,12 @@
 ##   the largest rise of that ratio (a mean rise over `w / 2` samples, in
 ##   place of the smoothing).
 ##
+## With a weak first swing followed about half a period later by a strong one,
+## `pmCoppens` can take the strong swing as the noise grows, and `pmStaLta`
+## with a long window nearly always does, late by about half a period. Those
+## picks can look steadier from trace to trace than the energy ratio's;
+## steadiness does not show that a pick is on the first movement.
+##
 ## The ratios' denominators get `1e-6` of the mean energy of the samples
 ## read (below), so a zero (muted) stretch does not divide by zero. A pick
 ## needs data before it: one and a half windows (STA/LTA: the STA and an

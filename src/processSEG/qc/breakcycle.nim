@@ -30,6 +30,9 @@ type
     maxLagMs*: float64 = 45 ## Largest tested lag in either direction, in ms.
     minCoherence*: float64 = 0.5 ## Minimum normalized correlation to judge a wave.
     margin*: float64 = 0.08 ## Required correlation advantage for another cycle.
+                              ## A larger margin is not simply stricter: a reversed
+                              ## trace whose upside-down fit no longer wins by it can
+                              ## then read "on another cycle".
 
   CycleRun* = object
     ## A span of one verdict in receiver order.
@@ -312,10 +315,12 @@ proc checkCycles*[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
   ## Most picks can be late together, and half a line on another cycle can
   ## escape the check. Where about half the picks are on each cycle, the half named
   ## can be the earlier one. Where the breaks step by nearly the half width of a guided
-  ## search window, its edge cuts the picks and right ones are named. A stronger
-  ## arrival crossing the first within the window can still cause right picks to
-  ## be named. A real delay and a whole lost cycle look the same. Tried on synthetic
-  ## data and on one real record only.
+  ## search window, its edge cuts the picks and right ones are named. "On another
+  ## cycle" says a pick differs from its neighbours, not that it is the wrong one.
+  ## Where a stronger arrival closes in on the first, right picks can still be
+  ## named, with `pmCoppens` more often than with `pmEnergyRatio`. A real delay
+  ## and a whole lost cycle look the same. Tried on synthetic data and on one
+  ## real record only.
   ##
   ## Raises `ValueError` for mismatched row counts, repeated or out-of-range
   ## rows in `order`, or invalid parameters. After a raise `dst` holds no valid

@@ -23,6 +23,10 @@
   and only its line is good, and with a first arrival near the noise.
 - A confident first-break pick can sit on another cycle than its neighbours: the confidence
   measures the SNR at the pick, not agreement along the line. `checkCycles` looks for such picks.
+- With a weak first swing followed about half a period later by a strong one, `pmCoppens`
+  can take the strong swing as the noise grows, and `pmStaLta` with a long window nearly
+  always does, late by about half a period. Those picks can look steadier from trace to
+  trace than the energy ratio's; steadiness does not show that a pick is on the first movement.
 - The search for the earlier onset misses an arrival less than about 40 ms before a stronger
   one, near the noise, with a strong event in the noise just before it (an event inside the
   search window may itself be returned as the onset), or within 30 ms of the first non-zero
@@ -38,9 +42,10 @@
   or beside dead traces. It can miss most picks late together or half a line on another cycle.
   Where about half the picks are on each cycle, the half it names can be the earlier one. Where the breaks step by nearly the half width of
   a guided search window, the window's edge cuts the picks and right picks are named.
-  Where a stronger arrival crosses the first within the window, right picks can still be
-  named. A real delay and a whole lost cycle look the same. Tried on synthetic data and
-  on one real record only.
+  “On another cycle” says a pick differs from its neighbours, not that it is the wrong
+  one. Where a stronger arrival closes in on the first, right picks can still be named,
+  with `pmCoppens` more often than with `pmEnergyRatio`. A real delay and a whole lost
+  cycle look the same. Tried on synthetic data and on one real record only.
   See [cycle agreement](guide/qc.md#cycle-agreement-along-a-receiver-line).
 - Keep synthetic traces in memory with `synth`; use parseSEG to save them.
 

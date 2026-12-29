@@ -6836,7 +6836,10 @@ CycleParams = object
   afterMs*: float64 = 60.0   ## Window duration from the pick forward, in ms.
   maxLagMs*: float64 = 45.0  ## Largest tested lag in either direction, in ms.
   minCoherence*: float64 = 0.5 ## Minimum normalized correlation to judge a wave.
-  margin*: float64 = 0.08    ## Required correlation advantage for another cycle.
+  margin*: float64 = 0.08 ## Required correlation advantage for another cycle.
+                          ## A larger margin is not simply stricter: a reversed
+                          ## trace whose upside-down fit no longer wins by it can
+                          ## then read "on another cycle".
 ```
 
 Window, search and comparison settings for `checkCycles`. Reach and `afterMs` are positive, `beforeMs` and `maxLagMs` are non-negative, and coherence and margin are in 0 .. 1. All times and thresholds are finite.
@@ -6880,7 +6883,7 @@ With `reach` above five, a wave is on another cycle only when the wide neighbour
 
 Fewer than eight usable neighbours give `cvUnsure`. Eight is a heuristic choice. A run joins consecutive places in `order` with the same `cvOther`, `cvOpposite` or `cvLate`, skipping `cvNone` within the span.
 
-About eight or more picks that jump together can read "cannot judge", as can jumps near line ends or dead traces. Most picks can be late together, and half a line on another cycle can escape the check. Where about half the picks are on each cycle, the half named can be the earlier one. Where the breaks step by nearly the half width of a guided search window, its edge cuts the picks and right ones are named. A stronger arrival crossing the first within the window can still cause right picks to be named. A real delay and a whole lost cycle look the same. Tried on synthetic data and on one real record only.
+About eight or more picks that jump together can read "cannot judge", as can jumps near line ends or dead traces. Most picks can be late together, and half a line on another cycle can escape the check. Where about half the picks are on each cycle, the half named can be the earlier one. Where the breaks step by nearly the half width of a guided search window, its edge cuts the picks and right ones are named. "On another cycle" says a pick differs from its neighbours, not that it is the wrong one. Where a stronger arrival closes in on the first, right picks can still be named, with `pmCoppens` more often than with `pmEnergyRatio`. A real delay and a whole lost cycle look the same. Tried on synthetic data and on one real record only.
 
 Raises `ValueError` for mismatched row counts, repeated or out-of-range rows in `order`, or invalid parameters. After a raise `dst` holds no valid result; the next call resets it.
 

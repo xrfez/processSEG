@@ -248,6 +248,16 @@ guided window (400 traces, default windows):
 | `pmCoppens` | 0.6 | 1.0 | 1.4 | 1.7 |
 | `pmCoppens`, 8–60 Hz | 2.8 | 3.6 | 9.7 | 10.7 |
 
+With a weak first swing, 0.35 to 0.4 of the strong one and 20 ms before it, followed
+about half a period later by a strong one, `pmCoppens` can take the strong swing as
+the noise grows, and `pmStaLta` with a long window nearly always does, late by about
+half a period. Those picks can look steadier from trace to trace than the energy
+ratio's; steadiness does not show that a pick is on the first movement. Measured in a
+guided window of 40 ms either side, `windowMs` 40, noise as a share of the strong
+swing, the share of synthetic traces on the strong swing is 0 to 1 % (energy ratio),
+1 to 5 % (Coppens) and 99 % (STA/LTA) at 5 % noise, and 12 to 21 %, 58 to 70 % and
+97 to 98 % at 10 %.
+
 (Coppens with the band-pass jumps a cycle at 13 %.) Along a spread whose SNR falls with
 offset the band-passed picks therefore lag a few samples more at the far traces: harmless
 for geometry QC, a bias for a velocity read from their slope. Filter only when the noise
@@ -294,7 +304,9 @@ or reversed polarity. To see `cvLate`, pass a trusted
 `fitBreakLine` model or your own model in ms. This verdict means the wave agrees within
 0.3 of the stack's period of the pick, and the pick's model residual, less the lag at which
 the wave agrees best, differs from the local median by more than that share. A real delay and a whole lost cycle look the same. Pass an empty model to omit
-this comparison.
+this comparison. “On another cycle” says the pick differs from its neighbours, not
+that it is the wrong one. Where a stronger arrival closes in on the first, right
+picks can still be named, with `pmCoppens` more often than with `pmEnergyRatio`.
 
 Each run lists the first and last places in `order` with the same `cvOther`, `cvOpposite`
 or `cvLate` verdict. A masked row or missing pick between them does not end the run.
@@ -346,8 +358,10 @@ doAssert named == @[27, 25, 23, 21]     # in station order
 Tried on synthetic data and on one real record only.
 About eight or more picks that jump together can read “cannot judge”, as can jumps
 at the end of a line or beside dead traces. Most picks may be late together, and half a
-line on another cycle can escape the check. Where a stronger arrival crosses the first
-within the window, right picks can still be named. Where about half the picks are on
+line on another cycle can escape the check. “On another cycle” says a pick differs
+from its neighbours, not that it is the wrong one. Where a stronger arrival closes in
+on the first, right picks can still be named, with `pmCoppens` more often than with
+`pmEnergyRatio`. Where about half the picks are on
 each cycle, the half named can be the earlier one. Where the breaks step
 by nearly the half width of a guided search window (`beforeMs`, `afterMs`), the window's edge
 cuts the picks at the step, and right picks are then named.
