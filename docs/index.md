@@ -35,6 +35,7 @@ is a complete program. The documentation tests compile and run those examples.
 | Bin a survey automatically; pre-plot and actual fold maps, their difference | [survey-qc.md](guide/survey-qc.md#binning-and-fold-maps) |
 | Check field records against the XPS (missing, unlisted, mismatched records) | [survey-qc.md](guide/survey-qc.md#record-completeness) |
 | Flag dead, clipped, spiky, noisy traces by their amplitudes | [survey-qc.md](guide/survey-qc.md#amplitude-qc) |
+| Run field QC on public Line 001 or your own SEG-Y and SPS files | [Tried on public data](proof.md) |
 | Build a small synthetic shot gather, or a ground force with a known phase error and harmonic distortion | [synthetic.md](guide/synthetic.md) |
 | Look up a type, procedure or exception contract | [API reference](api.md) |
 | Check units, live rows, buffer layout and workspaces | [Calling conventions](guide/conventions.md) |
