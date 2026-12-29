@@ -279,14 +279,18 @@ own pick. The default reach is 15 places on either side. The default window span
 before the pick and 60 ms from the pick forward, and the default search is within 45 ms
 in either direction. Alignment searches at most half the period of the stack cut at
 the picks, within that search limit. If the stack at the picks has no period, alignment
-uses the full search limit, as the verdict search always does. Fewer than eight usable neighbours give `cvUnsure` (eight is a
-heuristic threshold). A dead or failed row, a missing
-pick, or a row outside the order or mask gives `cvNone`. A window outside the live samples,
-a constant window or one with non-finite samples gives `cvUnsure`.
+uses the full search limit, as the verdict search always does. Each check needs at least
+eight usable neighbours to judge a pick. A dead or failed row, a missing pick, or a row
+outside the order or mask gives `cvNone`. A window outside the live samples, a constant
+window or one with non-finite samples gives `cvUnsure`.
 
 Read `dst.verdict[row]` as agreement (`cvSame`), on another cycle than its neighbours
-(`cvOther`), upside down (`cvOpposite`), or late but alike (`cvLate`). Upside down can
-mean a half-cycle difference or reversed polarity. To see `cvLate`, pass a trusted
+(`cvOther`), upside down (`cvOpposite`), or late but alike (`cvLate`). Above a reach of
+five, “on another cycle” appears only when the wide check and a fresh check with five
+places on either side both say so. An unconfirmed candidate reads “cannot judge”
+(`cvUnsure`). A reach of five or less uses just one check. The wide check
+supplies the period and the other verdicts. Upside down can mean a half-cycle difference
+or reversed polarity. To see `cvLate`, pass a trusted
 `fitBreakLine` model or your own model in ms. This verdict means the wave agrees within
 0.3 of the stack's period of the pick, and the pick's model residual, less the lag at which
 the wave agrees best, differs from the local median by more than that share. A real delay and a whole lost cycle look the same. Pass an empty model to omit
@@ -339,9 +343,11 @@ for order in stationLines(line, point, mask):
 doAssert named == @[27, 25, 23, 21]     # in station order
 ```
 
-Most picks may be late together, and half a line on another cycle can escape the check.
-Where a stronger arrival crosses the first within the window, right picks can still be named. Where about
-half the picks are on each cycle, the half named can be the earlier one. Where the breaks step
+About eight or more picks that jump together can read “cannot judge”, as can jumps
+at the end of a line or beside dead traces. Most picks may be late together, and half a
+line on another cycle can escape the check. Where a stronger arrival crosses the first
+within the window, right picks can still be named. Where about half the picks are on
+each cycle, the half named can be the earlier one. Where the breaks step
 by nearly the half width of a guided search window (`beforeMs`, `afterMs`), the window's edge
 cuts the picks at the step, and right picks are then named.
 

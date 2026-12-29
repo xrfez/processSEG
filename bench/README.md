@@ -502,3 +502,18 @@ slower. The two builds ran in turns, six runs each, in the same minute:
 | Autocorrelation, 100 coefficients | 36.00 µs | 31.62 µs |
 | Autocorrelation, 250 coefficients | 69.30 µs | 64.70 µs |
 | Panel, 40 coefficients | 83.59 ms | 71.42 ms |
+
+### bbreakcycle: cycle agreement, 400 traces × 1000 samples
+
+2026-12-29, AMD Ryzen 9 3950X (32 threads), linux/amd64, Nim 2.4.4, GCC 12.2.0,
+`-d:release --debuginfo:on --linedir:on -march=x86-64-v3`. Five interleaved runs
+per build, each with 15 timed batches per sample type. The 1-, 5- and 15-minute
+load ranges were 33.20–35.51, 33.98–34.45 and 34.49–34.64.
+
+| Samples | Original | Half-period alignment | Alignment and near confirmation |
+|---|---:|---:|---:|
+| float32 | 5.95 ms (4.82–13.05) | 3.71 ms (2.92–24.27) | 6.27 ms (6.17–6.37) |
+| float64 | 4.52 ms (3.62–5.07) | 2.90 ms (2.07–4.49) | 4.52 ms (4.50–5.49) |
+
+Each cell gives the median of the five run medians and their range. This workload
+includes swapped picks, so the wide comparison can call the five-place check.

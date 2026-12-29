@@ -5,7 +5,10 @@
 - `checkCycles` compares the waves around picks on one receiver line and reports picks
   on another cycle than their neighbours, upside down, or late but alike, with their
   runs. The alignment search is held to half the period of the stack cut at the picks
-  when that stack has a period. The check is opt-in and preserves pick times and confidences.
+  when that stack has a period. With reach above five, “on another cycle” requires
+  agreement from both the wide check and a fresh check with five places on each side.
+  If they disagree, the verdict is “cannot judge”. The check is opt-in and preserves
+  pick times and confidences.
 
 ## 0.25.0
 

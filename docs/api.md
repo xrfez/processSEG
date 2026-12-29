@@ -6756,17 +6756,17 @@ Raises ValueError.
 CycleVerdict = enum
   cvNone,                   ## Outside the line or mask, dead, failed, or without a pick.
   cvSame,                   ## The pick's wave agrees with its neighbours at their picks.
-  cvOther,                  ## The wave fits better on another cycle than its neighbours.
+  cvOther,                  ## The wave fits better on another cycle, confirmed nearby for reach above 5.
   cvOpposite,               ## The wave fits upside down, as with a half cycle or reversed polarity.
   cvLate,                   ## The wave fits at the pick, with a local model residual jump.
-  cvUnsure                   ## The samples or neighbours give too little evidence.
+  cvUnsure                   ## The evidence is too weak or the other-cycle verdict is unconfirmed.
 ```
 
 ### `CycleParams`
 
 ```nim fragment
 CycleParams = object
-  reach*: int = 15           ## Places in the receiver order on each side.
+  reach*: int = 15           ## Places in the receiver order on each side for the wide check.
   beforeMs*: float64 = 20.0  ## Window duration before the pick, in ms.
   afterMs*: float64 = 60.0   ## Window duration from the pick forward, in ms.
   maxLagMs*: float64 = 45.0  ## Largest tested lag in either direction, in ms.
@@ -6792,7 +6792,7 @@ A span of one verdict in receiver order.
 CycleCheck = object
   verdict*: seq[CycleVerdict] ## One verdict per block row.
   runs*: seq[CycleRun]       ## Runs in receiver order.
-  periodMs*: float64 = NaN ## Period of the aligned stack in ms, NaN if unavailable.
+  periodMs*: float64 = NaN ## Period of the wide aligned stack in ms, NaN if unavailable.
 ```
 
 Cycle verdicts and reusable storage for one receiver line.
@@ -6811,9 +6811,11 @@ Says which picks sit on another cycle than their neighbours. Preserves every pic
 
 Alignment searches up to half the period of the stack cut at the picks, within `maxLagMs`. If that stack has no period, alignment uses the full `maxLagMs`, as the verdict search always does.
 
+With `reach` above five, a wave is on another cycle only when the wide neighbours and a fresh check with five places each side both say so. Otherwise a candidate is `cvUnsure` (cannot judge). With `reach` of five or less, one check decides. The wide check supplies the period and all other verdicts.
+
 Fewer than eight usable neighbours give `cvUnsure`. Eight is a heuristic choice. A run joins consecutive places in `order` with the same `cvOther`, `cvOpposite` or `cvLate`, skipping `cvNone` within the span.
 
-Most picks can be late together, and half a line on another cycle can escape the check. Where about half the picks are on each cycle, the half named can be the earlier one. Where the breaks step by nearly the half width of a guided search window, its edge cuts the picks and right ones are named. A stronger arrival crossing the first within the window can still cause right picks to be named. A real delay and a whole lost cycle look the same.
+About eight or more picks that jump together can read "cannot judge", as can jumps near line ends or dead traces. Most picks can be late together, and half a line on another cycle can escape the check. Where about half the picks are on each cycle, the half named can be the earlier one. Where the breaks step by nearly the half width of a guided search window, its edge cuts the picks and right ones are named. A stronger arrival crossing the first within the window can still cause right picks to be named. A real delay and a whole lost cycle look the same.
 
 Raises `ValueError` for mismatched row counts, repeated or out-of-range rows in `order`, or invalid parameters. After a raise `dst` holds no valid result; the next call resets it.
 

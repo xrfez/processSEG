@@ -32,9 +32,11 @@
   20 ms late. With a band-pass, noise takes the confidence of a few right picks in 200, with
   or without a search window. The search was tried on synthetic traces only. See
   [first breaks](guide/qc.md#first-breaks).
-- `checkCycles` compares picks relative to their neighbours. It can miss most picks late
-  together or half a line on another cycle. Where about half the picks are on each cycle,
-  the half it names can be the earlier one. Where the breaks step by nearly the half width of
+- `checkCycles` compares picks relative to their neighbours. With a reach above five,
+  “on another cycle” needs agreement from both the near and wide neighbours. About eight
+  or more picks that jump together can read “cannot judge”, as can jumps near line ends
+  or beside dead traces. It can miss most picks late together or half a line on another cycle.
+  Where about half the picks are on each cycle, the half it names can be the earlier one. Where the breaks step by nearly the half width of
   a guided search window, the window's edge cuts the picks and right picks are named.
   Where a stronger arrival crosses the first within the window, right picks can still be
   named. A real delay and a whole lost cycle look the same.

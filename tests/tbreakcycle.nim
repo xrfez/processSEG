@@ -7,6 +7,9 @@
 ## and a run that goes on past a trace that cannot be judged.
 ## Removing the half-period sweep cap names too many right picks where arrivals
 ## cross. Using zero lag when the picks' stack has no period loses the verdicts.
+## Skipping confirmation or reusing wide windows names right picks and a 15-pick jump.
+## Confirming at reach 4 can erase a verdict. Erasing every candidate loses genuine
+## swaps, and applying confirmation to other verdicts erases late ones.
 
 import std/[assertions, math]
 import processSEG
@@ -48,6 +51,16 @@ proc scene[T: SampleType](n = 60; shifted = 0.0; delayed = 0.0; dt = Dt): Scene[
       confidence: 0.9, snrDb: 24)
     b.row(r).addOnset(dt, onset + (if affected: delayed else: 0.0), 27, decayMs = 65)
 
+proc addCrossing(s: Scene[float32]; slope, amp: float64) =
+  let b = rowBlock(s.samples)
+  for r in s.order:
+    let onset = float64(s.picks[r].col) * Dt
+    b.row(r).addOnset(Dt, onset + slope * float64(r), 27, amp = amp, decayMs = 65)
+
+proc shiftPick[T: SampleType](s: var Scene[T]; r: int; ms = HalfCycle) =
+  s.picks[r].timeMs += ms
+  s.picks[r].col += int(ms / s.dt)
+
 proc check[T: SampleType](s: Scene[T]; dst: var CycleCheck; params = CycleParams()) =
   let meta = initChunkMeta(rowsOf(s.keys, s.counts), s.dt, FirstSample)
   checkCycles(rowBlock(s.samples), meta, s.picks, s.model, s.order, s.mask, params, dst)
@@ -71,15 +84,60 @@ proc main*() =
 
   block crossingArrival:
     let s = scene[float32]()
-    let b = rowBlock(s.samples)
-    for r in s.order:
-      let onset = float64(s.picks[r].col) * Dt
-      b.row(r).addOnset(Dt, onset + float64(r), 27, amp = 1.5, decayMs = 65)
+    s.addCrossing(1, 1.5)
     s.check(dst)
     var other = 0
     for v in dst.verdict:
       if v == cvOther: inc other
     doAssert other <= 5, "crossing arrival names " & $other & " right picks"
+
+  block crossingConfirmation:
+    let s = scene[float32]()
+    s.addCrossing(1.5, 1.2)
+    let meta = initChunkMeta(rowsOf(s.keys, s.counts), Dt, FirstSample)
+    checkCycles(s.samples, meta, s.picks, s.model, s.order, s.mask, CycleParams(reach: 5), dst)
+    doAssert dst.periodMs == 36, "period of the five-place check"
+    for r in 12..14: doAssert dst.verdict[r] == cvSame, "near neighbours agree with the pick"
+    s.check(dst)
+    doAssert dst.periodMs == 38, "confirmation keeps the wide period"
+    for r in 12..14:
+      doAssert dst.verdict[r] == cvUnsure, "crossing disagreement at right pick " & $r
+    for run in dst.runs:
+      doAssert run.verdict != cvOther or run.last < 12 or run.first > 14,
+        "a run cannot include retracted verdicts"
+
+  block longSwap:
+    var s = scene[float32]()
+    for r in 23..37: s.shiftPick(r)
+    s.check(dst)
+    var unsure = 0
+    for r in 23..37:
+      doAssert dst.verdict[r] != cvSame, "a group that jumped cannot read same"
+      if dst.verdict[r] == cvUnsure: inc unsure
+    doAssert unsure >= 12, "most of a 15-pick jump cannot be judged"
+
+  block shortReach:
+    var s = scene[float32](23)
+    for r in 6..11: s.shiftPick(r)
+    s.shiftPick(16)
+    s.check(dst, CycleParams(reach: 5))
+    doAssert dst.verdict[11] == cvUnsure, "five places give a different verdict"
+    s.check(dst, CycleParams(reach: 4))
+    doAssert dst.verdict[11] == cvOther, "a four-place check is final"
+
+  block singleSwapWithLate:
+    var s = scene[float64](delayed = 30)
+    s.shiftPick(42)
+    let meta = initChunkMeta(rowsOf(s.keys, s.counts), Dt, FirstSample)
+    let params = CycleParams(reach: high(int))
+    checkCycles(s.samples, meta, s.picks, s.model, s.order, s.mask, params, dst)
+    doAssert dst.verdict[42] in {cvOther, cvOpposite}, "an isolated swap is detected"
+    for r in 26..29: doAssert dst.verdict[r] == cvLate, "confirmation keeps late verdicts"
+    let period = dst.periodMs
+    checkCycles(s.samples, meta, s.picks, [], s.order, s.mask, params, dst)
+    doAssert dst.verdict[42] in {cvOther, cvOpposite} and dst.periodMs == period,
+      "an empty model keeps the swap and wide period"
+    for r in 26..29: doAssert dst.verdict[r] == cvSame, "no model gives agreement"
 
   block noPeriodAtPicks:
     var s = scene[float32]()
@@ -94,7 +152,7 @@ proc main*() =
     s.check(dst)
     var counts: array[CycleVerdict, int]
     for v in dst.verdict: inc counts[v]
-    doAssert counts[cvSame] == 30 and counts[cvOther] == 30,
+    doAssert counts[cvSame] == 30 and counts[cvOther] == 27 and counts[cvUnsure] == 3,
       "at-picks stack without a period needs full sweep lag: " & $counts
 
   block halfCycle:
@@ -132,15 +190,25 @@ proc main*() =
   block coarseSamples:
     # At 4 ms the period is 9 samples and 0.3 of it is 2.7: two samples are the same
     # cycle and three are not. The timing test counts what the found lag leaves over.
+    var near: CycleCheck
     for (shifted, delayed, verdict) in [(12.0, 0.0, cvOther), (30.0, 0.0, cvOther),
         (0.0, 30.0, cvLate), (8.0, 4.0, cvSame), (-8.0, 12.0, cvLate)]:
       let s = scene[float32](shifted = shifted, delayed = delayed, dt = 4)
       s.check(dst)
       doAssert dst.periodMs == 36, "nine samples a period"
+      # The near alignment of the 12 ms run varies with floating-point rounding.
+      # Check confirmation against a separate five-place call in the same build.
+      if shifted == 12: s.check(near, CycleParams(reach: 5))
       for r in 26..29:
-        doAssert dst.verdict[r] == verdict, "4 ms, pick moved " & $shifted & " ms, wave " &
+        let expected = if shifted == 12 and near.verdict[r] != cvOther: cvUnsure else: verdict
+        doAssert dst.verdict[r] == expected, "4 ms, pick moved " & $shifted & " ms, wave " &
           $delayed & " ms: " & $dst.verdict[r]
       for r in 0..25: doAssert dst.verdict[r] == cvSame, "4 ms, right picks"
+
+    var single = scene[float32](dt = 4)
+    single.shiftPick(28, 12)
+    single.check(dst)
+    doAssert dst.verdict[28] == cvOther, "three samples are more than 0.3 of nine"
 
   block reverse:
     let s = scene[float64]()
@@ -160,7 +228,10 @@ proc main*() =
     s.check(dst)
     for r in 0..<60:
       if r in 16..49: doAssert dst.verdict[r] == cvSame, "right pick at row " & $r
-      else: doAssert dst.verdict[r] in {cvOther, cvOpposite}, "swapped pick at row " & $r
+      elif r in 11..15 or r in 50..52:
+        doAssert dst.verdict[r] == cvOther, "both checks see the swap at row " & $r
+      else:
+        doAssert dst.verdict[r] == cvUnsure, "the near check cannot confirm the swap at row " & $r
 
   block oppositeRules:
     var s = scene[float32]()
@@ -219,10 +290,12 @@ proc main*() =
     doAssert dst.verdict == @[cvUnsure, cvUnsure, cvUnsure, cvUnsure, cvUnsure, cvUnsure],
       "six traces cannot be judged"
     doAssert dst.runs.len == 0 and dst.periodMs.isNaN, "smaller call resets the result"
-    let large = scene[float32](70)
+    let large = scene[float32](70, shifted = HalfCycle)
     large.check(dst)
     doAssert dst.verdict.len == 70 and dst.verdict[69] == cvSame and dst.periodMs > 0,
       "larger call fills the result"
+    for r in 26..29:
+      doAssert dst.verdict[r] in {cvOther, cvOpposite}, "the larger call confirms swaps"
 
   block neighbourhood:
     let s = scene[float32]()
@@ -252,6 +325,19 @@ proc main*() =
     doAssert dst.runs == @[CycleRun(first: 26, last: 29, verdict: dst.verdict[26])],
       "masked and missing picks do not break a run"
     doAssert dst.verdict[11] == cvSame, "unusable windows stay out of the stack"
+
+  block unavailableNear:
+    var s = scene[float32]()
+    s.shiftPick(0)
+    s.shiftPick(10)
+    s.keys[7].status = tsDead
+    s.mask[8] = false
+    s.picks[9].timeMs = NaN
+    s.check(dst)
+    doAssert dst.verdict[0] == cvUnsure, "an end pick has too few near neighbours"
+    doAssert dst.verdict[10] == cvUnsure, "dead, masked and untimed rows leave seven near neighbours"
+    for r in 7..9: doAssert dst.verdict[r] == cvNone, "unavailable near neighbour"
+    doAssert dst.runs.len == 0, "unconfirmed swaps form no runs"
 
   block constantWithDc:
     let s = scene[float32]()

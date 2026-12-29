@@ -876,8 +876,10 @@ processSEG's QC modules score this automatically (experimental for land data):
   Pass a trusted model in ms or an empty model. Read `dst.verdict[row]` and map each run's
   inclusive `first` and `last` through `order`. Show `cvOther` as “on another cycle than
   its neighbours”, `cvOpposite` as “upside down”, `cvLate` as “late but alike” and
-  `cvUnsure` as “cannot judge”. A pick retains its time and confidence. A real delay
-  and a whole lost cycle give the same evidence. When the stack at the picks has a
+  `cvUnsure` as “cannot judge”. With reach above five, both the wide and near checks must
+  agree to report `cvOther`. Jumps together, at line ends or beside dead traces can read
+  “cannot judge”. A pick retains its time and confidence. A real delay and a whole lost
+  cycle give the same evidence. When the stack at the picks has a
   period, the alignment search is held to half that period.
   See [cycle agreement](guide/qc.md#cycle-agreement-along-a-receiver-line).
 - `fitShot([samples,] meta, picks, params, fit)` (`qc/shotfit`), per shot (a `meta.sub`

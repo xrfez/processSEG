@@ -10,8 +10,8 @@ time, from an interactive viewer or a batch job.
   distribute traces across cores.
 - Measure geometry, first breaks, amplitudes and vibrator signals with evidence for each result.
   Compare paired station positions for a feet/metres mismatch or a common shift.
-  Use `checkCycles` to compare picks with their neighbours using a half-period alignment
-  search when the stack at the picks has a period.
+  Use `checkCycles` to compare picks with their neighbours. Above a reach of five,
+  it reports “on another cycle” when both the near and wide checks agree.
 - Design predictive deconvolution per trace or per gather and inspect the design evidence.
 - Query the offset class and azimuth sector for individual traces. Find a cutoff for unusually
   low record scores with `lowOutlierLimit`.
