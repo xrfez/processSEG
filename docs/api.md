@@ -3277,11 +3277,15 @@ A bank of complementary cosine-squared band-passes and a centred RMS AGC.
 
 ```nim fragment
 proc initWhitenPlan(T: typedesc[SampleType]; band: Corners; dtMs: float64;
-                    samples: int; bands = 6; windowMs = 500.0; epsilon = 0.01): WhitenPlan[
-    T]
+                    samples: int; bands = 6; windowMs = 500.0;
+                    epsilon = DefaultAgcEpsilon): WhitenPlan[T]
 ```
 
-Splits the passband into overlapping filters whose responses add up to `band`. Crossovers are spaced equally in Hz. On a synthetic narrowing spectrum the late 12–68 Hz range was 2.1 dB, versus 5.4 dB with octave spacing. Each band uses an RMS AGC of `windowMs` milliseconds. `epsilon` multiplies that band's trace RMS to limit gain. The sum has an arbitrary overall level. Raises `ValueError` for fewer than one band, a missing low or high cut, or parameters refused by the filter or AGC.
+Splits the passband into overlapping filters whose responses add up to `band`. Crossovers are spaced equally in Hz. On a synthetic narrowing spectrum the late 12–68 Hz range was 2.0 dB, versus 5.3 dB with octave spacing. Each band uses an RMS AGC of `windowMs` milliseconds. The sum has an arbitrary overall level.
+
+`epsilon` times a band's RMS over the block is added to that band's window level, which limits the gain. The default is that of `agcOp`. A larger one keeps quiet stretches quieter, and a zoom then differs from the whole trace when a stronger event lies outside it: with 0.01 by 9 % for an event 40 dB stronger and by 71 % for 60 dB (synthetic noise). No value protects a band that holds only rounding noise from being raised towards the level of the others, since the RMS is that band's own.
+
+Raises `ValueError` for corners that `bandPass` or `validate` refuses, a missing low or high cut, fewer than one band, more bands than the passband has room for, or an AGC window or `epsilon` that `initAgcPlan` refuses.
 
 ### `requiredMargin`
 
@@ -3289,7 +3293,7 @@ Splits the passband into overlapping filters whose responses add up to `band`. C
 func requiredMargin[T](plan: WhitenPlan[T]): int
 ```
 
-Samples per side for a zoom window: the largest filter margin plus the half-width of the AGC window.
+Samples per side for a zoom window: the largest filter margin plus the half-width of the AGC window. It is enough with the default `epsilon`. With a larger one a stronger event outside the window still changes the result, whatever the margin (see `initWhitenPlan`).
 
 Raises nothing.
 
@@ -5299,6 +5303,14 @@ The workspace form on a `[rows, cols]` tensor.
 
 [Module doc comments](../src/processSEG/gain/gain.nim)
 
+### `DefaultAgcEpsilon`
+
+```nim fragment
+DefaultAgcEpsilon = 1e-9
+```
+
+The `epsilon` of AGC and whitening when none is given.
+
 ### `NormStat`
 
 ```nim fragment
@@ -5494,7 +5506,7 @@ proc normalize[T: SampleType](plan: NormalizePlan; samples: var Tensor[T];
 
 ```nim fragment
 proc initAgcPlan(windowMs, dtMs: float64; samples: int; mode = agcRms;
-                 target = 1.0; epsilon = 1e-9): AgcPlan
+                 target = 1.0; epsilon = DefaultAgcEpsilon): AgcPlan
 ```
 
 An AGC over a centred window of about `windowMs` (`2h + 1` samples, `h = round(windowMs / (2·dtMs))`) for traces of up to `samples` samples at `dtMs`, bringing the window level (`mode`) to `target`, with `ε = epsilon · rms(trace)`. Raises `ValueError` for a `dtMs`, `target` or `epsilon` that is not finite and positive, `samples < 1`, or a window shorter than 3 samples (`windowMs < 3·dtMs`, about).
@@ -6072,7 +6084,7 @@ WhitenParams = object
   band*: Corners             ## Whitening band edges in Hz, with both cuts.
   bands*: int                ## Number of overlapping band-passes.
   windowMs*: float64         ## Centred RMS AGC window length in milliseconds.
-  epsilon*: float64          ## Multiplier of each band's trace RMS used to limit gain.
+  epsilon*: float64 = 1e-9   ## Multiplier of each band's trace RMS used to limit gain.
 ```
 
 An `opWhiten`; see `initWhitenPlan`.
@@ -6559,7 +6571,8 @@ Raises nothing.
 ### `agcOp`
 
 ```nim fragment
-func agcOp(windowMs: float64; mode = agcRms; target = 1.0; epsilon = 1e-9): Op
+func agcOp(windowMs: float64; mode = agcRms; target = 1.0;
+           epsilon = DefaultAgcEpsilon): Op
 ```
 
 AGC over a centred window of about `windowMs` (`AgcPlan`).
@@ -6631,10 +6644,11 @@ Raises nothing.
 ### `whitenOp`
 
 ```nim fragment
-func whitenOp(band: Corners; bands = 6; windowMs = 500.0; epsilon = 0.01): Op
+func whitenOp(band: Corners; bands = 6; windowMs = 500.0;
+              epsilon = DefaultAgcEpsilon): Op
 ```
 
-Whitens live traces within `band` using complementary zero-phase filters and a centred RMS AGC per band. The summed amplitudes have a relative scale. `compile` validates the parameters; see `initWhitenPlan`.
+Whitens live traces within `band` using complementary zero-phase filters and a centred RMS AGC per band. The summed amplitudes have a relative scale. A larger `epsilon` keeps quiet stretches quieter, and a zoom then differs from the whole trace when a stronger event lies outside it. `compile` validates the parameters; see `initWhitenPlan`.
 
 Raises nothing.
 
@@ -6767,7 +6781,7 @@ Raises `ValueError` for `dtMs` not finite and positive, `samples < 1`, a `record
 proc requiredMargin(p: Pipeline; dtMs: float64; recordSamples = 0): int
 ```
 
-Gives the margin before compiling, so a viewer can size a zoom decode. A flow with deconvolution needs whole traces and gives `recordSamples`. Supply the record length in samples for these flows. Other flows give the sum of their margins independently of record length. Raises `ValueError` for a nonpositive record length with deconvolution or an invalid op that sets a margin, as in `compile`. For geophone correction only the interval and lowest frequency determine the margin.
+Gives the margin before compiling, so a viewer can size a zoom decode. A flow with deconvolution needs whole traces and gives `recordSamples`. Supply the record length in samples for these flows. Other flows give the sum of their margins independently of record length. Raises `ValueError` for a nonpositive record length with deconvolution or an invalid op that sets a margin, as in `compile`. For geophone correction only the interval and lowest frequency determine the margin. With an `epsilon` above the default, a stronger event outside the window changes whitening whatever the margin (see `whitenOp`).
 
 Raises ValueError, ValueError.
 
@@ -6957,7 +6971,7 @@ proc appliedResponseInto(flow: Pipeline; T: typedesc[SampleType]; dtMs: float64;
 
 The response of `flow` as applied, not the design response: a unit impulse at sample `samples div 2` is run through `compile` and `apply`, and `gain[i]` is the modulus of that output's DFT at `hz[i]` Hz, `|Σ x[j] exp(−2πi·f·j·dt)|`, at arbitrary frequencies, not only bin centres. The sum is a complex rotation per sample, snapped onto that angle (Θ(`samples` · `hz.len`) arithmetic, one sine and cosine per frequency, not per sample). FFT and IIR ops are applied with `trNone`, so a trend removal does not bend the impulse; the caller's flow is not changed. Edges are in the result (a short trace's stop band is not `response()`).
 
-The impulse row is live, at `t0Ms = 0` and offset 0, with no file scales: a calibration uses the table alone, a mute sees offset 0, a gain curve sees time from 0. A geophone correction uses trace 0's rule and removes the fitted line. Raises `ValueError` when the flow will not compile (`dtMs`, `samples`, or an op) or a `geophoneOp` has an empty list of rules. `hz` and `gain` have the same length (an `AssertionDefect` otherwise).
+The impulse row is live, at `t0Ms = 0` and offset 0, with no file scales: a calibration uses the table alone, a mute sees offset 0, a gain curve sees time from 0. A geophone correction uses trace 0's rule. It and whitening remove the fitted line. Raises `ValueError` when the flow will not compile (`dtMs`, `samples`, or an op) or a `geophoneOp` has an empty list of rules. `hz` and `gain` have the same length (an `AssertionDefect` otherwise).
 
 For a flow with deconvolution, the curve is that of an operator designed from the impulse as the preceding ops leave it. It says nothing about the data, whose rows each get their own operator: do not draw it as the flow's response. With whitening the curve represents per-band AGC on that impulse and depends on the input trace in the same way.
 

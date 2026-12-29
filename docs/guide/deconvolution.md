@@ -208,6 +208,10 @@ that carry useful signal. In a synthetic narrowing trace, the late 12–68 Hz ra
 fell from 19.2 to 2.0 dB. A 110 Hz interference tone started 18.4 dB below the
 40 Hz signal. With an upper stop at 76 Hz it fell to 71.3 dB below the signal.
 Widening the upper stop to 140 Hz brought that same tone to 16.1 dB above it.
+A band that holds only rounding noise is raised too: with float32 tones at 15–20 Hz and
+corners at 5, 10, 60 and 80 Hz, 45–58 Hz went from 166 to 7 dB below the tones. A larger
+`epsilon` is no safeguard, since it is relative to that band's own RMS: with 0.01 those
+frequencies still rose to 37 dB below the tones.
 
 For zooms, include the plan's margin on each side. `epsilon` limits the gain relative to
 each band's RMS across the decoded samples. With the default, that of `agcOp`, a quiet

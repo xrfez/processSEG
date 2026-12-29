@@ -242,6 +242,7 @@ proc main*() =
     let band = Corners(f1: 6, f2: 12, f3: 68, f4: 76)
     var flow = initPipeline([whitenOp(band)])
     flow[0].whiten.bands = 3
+    doAssert flow[0].whiten.epsilon == DefaultAgcEpsilon
     let plan = flow.compile(float32, 2, ns)
     doAssert plan.amplitudeUnits == paRelative
     doAssert plan.requiredMargin == flow.requiredMargin(2)

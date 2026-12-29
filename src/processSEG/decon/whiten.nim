@@ -24,14 +24,29 @@ proc initWhitenPlan*(T: typedesc[SampleType]; band: Corners; dtMs: float64; samp
   ## level, which limits the gain. The default is that of `agcOp`. A larger one
   ## keeps quiet stretches quieter, and a zoom then differs from the whole trace
   ## when a stronger event lies outside it: with 0.01 by 9 % for an event 40 dB
-  ## stronger and by 71 % for 60 dB (synthetic noise).
+  ## stronger and by 71 % for 60 dB (synthetic noise). No value protects a
+  ## band that holds only rounding noise from being raised towards the level of
+  ## the others, since the RMS is that band's own.
   ##
-  ## Raises `ValueError` for fewer than one band, a missing low or high cut, or
-  ## parameters refused by the filter or AGC.
-  if bands < 1:
-    raise newException(ValueError, "whitening needs at least one band, got " & $bands)
+  ## Raises `ValueError` for corners that `bandPass` or `validate` refuses, a
+  ## missing low or high cut, fewer than one band, more bands than the passband
+  ## has room for, or an AGC window or `epsilon` that `initAgcPlan` refuses.
+  bandPass(band).validate(dtMs)
   if band.f2 == 0 or band.f3 == Inf:
     raise newException(ValueError, "whitening needs both a low cut and a high cut")
+  if bands < 1:
+    raise newException(ValueError, "whitening needs at least one band, got " & $bands)
+  if bands > 1:
+    if band.f2 == band.f3:
+      raise newException(ValueError, "whitening in " & $bands & " bands needs f2 < f3, got " &
+        $band.f2 & " Hz for both: use one band")
+    # The crossovers are equally wide, so the first one stands for them all.
+    let width = (band.f3 - band.f2) / float64(bands - 1)
+    try:
+      discard highCut(band.f2, band.f2 + width).impulseLength(dtMs)
+    except ValueError:
+      raise newException(ValueError, $bands & " whitening bands are too many between f2 = " &
+        $band.f2 & " and f3 = " & $band.f3 & " Hz at " & $dtMs & " ms: use fewer bands")
   result.agc = initAgcPlan(windowMs, dtMs, samples, epsilon = epsilon)
   result.scratch = result.agc.workspaceSize
   var lowStop = band.f1

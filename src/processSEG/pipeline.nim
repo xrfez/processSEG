@@ -47,7 +47,8 @@
 ## volts or physical units per row (`core/calibrate`); the file's own
 ## factors come through the meta (`scales`). It must come before every op
 ## that changes amplitudes (scale, gain, clip, AGC, normalization, gain
-## curve, deconvolution), so that they, and statistics on the output, see physical values:
+## curve, deconvolution, whitening), so that they, and statistics on the output,
+## see physical values:
 ## `compile` refuses it after one, and a second calibration op.
 ## `plan.amplitudeUnits` says how to label the output.
 ##
@@ -62,6 +63,10 @@
 ## the bits of rows where design is refused. For evidence, call `designInto`
 ## with the same spec and the samples reaching the step.
 ##
+## **Spectral whitening.** `whitenOp` splits a band into zero-phase band-passes,
+## levels each with an AGC and sums them. It takes zoom windows. The output is
+## `paRelative`, with or without a calibration: the AGC sets the level.
+##
 ## **Order and cache.** `apply` runs the ops on tiles of rows (about 256 KB
 ## of samples, a multiple of 8 rows): every op runs on one tile while it is
 ## in cache, then the next tile. For `src → dst`, a tile is copied into
@@ -71,8 +76,9 @@
 ## the next part.
 ##
 ## **Margins.** `requiredMargin` gives the record length for a flow with
-## deconvolution. Otherwise it sums the filter and geophone margins and the
-## half AGC windows. Each op widens the context the next one sees.
+## deconvolution. Otherwise it sums the filter and geophone margins, the
+## half AGC windows and, for whitening, its longest filter margin plus half
+## its AGC window. Each op widens the context the next one sees.
 ##
 ## **Windows.** For a flow that takes zoom windows, compile for the window's
 ## width (smaller FFTs) with the record's length beside it,

@@ -484,7 +484,11 @@ What the margin does and does not promise:
 - whole-trace ops (`demean`, `detrend`, per-trace normalization, the RMS that sets AGC's
   ε) use the statistics of the decoded window, so they cannot match the whole trace
   whatever the margin. Use the filters' trend removal instead of `demean` before a
-  low-cut.
+  low-cut;
+- a larger `epsilon` in `whitenOp` keeps quiet stretches quieter, and a zoom then differs
+  from the whole trace when a stronger event lies outside it: with 0.01, a quiet window was
+  off by 2.7, 9.4, 27 and 71 % rms for arrivals 30, 40, 50 and 60 dB stronger, and by under
+  0.1 % with the default, that of `agcOp` (synthetic noise).
 
 ## Physical units: calibration
 
@@ -1179,7 +1183,7 @@ The viewer does not build these itself. Each call fills a buffer the viewer alre
 | Spectrum averaged over several blocks | `initSpectrumAccumulator`, `acc.add` per block, `acc.amplitudesInto`. Same scale as `averageAmplitudeInto` |
 | Spectrum averaged over traces | `sp.averageAmplitudeInto` (`workspaceSize`), or `pool.averageAmplitudeInto` (no workspace; same rows left out; the grouped sum can differ from the serial running sum in the last bits, within about 1e-12 of the peak) |
 | Spectrogram averaged over traces | `sg.averageSpectrogramInto` (`averageWorkspace`), or `pool.averageSpectrogramInto` (no workspace, no `stop`; same rows dropped; the grouped sum can differ from the serial running sum in the last bits). A float64 row outside the safe range, or a NaN or infinity in the spectrogram, drops that trace. Pass `stop` to the serial form to abandon between traces (`Stopped` when abandoned, `amp` unspecified; otherwise the rows used; nil never stops) |
-| Response of the flow as applied, edges included | `appliedResponseInto(flow, float32, dtMs, samples, hz, gain, ws)`. A deconvolution operator or whitening gain is derived from the impulse. Use the curve to inspect that impulse only. `response()` gives the designed response of an individual filter. |
+| Response of the flow as applied, edges included | `appliedResponseInto(flow, float32, dtMs, samples, hz, gain, ws)`. Not `response()`, the designed response of an individual filter. For a flow with deconvolution or whitening the curve is that of an operator or gains derived from an impulse and says nothing about the data: do not draw it as the flow's response |
 | Gain held flat after a time | `heldGain(curve, untilMs)` then `gainCurveOp` |
 | Shift a trace by whole samples, length kept | `timeShift` or `timeShiftInto`. `shift` is a whole number of samples; `wholeSamples` snaps milliseconds (round to nearest, ties away from zero). What leaves one end is clipped; the vacated end is zeros. `shiftSamples` remains the interpolator statics and LMO use |
 | Peak at N ms | `timeShift` the trace later by N snapped to a sample (`wholeSamples(-N, dtMs)`), then `CorrelationPlan.correlateInto` against the unshifted reference. Identical traces peak at that sample. Both lags around zero are already `CrossCorrelationPlan` |

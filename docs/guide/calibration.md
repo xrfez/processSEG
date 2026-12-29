@@ -259,9 +259,10 @@ doAssert spread.rows == 1
 ## In a pipeline
 
 `calibrateOp(cal)` converts in a flow; `compile` refuses it after any op that changes
-amplitudes (scale, gain, clip, AGC, normalization, gain curve), so everything after it sees
-physical values. `plan.amplitudeUnits` tells a viewer how to label the output: recorded,
-calibrated (the per-row units of `resolveInto`) or relative (a gain op follows).
+amplitudes (scale, gain, clip, AGC, normalization, gain curve, deconvolution, whitening), so
+everything after it sees physical values. `plan.amplitudeUnits` tells a viewer how to label
+the output: recorded, calibrated (the per-row units of `resolveInto`) or relative (an op that
+changes amplitudes follows, or the flow whitens).
 
 ```nim
 import parseSEG, processSEG

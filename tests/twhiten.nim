@@ -394,13 +394,20 @@ proc contracts() =
       (whitenOp(Corners(f1: 0, f2: 0, f3: 60, f4: 90)), "both a low cut and a high cut"),
       (whitenOp(Corners(f1: 5, f2: 10, f3: Inf, f4: Inf)), "both a low cut and a high cut"),
       (whitenOp(Corners(f1: 5, f2: 10, f3: 60, f4: 251)), "above Nyquist"),
-      (whitenOp(Corners(f1: 5, f2: 10, f3: 10, f4: 60)), "a high cut needs"),
-      (whitenOp(Corners(f1: 5, f2: 10, f3: 10.001, f4: 60)), "impulse response is longer"),
+      (whitenOp(Corners(f1: 5, f2: 60, f3: 10, f4: 80)),
+        "needs f2 ≤ f3, got (f1: 5.0, f2: 60.0, f3: 10.0, f4: 80.0)"),
+      (whitenOp(Corners(f1: 5, f2: 10, f3: 10, f4: 60)),
+        "whitening in 6 bands needs f2 < f3, got 10.0 Hz for both"),
+      (whitenOp(Corners(f1: 5, f2: 10, f3: 10.001, f4: 60)),
+        "6 whitening bands are too many between f2 = 10.0 and f3 = 10.001 Hz"),
+      (whitenOp(Corners(f1: 5, f2: 5.0001, f3: 60, f4: 80)), "impulse response is longer"),
       (whitenOp(Band, windowMs = 0.1), "under 3 samples"),
       (whitenOp(Band, epsilon = NaN), "epsilon must be finite and positive")]:
     let invalid = initPipeline([scaleOp(2), bad])
     refuses(message, "op 1 (opWhiten): "): discard invalid.compile(float32, Dt, 2001)
     refuses(message, "op 1 (opWhiten): "): discard invalid.requiredMargin(Dt)
+
+  discard initWhitenPlan(float32, Corners(f1: 5, f2: 10, f3: 10, f4: 60), Dt, 2001, bands = 1)
 
   var raw = gather[float32](2, 20)
   let one = gather[float32](1, 20)
