@@ -24,10 +24,10 @@ type
   HeadingWhy* = enum
     ## Refusals and reservations can occur together.
     hfTooFew           ## Too few usable shots to judge the heading.
-    hfOneSided         ## The geometry cannot separate heading from a once-round term.
+    hfOneSided         ## The shots lie to one side, where a once-round term can turn the heading.
     hfScattered        ## The individual headings have insufficient agreement.
     hfDeadComponent    ## At least one shot was left out for a dead or nonfinite component.
-    hfAlongLine        ## A two-ended line gives a heading with an unmeasured sensitivity bias.
+    hfAlongLine        ## Bearings gather along one axis, so unequal X and Y turn it unseen.
     hfMirrored         ## The opposite handedness fits, and the requested handedness does not.
     hfPolarityMismatch ## The hydrophone and vertical do not reliably oppose on steep shots.
     hfAxisOnly         ## No hydrophone sense is usable. The result is an unoriented axis.
@@ -64,8 +64,8 @@ type
     vaUnknown, vaSplit, vaAgrees
 
   Geometry = object
-    span, amplitude, error, inflation: float64
-    alongLine: bool
+    span, amplitude, error, inflation, reach, concentration: float64
+    narrow: bool
 
 const
   # The 20-shot trials can lose one shot to trimming; the 40-shot trials have room.
@@ -78,6 +78,14 @@ const
   MaxSpread = 16.0
   # Wide but clustered layouts can also leave the intercept poorly determined.
   MaxInflation = 16.0
+  # Degrees the once-round term can move the mean, combined with two standard errors.
+  # Of 4000 synthetic level half circles 96 % pass; of 4000 with a tilt or a wrong node position
+  # at most 1 in 300 is answered more than 5° wrong without a reservation.
+  MaxReach = 3.9
+  # Length of the mean twice-round bearing vector: 0 all round, 1 on a line. It scales the turn
+  # from unequal sensitivities, which reaches 6.4° with Y at 0.8 of X. Of 3200 synthetic nodes with
+  # 40 shots all round none passes the limit; of 3200 on four parallel lines all do, from 0.64 up.
+  MaxConcentration = 0.5
   # Float32 samples perturb a clean principal direction by a few microdegrees.
   AngleRoundoff = 1e-5
 
@@ -256,12 +264,12 @@ func coverage(bearings: openArray[float64], period: float64): float64 =
   result = period - gap
 
 proc geometry(obs: openArray[Observation], c: Candidate, handed: Handedness): Geometry =
-  result = Geometry(span: NaN, amplitude: NaN, error: NaN, inflation: Inf)
+  result = Geometry(span: NaN, amplitude: NaN, error: NaN, inflation: Inf, reach: NaN)
   if c.kept.len > 0:
     let n = float64(c.kept.len)
     var bearings, axes: seq[float64] = @[]
     var cs, sn, residuals: seq[float64] = @[]
-    var sumC, sumS, sumR = 0.0
+    var sumC, sumS, sumC2, sumS2, sumR = 0.0
     for i in c.kept:
       let
         o = obs[i]
@@ -274,10 +282,13 @@ proc geometry(obs: openArray[Observation], c: Candidate, handed: Handedness): Ge
       residuals.add r
       sumC += cs[^1]
       sumS += sn[^1]
+      sumC2 += cos(degToRad(2 * o.azimuth))
+      sumS2 += sin(degToRad(2 * o.azimuth))
       sumR += r
     axes.sort()
     result.span = coverage(bearings, 360)
-    result.alongLine = coverage(axes, 180) <= MaxLineWidth
+    result.narrow = coverage(axes, 180) <= MaxLineWidth
+    result.concentration = hypot(sumC2, sumS2) / n
     let
       meanC = sumC / n
       meanS = sumS / n
@@ -293,7 +304,7 @@ proc geometry(obs: openArray[Observation], c: Candidate, handed: Handedness): Ge
       rc += residuals[i] * cs[i]
       rs += residuals[i] * sn[i]
     let det = cc * ss - sc * sc
-    if not result.alongLine and det > 1e-12 * n * n and c.kept.len > 3:
+    if not result.narrow and det > 1e-12 * n * n and c.kept.len > 3:
       let
         a = (ss * rc - sc * rs) / det
         b = (cc * rs - sc * rc) / det
@@ -302,6 +313,7 @@ proc geometry(obs: openArray[Observation], c: Candidate, handed: Handedness): Ge
       for i in 0..<cs.len:
         squares += (residuals[i] - a * cs[i] - b * sn[i]) ^ 2
       result.amplitude = hypot(a, b)
+      result.reach = result.amplitude * hypot(meanC, meanS)
       result.error = sqrt(squares / (n - 3) * leverage)
       result.inflation = n * leverage
 
@@ -378,7 +390,8 @@ proc fitHeading*(shots: openArray[ShotMotion], azimuthDeg, offsetM: openArray[fl
       result.why.incl hfScattered
     elif result.used < MinShots:
       result.why.incl hfTooFew
-    elif g.span < MinSpan or (not g.alongLine and g.inflation > MaxInflation):
+    elif g.span < MinSpan or (not g.narrow and
+        (g.inflation > MaxInflation or hypot(g.reach, 2 * g.error) > MaxReach)):
       result.why.incl hfOneSided
     elif mirrored:
       result.why.incl hfMirrored
@@ -386,7 +399,7 @@ proc fitHeading*(shots: openArray[ShotMotion], azimuthDeg, offsetM: openArray[fl
       result.headingDeg = picked.mean
       result.errorDeg = g.error
       result.onceRoundDeg = g.amplitude
-      if g.alongLine:
+      if g.concentration > MaxConcentration:
         result.why.incl hfAlongLine
       if otherFits:
         result.why.incl hfHandednessOpen
