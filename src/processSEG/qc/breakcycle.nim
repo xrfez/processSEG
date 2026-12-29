@@ -8,6 +8,7 @@ import ./firstbreak
 const
   MinNeighbours = 8 # Chosen for a local stack, not measured.
   NearShare = 0.3
+  SweepShare = 0.5  # A window moved further than half a period sits on another cycle.
 
 type
   CycleVerdict* = enum
@@ -138,6 +139,10 @@ proc checkCycles*[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
   ## recognise alike waves with local residual jumps as `cvLate`: the residual, less
   ## the lag at which the wave fits best, is more than 0.3 of a period from the local median.
   ##
+  ## Alignment searches up to half the period of the stack cut at the picks,
+  ## within `maxLagMs`. If that stack has no period, alignment uses the full
+  ## `maxLagMs`, as the verdict search always does.
+  ##
   ## Fewer than eight usable neighbours give `cvUnsure`. Eight is a heuristic
   ## choice. A run joins consecutive places in `order` with the
   ## same `cvOther`, `cvOpposite` or `cvLate`, skipping `cvNone` within the span.
@@ -146,8 +151,8 @@ proc checkCycles*[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
   ## escape the check. Where about half the picks are on each cycle, the half named
   ## can be the earlier one. Where the breaks step by nearly the half width of a guided
   ## search window, its edge cuts the picks and right ones are named. A stronger
-  ## arrival crossing the first can change the verdicts. A real delay and a whole
-  ## lost cycle look the same. Synthetic data only.
+  ## arrival crossing the first within the window can still cause right picks to
+  ## be named. A real delay and a whole lost cycle look the same.
   ##
   ## Raises `ValueError` for mismatched row counts, repeated or out-of-range
   ## rows in `order`, or invalid parameters. After a raise `dst` holds no valid
@@ -213,6 +218,18 @@ proc checkCycles*[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
       if k >= reach: update(k - reach, -1)
       if k + reach < order.high: update(k + reach + 1, 1)
 
+    template stackAll() =
+      for j in 0..<width: dst.stack[j] = 0
+      for k, r in order:
+        if window(k).gain > 0:
+          accumulate(b.row(r), window(k).start, window(k).gain, localStack)
+
+    # Swept further than half a period from the picks, a whole stretch of windows can
+    # settle together on a later arrival that crosses the first.
+    stackAll()
+    let pickPeriod = periodOf(localStack)
+    let sweepLag = if pickPeriod > 0: min(lag, int(SweepShare * float64(pickPeriod))) else: lag
+
     # The sweeps update each trace in order. Center the shifts on their median
     # after each sweep so the stack stays anchored to the prevalent cycle.
     for sweep in 1..4:
@@ -223,7 +240,8 @@ proc checkCycles*[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
           let stackGain = gainOf(localStack, 0, width)
           var best = -Inf
           var start = window(k).base
-          for c in max(0, window(k).base - lag) .. min(window(k).limit, window(k).base + lag):
+          for c in max(0, window(k).base - sweepLag) ..
+              min(window(k).limit, window(k).base + sweepLag):
             let score = correlation(b.row(r), c, localStack, stackGain)
             if score > best:
               best = score
@@ -251,10 +269,7 @@ proc checkCycles*[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
               gainOf(b.row(r), c, width)
             else: 0.0
 
-    for j in 0..<width: dst.stack[j] = 0
-    for k, r in order:
-      if window(k).gain > 0:
-        accumulate(b.row(r), window(k).start, window(k).gain, localStack)
+    stackAll()
     let period = periodOf(localStack)
     if period > 0:
       dst.periodMs = float64(period) * dt

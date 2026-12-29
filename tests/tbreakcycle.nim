@@ -5,6 +5,8 @@
 ## every shift, one sweep, shifts not centred, no margin or near limit on an upside
 ## down wave, the line's median for the local one, an unknown trace start left NaN,
 ## and a run that goes on past a trace that cannot be judged.
+## Removing the half-period sweep cap names too many right picks where arrivals
+## cross. Using zero lag when the picks' stack has no period loses the verdicts.
 
 import std/[assertions, math]
 import processSEG
@@ -66,6 +68,34 @@ proc main*() =
     doAssert dst.verdict.len == 60 and dst.runs.len == 0, "clean record dimensions"
     for v in dst.verdict: doAssert v == cvSame, "clean record is cvSame"
     doAssert abs(dst.periodMs - 1000 / 27) < 6, "stack period"
+
+  block crossingArrival:
+    let s = scene[float32]()
+    let b = rowBlock(s.samples)
+    for r in s.order:
+      let onset = float64(s.picks[r].col) * Dt
+      b.row(r).addOnset(Dt, onset + float64(r), 27, amp = 1.5, decayMs = 65)
+    s.check(dst)
+    var other = 0
+    for v in dst.verdict:
+      if v == cvOther: inc other
+    doAssert other <= 5, "crossing arrival names " & $other & " right picks"
+
+  block noPeriodAtPicks:
+    var s = scene[float32]()
+    s.samples = zeros[float32](s.order.len, Cols)
+    let b = rowBlock(s.samples)
+    for r in s.order:
+      let onset = float64(s.picks[r].col) * Dt
+      b.row(r).addOnset(Dt, onset, 20, decayMs = 65)
+      let shift = [0, 20, 0, -20][r mod 4]
+      s.picks[r].timeMs += float64(shift)
+      s.picks[r].col += shift div int(Dt)
+    s.check(dst)
+    var counts: array[CycleVerdict, int]
+    for v in dst.verdict: inc counts[v]
+    doAssert counts[cvSame] == 30 and counts[cvOther] == 30,
+      "at-picks stack without a period needs full sweep lag: " & $counts
 
   block halfCycle:
     var s = scene[float32](shifted = HalfCycle)

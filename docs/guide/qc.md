@@ -277,7 +277,9 @@ contribute when it has a usable waveform. The check leaves every pick and confid
 The check compares each pick's wave with a stack of its neighbours, each cut at its
 own pick. The default reach is 15 places on either side. The default window spans 20 ms
 before the pick and 60 ms from the pick forward, and the default search is within 45 ms
-in either direction. Fewer than eight usable neighbours give `cvUnsure` (eight is a
+in either direction. Alignment searches at most half the period of the stack cut at
+the picks, within that search limit. If the stack at the picks has no period, alignment
+uses the full search limit, as the verdict search always does. Fewer than eight usable neighbours give `cvUnsure` (eight is a
 heuristic threshold). A dead or failed row, a missing
 pick, or a row outside the order or mask gives `cvNone`. A window outside the live samples,
 a constant window or one with non-finite samples gives `cvUnsure`.
@@ -337,8 +339,8 @@ for order in stationLines(line, point, mask):
 doAssert named == @[27, 25, 23, 21]     # in station order
 ```
 
-Synthetic data only. Most picks may be late together, half a line on another cycle can
-escape the check, and a stronger arrival crossing the first can change verdicts. Where about
+Most picks may be late together, and half a line on another cycle can escape the check.
+Where a stronger arrival crosses the first within the window, right picks can still be named. Where about
 half the picks are on each cycle, the half named can be the earlier one. Where the breaks step
 by nearly the half width of a guided search window (`beforeMs`, `afterMs`), the window's edge
 cuts the picks at the step, and right picks are then named.
