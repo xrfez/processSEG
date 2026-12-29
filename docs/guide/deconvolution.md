@@ -193,3 +193,43 @@ apply to a zoom window. Other rows of the same count are not detected. Decode `r
 samples before the first displayed sample (or as many as exist at the true trace start), set
 `ChunkMeta.firstSample` to the decoded start, apply, then discard the leading context. No
 trailing context is required.
+
+## Spectral whitening
+
+Use whitening on correlated vibroseis data to level the spectrum while keeping the
+zero-phase wavelet centred. Use predictive deconvolution to shorten a minimum-phase
+impulsive wavelet or suppress predictable ringing. The measurements below use
+synthetic traces.
+
+`whitenOp` needs a band with both cuts and no corner above Nyquist. It splits the
+passband into complementary cosine-squared filters, applies a centred RMS AGC to each
+one, then sums them. The result has a relative amplitude scale. Use the frequencies
+that carry useful signal. In a synthetic narrowing trace, the late 12–68 Hz range
+fell from 19.2 to 2.1 dB. A 110 Hz interference tone started 18.4 dB below the
+40 Hz signal. With an upper stop at 76 Hz it fell to 71.4 dB below the signal.
+Widening the upper stop to 140 Hz brought that same tone to 16.1 dB above it.
+
+For zooms, include the plan's margin on each side. The AGC gain floor depends on the
+band's RMS across the decoded trace, so a strong event farther away can still affect
+the whole-trace result.
+
+```nim
+import parseSEG, processSEG
+
+const
+  dtMs = 2.0
+  samples = 2001
+let keys = [TraceKeys(status: tsLive, t0Ms: 0)]
+let counts = [samples]
+let meta = initChunkMeta(rowsOf(keys, counts), dtMs)
+var data = newSeq[float32](samples)
+data.addRicker(dtMs, 900, 35, amp = 1)
+data.addRicker(dtMs, 2200, 24, amp = 0.1)
+let band = Corners(f1: 6, f2: 12, f3: 68, f4: 76)
+let flow = initPipeline([whitenOp(band)])
+let plan = flow.compile(float32, dtMs, samples)
+var ws = initWorkspace()
+ws.reserve(plan)
+plan.apply(rowBlock(data, 1, samples), meta, ws)
+echo plan.amplitudeUnits  # relative
+```

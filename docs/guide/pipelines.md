@@ -131,9 +131,18 @@ at the input of the deconvolution step. Keep the row order and sample interval. 
 leading context. This path also gives you the per-row design evidence. See the
 [predictive deconvolution guide](deconvolution.md).
 
+## Spectral whitening
+
+`whitenOp(band, bands = 6, windowMs = 500.0, epsilon = 0.01)` applies complementary
+zero-phase band-passes with a centred RMS AGC in each band and sums the results.
+Supply all four corners in Hz. The flow reports relative amplitudes and keeps dead,
+auxiliary and failed rows as they arrived. Whitening adds its longest filter
+margin and half the AGC window to the context needed for a zoom. See
+[the whitening example](deconvolution.md#spectral-whitening).
+
 ## Zoom windows
 
-Filters, geophone correction and AGC need context beyond the samples on screen.
+Filters, geophone correction, whitening and AGC need context beyond the samples on screen.
 `requiredMargin` gives the total context in samples on each side, and `decodeWindow`
 widens the shown range by it, clamped to the trace. The
 `Pipeline` gives the margin without compiling, so you can size the decode before building

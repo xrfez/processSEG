@@ -535,3 +535,30 @@ run takes the best of seven timings. The table gives the median and range across
 | `deconvolve`, 1 thread | 60.65 | 48.74–72.71 |
 | `deconOp`, 1 thread | 53.26 | 49.19–70.20 |
 | `deconOp`, 4 workers | 19.09 | 16.75–38.97 |
+
+### Spectral whitening
+
+2026-12-29, AMD Ryzen 9 3950X (32 threads), Linux/amd64, Nim 2.4.4, GCC 12.2.0.
+Built with `-d:danger --opt:speed --parallelBuild:1` and `-march=x86-64-v3`.
+Three sequential runs took 9.53–16.56 s each. The 1-, 5- and 15-minute load
+averages at the run boundaries were 92.70–96.06, 87.95–88.84 and 67.43–68.50.
+
+`bdecon.nim` times `whitenOp` on synthetic float32 traces at 2 ms, with band
+corners at 6, 12, 68 and 76 Hz and a 500 ms RMS AGC per band. Each run reports
+the best of seven trials. The table gives the median and range across runs.
+The timings exclude input resets, plan compilation and pool startup.
+
+| Workload | Median | Range |
+|---|---:|---:|
+| 2,001 samples, 1 band | 24.26 µs/trace | 24.10–28.00 µs/trace |
+| 2,001 samples, 3 bands | 79.10 µs/trace | 77.03–94.28 µs/trace |
+| 2,001 samples, 6 bands | 149.35 µs/trace | 146.45–155.16 µs/trace |
+| 2,001 samples, 12 bands | 323.51 µs/trace | 317.99–323.61 µs/trace |
+| 2,000 × 3,000, 6 bands, 1 thread | 431.17 ms/panel | 380.84–517.25 ms/panel |
+| 2,000 × 3,000, 6 bands, 4 workers | 123.14 ms/panel | 110.53–125.05 ms/panel |
+
+With common padding and a shared FFT grid, one forward transform could serve all six
+bands. This would save five of the six forward transforms, reducing the total from
+12 to 7 per trace while keeping six inverse FFTs and six AGCs. `FilterPlan.applyFilter`
+handles padding and both transforms internally, with no spectrum to reuse through its
+current API.
