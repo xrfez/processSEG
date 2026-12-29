@@ -82,37 +82,44 @@ XPS 231 (by FFID 231, traces by channel): 282 expected, 282 present (282 live), 
 …
   first breaks confident=161 line-chosen=24 moved=24 verdict=lvEarlier SNR=10.41 dB rows=185
 …
-Records=251 matched=251 traces=71284 present=70782 expected-in-matched=70782
+Records=251 matched=251 traces=71284 present=70782 expected-in-matched=70782 unknown negative-channel auxiliary=502
 Missing records: @[]
-Unknown negative-channel auxiliary=502 point-only header conflicts using FFID/channel=70782
+Header source points unlike the survey's, joined by record and channel: 251 of 251 records, all of them, as in record 231: header 32, survey 701
+…
 Station joins by record number=70782
+…
 First breaks confident=42095 line-chosen=4442 moved=3974
+  Confidence is not accuracy: the default picker runs without a guide here. Check picks by eye; SNR and the worst records rest on them.
+…
 dead traces=0
+…
 weak traces=5
 noisy traces=2401
-Header position comparison unavailable (coordinates or length units absent)
+Header positions: none to compare (absent, or given as angles)
 …
 Bin 2/1218 planned=1 live=1 delta=0
 …
-Fold planned=70782 live=70782 differing bins=0 outside=0/0 no position=0/0 grid=25x1281 along/across=12.506098512337/25.151789200815 azimuth=81.514429236919 origin=(686263.284682472236, 3838588.754972676281)
+Fold planned=70782 live=70782 differing bins=0 outside=0/0 no position=0/0 grid=25x1281 along/across=12.506098512337/25.151789200815 azimuth=81.514429236919 origin=(686263.284682472236, 3838588.754972676281) unit not stated (metres assumed, as the other file states)
 Worst records by measurable SNR
   record 456 SNR=1.07 dB
   record 280 SNR=4.77 dB
   record 385 SNR=5.62 dB
   record 277 SNR=5.70 dB
   record 334 SNR=5.94 dB
-Elapsed 15035 ms
+Elapsed 15953 ms
 ```
 
 On an AMD Ryzen 9 3950X with Nim 2.4.4 and `-d:release`, the Linux process took
-15.054 s wall time and peaked at 458,396 KiB RSS, measured with the operating
-system's child-process resource usage. All 2,401
-high-RMS flags fell within 25 channels of nominal source channel 141.
+15.978 s wall time and peaked at 458,864 KiB RSS, measured with the operating
+system's child-process resource usage. The machine was busy with other work:
+five runs took between 13.4 and 27.3 s. All 2,401
+high-RMS flags fell within 12 channels of nominal source channel 141.
 Near-source energy can raise whole-trace RMS. There were five weak flags and
 no dead traces. The record line gave 4,442 doubtful picks a choice, moving
 3,974 times, and found competing fits on 80 records. The SNR compares the
 windows around the resulting positive-confidence picks. Its lowest five
-records are starting points for review.
+records are starting points for review. Both rest on the picks, which the
+[eye check](#first-breaks-by-eye) below found poor.
 
 An independent read of the SEG-Y and the survey files found 251 distinct FFIDs
 (231 through 481), 284 headers per FFID, and 502 traces with identification
@@ -135,9 +142,11 @@ for live fold.
 
 All 70,782 seismic headers have an energy-source point that differs from the
 XPS station point. `joinStations` regards the point alone as a partial station
-and returns a conflict. The example counts the conflicts and uses the FFID
-and channel association for survey geometry. The source and receiver XY bytes
-are zero throughout the SEG-Y. They give no way to compare grid units, detect
+and returns a conflict. The example says in one line that all 251 records differ
+and joins them by FFID and channel. The source and receiver XY bytes
+are zero throughout the SEG-Y. The survey files state no length unit; the
+binary header of the SEG-Y says metres, which the report assumes for the grid.
+The zero positions give no way to compare grid units, detect
 a common translation, or validate the survey positions independently. The
 two channel −1 rows at the start of each shot have unknown status in
 `TraceKeys`. Its channel key also comes back missing. The example reads the

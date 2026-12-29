@@ -126,8 +126,8 @@ proc nimSources(dir: string): seq[string] =
     result.add nimSources(d)
 
 task fmt, "Format codebase via nimpretty":
-  ## Formats every source, test and bench file in place.
-  for dir in ["src", "tests", "bench"]:
+  ## Formats every source, test, bench and example file in place.
+  for dir in ["src", "tests", "bench", "examples"]:
     if dirExists(dir):
       for f in nimSources(dir):
         exec "nimpretty --indent:2 --maxLineLen:100 " & quoteShell(f)

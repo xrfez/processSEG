@@ -57,10 +57,10 @@ jobs:
       # nimpretty has no check mode: format to a copy and fail on any diff.
       - name: Verify code formatting
         run: |
-          # Every .nim file in src/, tests/ and bench/, subdirectories included.
+          # Every .nim file in src/, tests/, bench/ and examples/, subdirectories included.
           shopt -s globstar nullglob
           status=0
-          for f in src/**/*.nim tests/**/*.nim bench/**/*.nim; do
+          for f in src/**/*.nim tests/**/*.nim bench/**/*.nim examples/**/*.nim; do
             out="$RUNNER_TEMP/fmt/$f"
             mkdir -p "$(dirname "$out")"
             nimpretty --indent:2 --maxLineLen:100 --out:"$out" "$f"
