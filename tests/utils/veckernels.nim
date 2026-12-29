@@ -4,6 +4,7 @@
 import processSEG
 import processSEG/decon/predictive
 import processSEG/velocity/semblance
+import processSEG/nodes/frame
 import synth, veccorrelate, vecsignature
 
 template wrap(name, kernel: untyped, T: typedesc, args: varargs[untyped]) =
@@ -263,7 +264,24 @@ proc deconOnce(T: typedesc) =
   plan.deconvolve(b, meta, ws)
   echo g.data[0, n - 1]
 
+proc vec_rotate_f32(r: Rotation, x, y, z: var openArray[float32]) {.
+    exportc: "vec_rotate_f32", noinline.} =
+  r.rotate(x, y, z)
+
+proc vec_rotate_f64(r: Rotation, x, y, z: var openArray[float64]) {.
+    exportc: "vec_rotate_f64", noinline.} =
+  r.rotate(x, y, z)
+
+proc rotateOnce(T: typedesc) =
+  var x, y, z = newSeq[T](1000)
+  x[1] = 1
+  when T is float32: vec_rotate_f32(initRotation(30, 2, 3), x, y, z)
+  else: vec_rotate_f64(initRotation(30, 2, 3), x, y, z)
+  echo x[1], y[1], z[1]
+
 when isMainModule:
+  rotateOnce(float32)
+  rotateOnce(float64)
   deconOnce(float32)
   deconOnce(float64)
   fkOnce()

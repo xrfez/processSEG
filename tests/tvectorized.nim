@@ -61,7 +61,9 @@ const
     # Vibroseis record stacks: vertical and diversity.
     "addVertical", "addWeighted",
     # Semblance: Σx and Σx² of the corrected traces.
-    "addTrace"]
+    "addTrace",
+    # Bottom-node rotation: three rows through one 3 x 3 matrix.
+    "rotateKernel"]
   # Non-generic kernels: their symbols carry their own module (and GCC clones
   # such as `.constprop.0` count too).
   moduleKernels = [
