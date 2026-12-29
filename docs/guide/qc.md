@@ -248,20 +248,26 @@ guided window (400 traces, default windows):
 | `pmCoppens` | 0.6 | 1.0 | 1.4 | 1.7 |
 | `pmCoppens`, 8–60 Hz | 2.8 | 3.6 | 9.7 | 10.7 |
 
-With a weak first swing, 0.35 to 0.4 of the strong one and 20 ms before it, followed
-about half a period later by a strong one, `pmCoppens` can take the strong swing as
-the noise grows, and `pmStaLta` with a long window nearly always does, late by about
-half a period. Those picks can look steadier from trace to trace than the energy
-ratio's; steadiness does not show that a pick is on the first movement. Measured in a
-guided window of 40 ms either side, `windowMs` 40, noise as a share of the strong
-swing, the share of synthetic traces on the strong swing is 0 to 1 % (energy ratio),
-1 to 5 % (Coppens) and 99 % (STA/LTA) at 5 % noise, and 12 to 21 %, 58 to 70 % and
-97 to 98 % at 10 %.
-
 (Coppens with the band-pass jumps a cycle at 13 %.) Along a spread whose SNR falls with
 offset the band-passed picks therefore lag a few samples more at the far traces: harmless
 for geometry QC, a bias for a velocity read from their slope. Filter only when the noise
 needs it, and compare picks of like SNR.
+
+**A weak first swing: keep `pmEnergyRatio`.** Where a weak first swing is followed half a
+period later by a strong one, `pmCoppens` can take the strong swing as the noise grows, and
+`pmStaLta` with a `windowMs` of 40 nearly always does, late by about half a period. Those
+picks can look steadier from trace to trace than the energy ratio's; steadiness does not
+show that a pick is on the first movement. Share of synthetic traces picked on the strong
+swing (12 to 32 ms after the onset), for a first swing of 0.35 to 0.4 of the strong one and
+20 ms before it, in a guided window of 40 ms either side with `windowMs` 40:
+
+| noise (RMS), of the strong swing's amplitude before its decay | 5 % | 10 % |
+|---|---|---|
+| `pmEnergyRatio` | 0 to 1 % | 12 to 21 % |
+| `pmCoppens` | 1 to 5 % | 58 to 70 % |
+| `pmStaLta` | 99 % | 97 to 98 % |
+
+With the default `windowMs` of 20 `pmStaLta` takes it less often: 4 to 17 % and 45 to 67 %.
 
 **Windows, zooms and threads.** With a search window (fixed or guided), `pmStaLta` and
 `pmEnergyRatio` read and band-pass only the stretch of each trace their picks depend on:

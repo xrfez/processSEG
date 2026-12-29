@@ -44,9 +44,9 @@
 ##
 ## With a weak first swing followed about half a period later by a strong one,
 ## `pmCoppens` can take the strong swing as the noise grows, and `pmStaLta`
-## with a long window nearly always does, late by about half a period. Those
-## picks can look steadier from trace to trace than the energy ratio's;
-## steadiness does not show that a pick is on the first movement.
+## with a `windowMs` of 40 nearly always does, late by about half a period;
+## the default `pmEnergyRatio` does so least. Picks that look steady from
+## trace to trace are not shown to be on the first movement.
 ##
 ## The ratios' denominators get `1e-6` of the mean energy of the samples
 ## read (below), so a zero (muted) stretch does not divide by zero. A pick

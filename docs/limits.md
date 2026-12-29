@@ -24,9 +24,9 @@
 - A confident first-break pick can sit on another cycle than its neighbours: the confidence
   measures the SNR at the pick, not agreement along the line. `checkCycles` looks for such picks.
 - With a weak first swing followed about half a period later by a strong one, `pmCoppens`
-  can take the strong swing as the noise grows, and `pmStaLta` with a long window nearly
-  always does, late by about half a period. Those picks can look steadier from trace to
-  trace than the energy ratio's; steadiness does not show that a pick is on the first movement.
+  can take the strong swing as the noise grows, and `pmStaLta` with a `windowMs` of 40 nearly
+  always does, late by about half a period; the default `pmEnergyRatio` does so least. Picks
+  that look steady from trace to trace are not shown to be on the first movement.
 - The search for the earlier onset misses an arrival less than about 40 ms before a stronger
   one, near the noise, with a strong event in the noise just before it (an event inside the
   search window may itself be returned as the onset), or within 30 ms of the first non-zero
