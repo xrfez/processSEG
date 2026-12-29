@@ -1,6 +1,7 @@
 ## API review: a viewer loop written from the docs only (docs/integration.md,
 ## the module doc comments and parseSEG's prefetch docs).
 ## Without the whitening export, initWhitenPlan was undeclared.
+## Without the heading export, the node example failed with undeclared ShotMotion.
 
 import std/[assertions, math, os, strutils]
 import parseSEG, processSEG
@@ -211,6 +212,28 @@ proc main*() =
       if ampRaw[k] > ampRaw[kr]: kr = k
     echo "spectrum peak processed=", sp.binHz(kp), " Hz raw=", sp.binHz(kr), " Hz"
     doAssert sp.binHz(kp) in 4.0 .. 80.0 and sp.binHz(kr) in 4.0 .. 80.0
+
+  # "Node components": calibrated shots yield a heading for the user's rotation.
+  block node_heading:
+    var motions: seq[ShotMotion] = @[]
+    var bearings, offsets: seq[float64] = @[]
+    for i in 0..<24:
+      let
+        bearing = float64(i) * 15
+        angle = degToRad(bearing - 61)
+      var x, y, z, pressure: array[33, float32]
+      for j in 0..<x.len:
+        let pulse = float32(ricker(j.float64 * 2 - 24, 30))
+        x[j] = pulse * float32(cos(angle))
+        y[j] = pulse * float32(sin(angle))
+        z[j] = pulse
+        pressure[j] = -pulse
+      motions.add motionOf(x, y, z, pressure, dtMs = 2, t0Ms = 0, arrivalMs = 22)
+      bearings.add bearing
+      offsets.add 70
+    let fit = fitHeading(motions, bearings, offsets, depthM = 100)
+    doAssert fit.why == {} and abs(fit.headingDeg - 61) < 1e-5
+    doAssert abs(initRotation(fit.headingDeg).matrix[0][0] - cos(degToRad(61.0))) < 1e-5
 
   # "Node components": one node's three rows, rotated for one shot.
   block node_components:

@@ -367,8 +367,15 @@ flow[2].agc.windowMs = 300                # a slider moved: edit the op, recompi
 ## Node components
 
 A bottom node's X, Y and Z traces can be shown as north, east, down or as radial,
-transverse, down ([guide](guide/nodes.md)). Only do this when the user asks, with an
-orientation they state.
+transverse, down ([guide](guide/nodes.md)). Rotate when the user asks, with the
+orientation they choose.
+
+For a [heading estimate](guide/nodes.md#estimating-the-heading-from-first-arrivals),
+call `motionOf` on each calibrated shot with the picked arrival and optional pressure.
+Keep its `ShotMotion` and matching source-to-node bearing and offset across chunks,
+then call `fitHeading` for the node. Show `why`, `used`, `leftOut`, `steepShots`,
+the standard error and any second heading. Let the user compare those bearings with
+the stated one and choose which orientation to apply.
 
 1. Put the three rows of a node in one block: a group split across two chunks lacks
    components and becomes NaN.

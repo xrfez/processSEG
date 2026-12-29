@@ -128,3 +128,71 @@ applied already: then do not apply it again.
   all three.
 
 So far this has been checked on synthetic data only.
+
+## Estimating the heading from first arrivals
+
+Calibrate the X, Y and Z components and the hydrophone before estimating. For each shot, give
+`motionOf` the three motion traces, the pressure trace (or `[]`), their common start and
+sample interval, and the picked arrival time in ms. Its default window starts 12 ms before
+the arrival and ends 34 ms after it. A window outside any supplied trace, or a constant
+or nonfinite component in the window, makes the shot unusable. Keep the small `ShotMotion`
+values across chunks and pass them to `fitHeading` with matching source-to-node bearings
+clockwise from grid north, horizontal offsets and water depth in metres. The fit uses
+the horizontal principal direction and takes outward motion to oppose the recorded
+pressure swing. It drops shot headings beyond three robust sigmas. Synthetic tests
+use offsets of one to eight water depths, plus closer shots for the polarity check.
+
+Compare the estimated heading with the stated heading in the same grid frame. If the
+fit returns two bearings, use independent evidence such as the stated orientation or a
+tap test to choose between them. Apply the chosen bearing only when you want to rotate.
+This example uses synthetic first motions and a stated grid heading of 34°.
+
+```nim
+import std/math
+import processSEG
+
+let statedDeg = 34.0
+var shots: seq[ShotMotion] = @[]
+var bearings, offsets: seq[float64] = @[]
+for i in 0..<32:
+  let bearing = 360.0 * float64(i) / 32
+  let angle = degToRad(bearing - statedDeg)
+  var x, y, z, p: array[41, float32]
+  for j in 0..<x.len:
+    let pulse = float32(ricker(2.0 * float64(j) - 46, 30))
+    x[j] = pulse * float32(cos(angle))
+    y[j] = pulse * float32(sin(angle))
+    z[j] = pulse
+    p[j] = -pulse
+  shots.add motionOf(x, y, z, p, dtMs = 2, t0Ms = 0, arrivalMs = 40)
+  bearings.add bearing
+  offsets.add 75.0
+
+let fit = fitHeading(shots, bearings, offsets, depthM = 100)
+doAssert fit.why == {}
+let differenceDeg = abs(floorMod(fit.headingDeg - statedDeg + 180, 360) - 180)
+doAssert differenceDeg < 0.01
+let chosenDeg = fit.headingDeg
+let turn = initRotation(chosenDeg)
+doAssert abs(turn.matrix[0][0] - cos(degToRad(statedDeg))) < 0.001
+```
+
+- A refused fit has a NaN heading. `hfTooFew`, `hfOneSided` and `hfScattered` report too
+  few usable shots, insufficient bearing coverage and poor agreement. `hfDeadComponent`
+  says one or more shots had a constant or nonfinite component. Check `used` and `leftOut`.
+- `hfMirrored` means the opposite handedness fits. One reversed horizontal and a
+  left-handed set have the same signature. If that frame is appropriate, fit again with
+  the other `HeadingParams.handed` and use the same handedness in `initRotation`.
+  `hfHandednessOpen` says the fitted shots leave both frames possible.
+- On shots nearer than the water depth, pressure and vertical motion should oppose.
+  `hfPolarityMismatch` gives both headings when they fail that check. With fewer than
+  eight usable steep shots for the check, `hfFewSteep` says that the sign rests on the
+  hydrophone alone. `hfAxisOnly` gives both bearings when there is no usable hydrophone sense.
+- Reversing both horizontals, or reversing both pressure and vertical, gives a heading
+  180° wrong with apparently good evidence. A stated heading or a tap test can expose
+  either reversal.
+- `errorDeg` is the standard error from scatter with a cosine and sine of bearing left
+  free. It excludes systematic bias from tilt, receiver position and sensitivity.
+  A two-ended line still yields a bearing with `hfAlongLine`. Its error is undefined
+  because the geometry cannot separate a once-round term, and unequal horizontal
+  sensitivities can turn the result.

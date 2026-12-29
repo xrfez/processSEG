@@ -2,6 +2,7 @@
 ## Seen fail: removing the breakrule export made RuleGeometry undeclared.
 ## Without the measuregrid export, LonLat was undeclared.
 ## Without the whitening export, WhitenPlan was undeclared.
+## Without the heading export, ShotMotion was undeclared.
 
 import std/assertions
 {.warning[UnusedImport]: off.}
@@ -37,5 +38,10 @@ proc main*() =
     let flow = initPipeline([whitenOp(band)])
     doAssert plan.requiredMargin == flow.requiredMargin(2)
     doAssert plan.workspaceSize == flow.compile(float32, 2, 2001).workspaceSize
+
+  block node_heading:
+    let motion: ShotMotion = motionOf([0.0], [0.0], [0.0], [], 2, 0, 0)
+    let fit: HeadingFit = fitHeading([motion], [0.0], [100.0], 100)
+    doAssert motion.why == smWindowOutside and fit.why == {hfTooFew}
 
 when isMainModule: main()
