@@ -20,7 +20,10 @@
 ## fails when that STACK is named in `unused`. A blank DESCALING_FACTOR or
 ## STACK fails when only spaces count as text. A SEG-Y value unit of V or mV
 ## fails when a V or mV constant of another size replaces it and the value
-## unit is left out of `unused`.
+## unit is left out of `unused`. A SEG-2 factor -1 with STACK 4 fails when
+## STACK is named in `unused` only for usable factors. A SEG-Y value unit mV
+## beside a 2 mV constant fails when the disagreement check is skipped for
+## mV beside mV.
 
 import std/[assertions, importutils, math, monotimes, options, os, random, strutils, times]
 import parseSEG, processSEG
@@ -253,7 +256,8 @@ proc main*() =
       (SegyCase(valueUnit: 3, mantissa: 1, units: 2), soVolts, @[valueUnit]),
       (SegyCase(valueUnit: 3, mantissa: 1, exponent: -3, units: 2), soVolts, @[]),
       (SegyCase(valueUnit: 2, mantissa: 1, units: 3), soVolts, @[valueUnit]),
-      (SegyCase(valueUnit: 2, mantissa: 1, units: 2), soVolts, @[])]
+      (SegyCase(valueUnit: 2, mantissa: 1, units: 2), soVolts, @[]),
+      (SegyCase(valueUnit: 3, mantissa: 2, units: 3), soVolts, @[valueUnit])]
     let path = getTempDir() / "processseg_scale_outcomes.sgy"
     for revision in [SegyRevision(major: 0), SegyRevision(major: 2)]:
       var w = openSeismicWriter(path, SegyOutputOptions(revision: revision))
@@ -595,7 +599,8 @@ proc main*() =
       ("", "4 shots", soNothing, @[]),
       ("   ", "", soNothing, @[]),
       ("0.5", "   ", soVolts, @[]),
-      ("  ", "8", soNothing, @[])]
+      ("  ", "8", soNothing, @[]),
+      ("-1", "4", soUnusable, @["trace.DESCALING_FACTOR", "trace.STACK"])]
     fdb.traceCount = uint16(cases.len)
     var w = openSeg2Writer(path, fdb)
     for (factor, stack, _, _) in cases:

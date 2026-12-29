@@ -174,9 +174,10 @@ Each group has a `ScaleOutcome`. Display `$g.outcome` with the details for that 
 For `soVolts` with a descale of exactly 1, say “1 V per count, as the file states”.
 For any outcome with entries in `g.unused`, show them as “not used” alongside their values
 from `g.fields`. For SEG-2 text where the numeric report shows `none`, the raw string is
-available through parseSEG's `findTraceField`. Traces with different texts form one group, so
-`findTraceField` on `g.first` speaks for that trace; ask `scaleReport(t..t)` and the field of
-each trace to see them all. Sum `g.count` by outcome for traces that
+available through parseSEG's `findTraceField`. Traces with different texts can share a group when
+their numeric fields and interpretation are the same; two text factors with STACK 4 and 8 give
+two groups. `findTraceField` on `g.first` speaks for that trace alone; ask `scaleReport(t..t)` and
+the field of each trace to see them all. Sum `g.count` by outcome for traces that
 differ. To inspect one trace, use `f.scaleReport(t..t)`.
 
 The outcome describes the file alone. `RowCalibration.descaleFrom`,
