@@ -1,5 +1,5 @@
 ## Draws a grayscale PNG of a stacked section, with CDP numbers and time in ms.
-import std/[algorithm, math]
+import std/[algorithm, math, os]
 import parseSEG, processSEG
 
 const
@@ -51,29 +51,42 @@ proc label(raw: var string; x, y: int; number: int) =
         if ((Digits[ord(c) - ord('0')] shr ((4 - dy) * 3 + 2 - dx)) and 1) != 0:
           raw[(y + dy) * (Width + 1) + 1 + x + 4 * i + dx] = '\0'
 
+proc cellAverage(section: StackResult[float32]; x, y, bins, samples: int): float32 =
+  let i0 = x * (bins - 1) div max(1, PlotWidth - 1)
+  let j0 = y * (samples - 1) div max(1, PlotHeight - 1)
+  let i1 = min(bins, (x + 1) * (bins - 1) div max(1, PlotWidth - 1))
+  let j1 = min(samples, (y + 1) * (samples - 1) div max(1, PlotHeight - 1))
+  var (sum, n) = (0.0, 0)
+  for i in i0..<max(i0 + 1, i1):
+    for j in j0..<max(j0 + 1, j1):
+      let v = section.data[i, j]
+      if section.fold[i, j] > 0 and abs(v) < Inf:
+        sum += v.float64
+        inc n
+  if n == 0: NaN else: (sum / n.float64).float32
+
 proc writePicture*(path: string; section: StackResult[float32]): float32 =
   ## Writes the PNG and returns its symmetric 99th-percentile display clip.
+  ## Each pixel is the mean of the samples it covers, so a long trace does not alias.
   let (bins, samples) = (section.data.shape[0], section.data.shape[1])
   var raw = newString(Height * (Width + 1))
   template pixel(x, y: int): untyped = raw[(y) * (Width + 1) + 1 + (x)]
-  var amplitudes = newSeqOfCap[float32](PlotWidth * PlotHeight)
+  var shown = newSeq[float32](PlotWidth * PlotHeight)
+  var amplitudes = newSeqOfCap[float32](shown.len)
   for y in 0..<Height:
     for x in 0..<Width: pixel(x, y) = '\xff'
   for y in 0..<PlotHeight:
-    let j = y * (samples - 1) div (PlotHeight - 1)
     for x in 0..<PlotWidth:
-      let i = x * (bins - 1) div (PlotWidth - 1)
-      let v = section.data[i, j]
-      if section.fold[i, j] > 0 and abs(v) < Inf: amplitudes.add abs(v)
+      let v = cellAverage(section, x, y, bins, samples)
+      shown[y * PlotWidth + x] = v
+      if abs(v) < Inf: amplitudes.add abs(v)
   amplitudes.sort()
   result = if amplitudes.len == 0: 1'f32 else: max(1e-30'f32,
     amplitudes[amplitudes.high * 99 div 100])
   for y in 0..<PlotHeight:
-    let j = y * (samples - 1) div (PlotHeight - 1)
     for x in 0..<PlotWidth:
-      let i = x * (bins - 1) div (PlotWidth - 1)
-      let v = section.data[i, j]
-      pixel(Left + x, Top + y) = if section.fold[i, j] == 0 or not (abs(v) < Inf): '\xe8'
+      let v = shown[y * PlotWidth + x]
+      pixel(Left + x, Top + y) = if not (abs(v) < Inf): '\xe8'
         else: char(int(127.5 * (1 - clamp(v / result, -1'f32, 1'f32))))
   for tick in 0..min(bins - 1, 8):
     let i = tick * (bins - 1) div max(1, min(bins - 1, 8))
@@ -96,4 +109,10 @@ proc writePicture*(path: string; section: StackResult[float32]): float32 =
   png.chunk("IHDR", header)
   png.chunk("IDAT", storedZlib(raw))
   png.chunk("IEND", "")
-  writeFile(path, png)
+  let part = path & ".part"
+  try:
+    writeFile(part, png)
+    moveFile(part, path)
+  except CatchableError:
+    if fileExists(part): removeFile(part)
+    raise
