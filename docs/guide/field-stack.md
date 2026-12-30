@@ -174,23 +174,49 @@ add `import picture` to the program, and end it with
 ## Run the public line
 
 Download and check the archive using the [Line 001 instructions](../proof.md#reproduce-the-run).
-Build from the checkout root, then run with the S, R and X files in that order.
-The picture is the automatic scan. The scan is judged with the same gain, mute
-and stretch as the stack. If the report says doubtful, supply a velocity file
-instead of using that scan. A constant 2,200 m/s file is the comparison on the
-proof page. The picture averages the samples that fall in each pixel.
+Build from the checkout root, then run with the S, R and X files in that order, an
+output prefix and one velocity with its unit. The velocities are yours: the program
+picks none.
 
 ```sh
 nim c -d:release --path:src --out:bin/linestack examples/linestack.nim
 line=exampleFiles/line001
 ./bin/linestack "$line/Line_001.sgy" "$line/Line_001.SPS" "$line/Line_001.RPS" \
-  "$line/Line_001.XPS" "$line/stack"
+  "$line/Line_001.XPS" "$line/first" 2200m/s
 ```
 
-The first output is `stack.sgy`, the second is `stack.png`. The numbers across the
-picture are CDP bins and down the side are two-way times in milliseconds.
+The run writes `first.sgy`, a first section in `first.png`, and `first-velocity.png`:
+the semblance of every live trace at three places on the line, trial velocity in m/s
+across and two-way time in ms down. Darker is a larger semblance.
 
-![Line 001 automatic scan](../images/line001-stack.png)
+![Semblance panels at CDP 281, 778 and 977 of Line 001, velocity in m/s across and two-way time in milliseconds down](../images/line001-velocity.png)
 
-See [the measured stack](../proof.md#stacking-line-001) for the header checks and
-the gain, velocity and statics comparisons.
+In each panel a dark trend rises from about 2,000 m/s near 300 ms to about 3,400 m/s
+near 1,900 ms. Left of it, at low velocities and early times, is the energy of the
+surface waves. The report prints the largest value of each 200 ms under "Largest
+semblance per 200 ms: where to look, not picks." Read velocities off the picture and
+save them as `exampleFiles/line001/velocities.csv`. These four were read that way:
+
+```csv
+cdp,tMs,vrms
+1,300,2000
+1,1100,2550
+1,1500,3000
+1,2100,3500
+```
+
+Then give the file in place of the number:
+
+```sh
+./bin/linestack "$line/Line_001.sgy" "$line/Line_001.SPS" "$line/Line_001.RPS" \
+  "$line/Line_001.XPS" "$line/stack" "$line/velocities.csv"
+```
+
+The numbers across `stack.png` are CDP bins and down the side are two-way times in
+milliseconds. The picture averages the samples that fall in each pixel.
+
+![Line 001 stacked with the four velocities, CDP across and two-way time in milliseconds down](../images/line001-stack.png)
+
+See [the measured stack](../proof.md#stacking-line-001) for what the picture shows,
+the distances of the midpoints from the line, constant velocities for comparison, and
+the header checks.

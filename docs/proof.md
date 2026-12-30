@@ -198,131 +198,173 @@ other surveys remain unverified.
 ## Stacking Line 001
 
 [Build linestack](../examples/README.md#stack-a-2d-land-line) in release mode and
-[extract the verified Line 001 archive](#reproduce-the-run). The picture is the
-automatic scan. From the checkout root:
+[extract the verified Line 001 archive](#reproduce-the-run). The velocities are the
+user's: the program picks none. A first run takes one velocity with its unit. From
+the checkout root:
 
 ```sh
 line=exampleFiles/line001
 ./bin/linestack "$line/Line_001.sgy" "$line/Line_001.SPS" "$line/Line_001.RPS" \
-  "$line/Line_001.XPS" "$line/stack-auto"
+  "$line/Line_001.XPS" "$line/first" 2200m/s
 ```
 
-The comparison velocity is these two lines, saved as `exampleFiles/line001/velocities.csv`:
+Beside a first section it writes `first-velocity.png`, the semblance at three places:
+
+![Semblance panels at CDP 281, 778 and 977 of Line 001, trial velocity from 1,200 to 4,200 m/s across and two-way time in milliseconds down](images/line001-velocity.png)
+
+Each panel is the semblance of every live trace of the fullest bin of one third of the
+line and of two bins each side: 352, 352 and 356 traces at CDP 281, 778 and 977,
+muted, gained and moved to the datum as for the stack. The trial velocities run from
+1,200 to 4,200 m/s every 50 m/s, the times over the whole record every 10 ms in 24 ms
+windows. A value is judged where 8 traces or more have samples, the library's default;
+the hatched strip at the top is not judged. Black is the largest value, 0.584, and the
+grey follows the square root, so that weak maxima show. The report then prints the
+largest value of each 200 ms:
+
+```text
+Largest semblance per 200 ms: where to look, not picks.
+from ms  CDP 281       CDP 778       CDP 977
+0        1300 0.143    1450 0.175    1200 0.584
+200      2000 0.177    1200 0.148    1200 0.390
+400      2350 0.109    1250 0.119    1900 0.108
+600      2050 0.110    2550 0.200    2450 0.246
+800      2550 0.055    2550 0.080    2400 0.168
+1000     2600 0.062    2550 0.067    2500 0.104
+1200     2850 0.101    2700 0.154    2750 0.070
+1400     3050 0.114    2950 0.111    2750 0.095
+1600     2350 0.032    3100 0.035    2300 0.046
+1800     3350 0.092    3400 0.070    3250 0.062
+2000     2500 0.046    2300 0.040    2600 0.035
+2200     2850 0.024    2300 0.037    1500 0.038
+2400     2650 0.020    1250 0.025    1400 0.040
+2600     1200 0.023    2750 0.024    1250 0.030
+2800     1600 0.022    2950 0.044    1200 0.024
+```
+
+In all three panels a trend of maxima rises from about 2,000 m/s near 300 ms to about
+3,400 m/s near 1,900 ms. Between 600 and 2,000 ms most rows of the table lie on it,
+with values of 0.03 to 0.25. Above 600 ms several of the largest values are at the
+slowest trials, where the first arrivals and the surface waves are. Below 2,000 ms
+they are 0.02 to 0.05 and scatter over the whole range. The table says where to look. It
+cannot say which maximum is a reflection, and the program takes no velocity from it.
+
+A person read these four velocities off the panel picture and saved them as
+`exampleFiles/line001/velocities.csv`:
 
 ```csv
 cdp,tMs,vrms
-1,0,2200
+1,300,2000
+1,1100,2550
+1,1500,3000
+1,2100,3500
 ```
+
+They are one reading of that picture, the same function for the whole line. Another
+reader may read others, and no well or other control confirms them.
 
 ```sh
 ./bin/linestack "$line/Line_001.sgy" "$line/Line_001.SPS" "$line/Line_001.RPS" \
   "$line/Line_001.XPS" "$line/stack" "$line/velocities.csv"
+cmp "$line/stack.png" docs/images/line001-stack.png
+cmp "$line/stack-velocity.png" docs/images/line001-velocity.png
 ```
 
+The panels do not use the velocity given, so both runs write the same panel picture.
 Use the equivalent [PowerShell command](../examples/README.md#stack-a-2d-land-line)
-on Windows. `--no-statics` and `--no-gain` are further runs of the program, each
-with its own output prefix. Each of those runs scans again.
+on Windows. `--no-statics` and `--no-gain` are further runs of the program with the
+same file, each with its own output prefix.
 
-![Grayscale Line 001 automatic stack, CDP across and two-way time in milliseconds down](images/line001-stack.png)
+![Grayscale stack of Line 001 with the four velocities, CDP across and two-way time in milliseconds down](images/line001-stack.png)
 
-The pictured section has several nearly horizontal, slightly undulating bands
-between about 650 and 1,200 ms, including a band near 750 ms across roughly CDPs
-400–900. These are reflection candidates. The stack alone cannot distinguish
-primaries from other coherent energy. The strong shallow energy and the steep
-events at the ends need particular care. The tapered footprint follows the
-acquisition and the mute. Horizon identification and positioning would require
-further evidence, such as well ties and migration.
+The section shows nearly horizontal, gently undulating bands near 700, 1,250, 1,500
+and 2,100 ms across the line. The group between about 550 and 750 ms is the
+strongest. The band near 1,500 ms can be followed over most of the line, the one near
+1,250 ms mainly between CDPs 400 and 900, and the one near 2,100 ms sags near the
+middle. Above about 450 ms few traces are left after the mute and the picture is
+broken. Below about 2,200 ms no band can be followed. Right of CDP 900 the bands
+between 800 and 1,500 ms are weaker and broken, and at both ends the fold falls to
+one. These bands are reflection candidates. A stack alone proves no reflection: it
+cannot tell primaries from multiples or other coherent energy, and horizons and
+their positions would need further evidence, such as well ties and migration.
 
-Each run read 251 shots, one shot at a time: 71,284 traces and 1,501 samples at
-2 ms. SPS supplied geometry for all 70,782 seismic traces, and a different
-source-point number from the input header on all of them. The 502
-negative-channel auxiliary traces were excluded. The line is straight. The
-largest midpoint is 291.8 m off it, 23.33 bins, under a tenth of the 1,281 bins.
-Binning uses azimuth 81.514° and 12.506 m bins. The SPS files leave the grid
-unit unstated. The run assumes metres. The top mute used first-break picks and
-left 11,090 live traces without a confident pick unmuted. Elevation statics used
-the median station elevation, 47 m, and a replacement velocity of 2,000 m/s. The
-NMO stretch limit was 30% with a 20 ms taper. There were no decode failures and
-no traces flagged as dead, constant or non-finite.
+Each run read 251 shots: 71,284 traces of 1,501 samples at 2 ms. SPS supplied
+geometry for all 70,782 seismic traces, and a different source-point number from the
+input header on all of them. The 502 negative-channel auxiliary traces were excluded.
+The bins lie on the least-squares line through the 70,782 midpoints: azimuth 80.613°,
+1,281 bins of 12.506 m. The midpoints lie a median 57.8 m (4.62 bins) and at most
+292.8 m (23.41 bins) from that line. The stack mixes the ground over that width, and
+no limit was set with `--off-line`. The CDP X and Y written are the mean midpoints of
+the stacked traces. The SPS files leave the grid unit unstated. The run assumes
+metres. The top mute used two rounds of first-break picks and left 3,442 live traces
+without a pick unmuted. Elevation statics used two assumptions the report prints: a
+datum of 47 m, the median over the live traces of the mean of source and receiver
+elevation, and a replacement velocity of 2,000 m/s. The NMO stretch limit was 30%
+with a 20 ms taper. There were no decode failures and no traces flagged as dead,
+constant or non-finite.
 
-The scan takes the fullest bin in each third of the line and two bins either
-side, up to 128 traces, with the same gain, mute and stretch as the stack. It
-keeps a peak only where at least half of those traces, and at least 8, can be
-judged, and only where V²·t rises. All three places are doubtful.
+The table compares the four velocities with constant velocities. Each score is the
+zero-lag normalized dot product of successive stacked traces: the products of CDP
+pairs 300–301 to 1000–1001 are summed over the samples from the first time of the
+window up to, not including, the last, and divided by the root of the two energies
+summed the same way. It measures lateral continuity and includes coherent noise.
+Changing velocity also changes the fold used in the score. Each row is one run of the
+program.
 
-| CDP | Time (ms) | RMS velocity (m/s) | Semblance |
-|---:|---:|---:|---:|
-| 281 | 1140.1 | 2562 | 0.146 |
-| 281 | 1181.2 | 2593 | 0.126 |
-| 281 | 1397.7 | 2898 | 0.122 |
-| 281 | 1503.5 | 2989 | 0.121 |
-| 281 | 1845.2 | 3291 | 0.152 |
-| 281 | 1857.4 | 3304 | 0.131 |
-| 429 | 1132.8 | 2591 | 0.181 |
-| 429 | 1567.0 | 3057 | 0.132 |
-| 429 | 2098.7 | 3499 | 0.127 |
-| 977 | 1695.1 | 2303 | 0.146 |
-
-CDP 281 has 128 traces and 6 picks; the highest semblance is 0.152. CDP 429 has
-128 traces and 3 picks; the highest is 0.181. CDP 977 has 128 traces and one
-pick at semblance 0.146. The report says doubtful at each place and, at CDP 977,
-that only one velocity was found. Give a velocity file before treating these
-picks as a model.
-
-The 2,200 m/s constant is an explicit comparison, not a velocity analysis. Across
-CDPs 300–1000 the automatic section correlates 0.660 from 650 to 1,350 ms,
-against 0.505 for the constant, so the picture is the automatic scan. The
-shallow window, 160–420 ms, is less continuous on that scan (0.083 against
-0.147). The scan's highest semblance is 0.15–0.18, so the velocities are not a
-result to reuse. This comparison has no independent velocity control. The
-automatic, no-gain and constant runs stacked 70,782 traces and the stretch mute
-removed none. Without statics the stretch mute removed 2,826 traces and 67,956
-were stacked.
-
-With Nim 2.4.4 in release mode on Linux x86-64 (AMD Ryzen 9 3950X), the
-automatic run took 10.762 s and peaked at 141,640 KiB. The constant run took
-4.949 s and peaked at 142,508 KiB. Without statics: 11.440 s and 142,412 KiB.
-Without gain: 8.170 s and 142,864 KiB. Each figure includes writing SEG-Y and
-PNG. The pictured PNG is 270,808 bytes. Its display clip is ±0.67387813.
-
-The table uses zero-lag normalized dot products of successive stacked traces
-across CDPs 300–1000, summed over the indicated time window before
-normalization. It measures lateral continuity and includes coherent noise.
-Changing velocity also changes the fold used in the score. Each row is that
-program run.
-
-| Section | 160–420 ms correlation | 650–1350 ms correlation | RMS ratio, 1200–2200 ms to 160–420 ms |
+| Velocities | 160–420 ms | 650–1,350 ms | 1,350–2,400 ms |
 |---|---:|---:|---:|
-| Automatic, statics and gain | 0.083 | 0.660 | 0.351 |
-| Automatic, statics disabled | 0.223 | 0.453 | 0.305 |
-| Constant 2,200 m/s, statics and gain | 0.147 | 0.505 | 0.304 |
-| Automatic, gain disabled | 0.069 | 0.007 | 0.027 |
+| The four velocities (the picture) | 0.226 | 0.680 | 0.500 |
+| Constant 1,800 m/s | 0.392 | 0.285 | 0.232 |
+| Constant 2,000 m/s | 0.257 | 0.370 | 0.296 |
+| Constant 2,200 m/s | 0.163 | 0.503 | 0.365 |
+| Constant 2,400 m/s | 0.110 | 0.671 | 0.404 |
+| Constant 2,600 m/s | 0.068 | 0.613 | 0.416 |
+| Constant 2,800 m/s | 0.040 | 0.434 | 0.453 |
+| Constant 3,000 m/s | 0.023 | 0.319 | 0.443 |
+| Constant 3,200 m/s | 0.012 | 0.221 | 0.414 |
+| Constant 3,400 m/s | 0.004 | 0.159 | 0.429 |
+| The four velocities, statics disabled | 0.224 | 0.649 | 0.466 |
+| The four velocities, gain disabled | 0.097 | 0.009 | −0.047 |
+
+No constant serves all three windows: 1,800 m/s is the most continuous in the first,
+2,400 m/s in the second and 2,800 m/s in the third. The four velocities score above
+every constant in the second and third window. In the first they score below 1,800
+and 2,000 m/s: they start at 2,000 m/s, and the score there includes the slower
+coherent noise. The score has no independent velocity control. Every run stacked
+70,782 traces and the stretch mute removed none, except the constant 1,800 m/s, where
+it removed 1,087 traces and 69,695 were stacked.
 
 Keep the 500 ms RMS AGC for this display because it brings up the later weak
 events. It also brings up noise and changes amplitude ratios. Without it the
-650–1,350 ms correlation falls to 0.007. Disabling elevation statics lowers that
-correlation from 0.660 to 0.453 and raises the shallow one from 0.083 to 0.223.
-This run does not validate a near-surface model or residual statics.
+650–1,350 ms score falls to 0.009. Disabling elevation statics, with the same
+velocities, lowers that score from 0.680 to 0.649 and the deeper one from 0.500 to
+0.466. This run does not validate a near-surface model or residual statics.
+
+With Nim 2.4.4 in release mode on Linux x86-64 (AMD Ryzen 9 3950X), the run with one
+velocity took 4.6 s and peaked at 151,328 KiB, and the run with the file 4.9 s and
+152,336 KiB: each the fastest of three on a machine shared with other work, measured
+from outside the program. Each figure includes the three panels and writing SEG-Y and
+both PNGs. Each PNG is 270,808 bytes. The display clip of the pictured section is
+±0.6877249.
 
 ### Independent SEG-Y read
 
 Python's standard `struct` read the pictured output without parseSEG. It is
 big-endian Rev 2.1 with format 5 samples, one extended text block and one extra
 240-byte trace header. There are 1,281 traces with consecutive CDP numbers, zero
-offset and delay, and 1,501 samples at 2,000 µs. The binary-header sample count
-is 0; the count is in the trace header. CDPs 1, 641 and 1281 are at
-(686307.82, 3838290.24), (694224.11, 3839471.30) and (702140.39, 3840652.35) m.
-Their header folds are 1, 71 and 1 (maximum on the line 73). CDP 641 at 300 and
-1,000 ms is 0.70308918 and −0.07455642.
+offset and delay, and 1,501 samples at 2,000 µs. The sample count 1,501 is in the
+binary header and in each trace header. CDPs 1, 641 and 1281 are at
+(686336.00, 3838084.85), (694256.38, 3839263.68) and (702103.90, 3840858.35) m, the
+mean midpoints of their traces. Their header folds are 1, 71 and 1 (maximum on the
+line 73, at CDP 778). CDP 641 at 300 and 1,000 ms is −0.35651737 and 0.05059414.
 
-To read the numbers, take the interval from binary-header offset 16. The sample
-count in this file is the trace header at offset 114, not binary-header offset
-20. The extended text count and the maximum additional trace headers are at file
-offsets 3504 and 3506 (zero-based). The first trace starts at 6800. Its stride
-is `480 + 4 * 1501`. Within the trace, unpack CDP and fold at offsets 20 and 32
-as `>i` and `>H`. Read X and Y at offsets 180 and 184 as `>ii` and divide by
-the absolute value of the negative coordinate scalar at offset 70. The sample
-at index `j` is `>f` at offset `480 + 4*j`.
+To read the numbers, take the interval and the sample count from binary-header
+offsets 16 and 20; the trace header repeats the count at offset 114. The extended
+text count and the maximum additional trace headers are at file offsets 3504 and
+3506 (zero-based). The first trace starts at 6800. Its stride is `480 + 4 * 1501`.
+Within the trace, unpack CDP and fold at offsets 20 and 32 as `>i` and `>H`. Read X
+and Y at offsets 180 and 184 as `>ii` and divide by the absolute value of the
+negative coordinate scalar at offset 70. The sample at index `j` is `>f` at offset
+`480 + 4*j`.
 
 ## Numerical agreement with NumPy and SciPy
 

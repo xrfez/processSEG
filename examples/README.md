@@ -99,9 +99,10 @@ guides for the methods.
 
 # Stack a 2D land line
 
-linestack takes one correlated land SEG-Y in shot order with a common zero-start
-sample axis, plus its S (source), R (receiver) and X (record/channel relation) files
-in metres. It writes one zero-offset trace per midpoint bin and a grayscale PNG.
+linestack takes one correlated land SEG-Y of shot records with a common zero-start
+sample axis, its S (source), R (receiver) and X (record/channel relation) files in
+metres, and your velocities. It writes one zero-offset trace per midpoint bin, a
+grayscale PNG of that section and a PNG of the semblance at three places on the line.
 The [field-stack guide](../docs/guide/field-stack.md) explains the steps and links to
 the public Line 001 result.
 
@@ -110,44 +111,74 @@ Run from the checkout root on Linux:
 
 ```sh
 nim c -d:release --path:src --out:bin/linestack examples/linestack.nim
-./bin/linestack survey/line.sgy survey/line.sps survey/line.rps survey/line.xps survey/stack
+./bin/linestack survey/line.sgy survey/line.sps survey/line.rps survey/line.xps survey/stack 2200m/s
 ```
 
 On Windows in PowerShell:
 
 ```powershell
 nim c -d:release --path:src --out:bin/linestack.exe examples/linestack.nim
-.\bin\linestack.exe survey\line.sgy survey\line.sps survey\line.rps survey\line.xps survey\stack
+.\bin\linestack.exe survey\line.sgy survey\line.sps survey\line.rps survey\line.xps survey\stack 2200m/s
 ```
 
-Use an output prefix in an existing directory. The suffixes `.sgy` and `.png`
-are added automatically. Read the report for the output bin size, the replacement
-velocity, the input and edit counts, and the RMS velocities used. The reported
-source-point differences compare the SEG-Y numbers with the SPS numbers. Verify
-the assignments against the observer's records if the numbering is unexpected.
+Use an output prefix in an existing directory. The run adds `.sgy`, `.png` and
+`-velocity.png` to it. Shots are processed in the order of their field record
+numbers, whatever their order in the file.
 
-To choose the velocities yourself, put a CSV path after the output prefix.
-Copy the printed `cdp,tMs,vrms` table or start with the following single constant
-velocity in m/s and edit it for your line. Use the CDP numbers printed by the
-example, with increasing time in ms within each CDP.
+## The velocities are yours
+
+The sixth argument is required. Start with one velocity and its unit, as above; a
+number without `m/s` is refused. The program prints the velocities it used in the
+form of a velocity file, so the first run prints
 
 ```csv
 cdp,tMs,vrms
 1,0,2200
 ```
 
-Append `--no-statics` or `--no-gain` to compare the output with that step disabled.
-Use another output prefix to preserve the earlier result. A trace without a usable
-first-break pick is left without a top mute and counted. The program exits 3 for
-another kind of input, 2 for bad usage, and 1 for read or processing errors.
+with more digits. For a better section, save such a file, edit it, and give its path in
+place of the number. Each line is a CDP number as the program prints them, a two-way
+time in ms and an RMS velocity in m/s. Times increase within a CDP. With several CDPs
+the program interpolates along the line.
 
-Omitting the CSV scans the line. That scan uses the same gain, statics, mute and
-stretch as the stack, and it keeps a pick only where at least half the gathered
-traces, and at least 8, can be judged. The report says doubtful when a place has
-one pick or the highest counted semblance is below one half. Give a velocity
-file; do not treat a doubtful scan as a result. The program is for one straight
-line: it prints the largest midpoint distance from that line and stops above a
-tenth of the line's bins. A SEG-Y header that says feet, when the SPS files do
-not, is refused. The
-PNG averages the samples in each pixel and is replaced only after the whole file
-is written.
+To find velocities, look at `survey/stack-velocity.png`. At the fullest bin of each
+third of the line the program takes every live trace of that bin and of two bins each
+side, muted, gained and moved to the datum as for the stack, and draws their semblance:
+trial velocity across, 1,200 to 4,200 m/s, and two-way time down over the whole record.
+Darker is a larger semblance, and hatching marks times where fewer than 8 traces have
+samples, the library's default for a value that can be judged. Under the line
+"Largest semblance per 200 ms: where to look, not picks." the report gives, for each
+place, the trial velocity with the largest value in each 200 ms and that value. Noise
+has a largest value too, and a strong one can be ground roll or a multiple. The program
+takes none of these numbers into the stack: read the picture, decide, and type.
+
+## What the report says about the line
+
+The bins lie on the least-squares straight line through the midpoints of all live
+traces, with CDP 1 at the end nearest the first trace of the lowest field record. The
+report gives the median and the largest distance of a midpoint from that line, in
+metres and in bins. The stack mixes the ground over that width, so judge from these
+two numbers whether one straight line suits your survey. The program stops for a
+distance only when you give a limit: with `--off-line=<m>` a largest distance above
+that many metres prints both numbers and exits 3. The CDP X and Y written to the
+SEG-Y are the mean midpoint of the traces stacked into each bin.
+
+Read the report also for the bin size, the input and edit counts, and the
+source-point differences, which compare the SEG-Y numbers with the SPS numbers.
+Verify the assignments against the observer's records if the numbering is unexpected.
+
+## Options
+
+- `--datum=<m>` and `--replacement=<m/s>` set the elevation statics. Without them the
+  program uses the median, over the live traces, of the mean of source and receiver
+  elevation, and 2,000 m/s, and prints each as an assumption.
+- `--off-line=<m>` is the limit described above.
+- `--no-statics` and `--no-gain` disable that step, to compare the output with it.
+
+Use another output prefix to preserve an earlier result. The top mute follows the
+first breaks: one pick for each trace, a line fitted through the shot's picks, and a
+second pick within 60 ms of that line. A trace without a usable pick is left
+without a top mute and counted. The program exits 3 for another kind of input, 2 for
+bad usage, and 1 for read or processing errors. A SEG-Y header that says feet, when
+the SPS files do not, is refused. The section's PNG averages the samples that fall in
+each pixel. Each PNG is replaced only after the whole file is written.

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- New example, from field files to a stacked section: `examples/linestack.nim` takes a SEG-Y
+  of a 2-D land line with its SPS files and your velocities (one number such as `2200m/s`, or
+  a small file) and writes a SEG-Y stack and a picture. It draws the semblance at three places
+  to show where to look, and never picks. The [field stack guide](docs/guide/field-stack.md)
+  walks through the steps, and [Tried on public data](docs/proof.md#stacking-line-001) shows
+  a public line stacked with it.
 - `fitLineBinning` fits an orthogonal least-squares line through trace midpoints,
   with bins, a count, and median and maximum perpendicular distances. It returns a
   reason when the midpoints do not determine a direction.
