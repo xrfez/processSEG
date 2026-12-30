@@ -16,6 +16,8 @@
 ## doubtful picks into the SNR, and counting every trace as judged for noise.
 ## Arrivals, trace levels and record SNRs differ on purpose. Where they were equal, rounding
 ## chose the fit, the noisy trace or the ranking, and release builds gave another report.
+## A constant background is zero noise power, not a missing window. Dropping that split
+## fails zero_noise_power or the dead-record check, each on its own message.
 
 import std/[assertions, math, os, parseutils, sequtils, strutils, tempfiles]
 import parseSEG, processSEG
@@ -333,12 +335,24 @@ proc main*() =
       var x = newSeq[float32](200)
       x.arrive(80 + SlownessMsPerM * k.offset)
       for j, sample in x: samples[i, j] = sample
-    let meta = initChunkMeta(rowsOf(keys, newSeqWith(keys.len, 200)), 2.0)
+    let counts = newSeqWith(keys.len, 200) # rowsOf borrows counts; a temporary dangles.
+    let meta = initChunkMeta(rowsOf(keys, counts), 2.0)
     var r: Report
     let output = open(report, fmWrite)
     traceQc(samples, meta, keys, r, output)
     output.close()
     checkPicks(readFile(report), "confident=7->7 SNR=31.67 dB rows=6", "trace without a time")
+
+  block zero_noise_power:
+    # Constant 0.01 and a 30 Hz onset: mean removal leaves zero noise power, with
+    # live traces and confident picks. Calling that a missing window fails this block.
+    proc constant(k: var TraceKeys; x: var seq[float32]) =
+      for j in 0..<x.len: x[j] = 0.01
+      x.addOnset(2, 80 + SlownessMsPerM * abs(k.offset), 30)
+    let text = reportOf(One, One, constant, name = "constant background")
+    doAssert "confident=6->6" in text and "rows=6" in text, text
+    doAssert "no SNR (zero noise power): records 10\n" in text, text
+    doAssert "no eligible window" notin text, text
 
   block falling_line_keeps_first_picks:
     # Times fall with offset, so the fit has model times but no velocity.
@@ -386,8 +400,10 @@ Fold planned=24 live=18 differing bins=6 outside=0/0 no position=0/0"""),
       checkReport(reportOf(change = dead), expected, "dead_trace")
       proc deadRecord(k: var TraceKeys; x: var seq[float32]) =
         if k.record == 12: x = newSeq[float32](x.len)
-      doAssert "no SNR (no live trace or no usable pick): records 12\n" in
-        reportOf(change = deadRecord), "the dead record was left out of the worst records"
+      let deadText = reportOf(change = deadRecord)
+      doAssert "no SNR (no eligible window): records 12\n" in deadText,
+        "the dead record was left out of the worst records: " & deadText
+      doAssert "zero noise power" notin deadText, deadText
 
     block header_source_differs:
       proc pointInRecord11(point: float64): Change =

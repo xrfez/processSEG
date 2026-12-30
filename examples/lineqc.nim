@@ -17,7 +17,7 @@ type
   Report = object
     checks: seq[RecordCompleteness]
     ranking: seq[tuple[snr, ffid: float64]]
-    unranked, otherSources: seq[string]
+    noWindow, zeroNoise, otherSources: seq[string]
     ws: Workspace
     inferredAux, positioned, pointsCompared, firstConfident, confident: int
     joins: array[JoinMatch, int]
@@ -131,7 +131,7 @@ proc traceQc(samples: Tensor[float32]; meta: ChunkMeta; keys: var openArray[Trac
   let used = toSeq(0..<w.len).filterIt(w[it].signal.abs < Inf and w[it].noise.abs < Inf)
   let (snr, ffid) = (unitSnrDb(w, used), meta.keys(0).record)
   if abs(snr) < Inf: r.ranking.add (snr, ffid)
-  else: r.unranked.add num(ffid)
+  elif used.len == 0: r.noWindow.add num(ffid) else: r.zeroNoise.add num(ffid)
   let final = picks.countIt(it.confidence >= 0.5)
   r.firstConfident += first
   r.confident += final
@@ -221,8 +221,8 @@ proc inspect(args: openArray[string]; output: File) =
   output.writeLine("Worst records by measurable SNR")
   for (db, ffid) in r.ranking.sorted[0..<min(r.ranking.len, WorstRecords)]:
     output.writeLine(&"  record {num(ffid)} SNR={db:.2f} dB")
-  if r.unranked.len > 0:
-    output.writeLine("  no SNR (no live trace or no usable pick): records ", r.unranked.join(", "))
+  for (why, ids) in [("no eligible window", r.noWindow), ("zero noise power", r.zeroNoise)]:
+    if ids.len > 0: output.writeLine("  no SNR (", why, "): records ", ids.join(", "))
   output.writeLine(&"Elapsed {(getMonoTime() - started).inMilliseconds} ms")
 proc run*(args: openArray[string]; output = stdout; errors = stderr): int =
   ## Returns 1 for input errors, 2 for bad usage and 3 for files of another kind.

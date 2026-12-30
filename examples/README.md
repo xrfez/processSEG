@@ -87,10 +87,12 @@ and line by eye.
 The amplitude flags use the samples in their recorded units. `noiseQc` uses the
 shot's fit and picks to judge high RMS outside the source's exclusion area. Under the
 noisy count, the report gives the number of traces judged and the number left out for
-each reason. Traces inside the exclusion area are loud because the source is near, so
-they get no noisy verdict: look at those yourself.
+each reason. "No usable samples" includes auxiliary and dead rows. "Node incomplete"
+means fewer than two usable motion components, so a missing third component alone
+need not explain a skip. Nearby source energy can raise RMS, and the area is skipped,
+so a quiet or faulty trace inside also gets no noisy verdict.
 SNR compares the summed window powers around picks with confidence at least 0.5.
-NaN means the record had no usable window-power estimate. Such records are listed
-after the five worst. See the
+A record with no eligible window, or with zero noise power after the mean is removed,
+is listed after the five worst with that reason, and its SNR is not a number. See the
 [survey QC](../docs/guide/survey-qc.md) and [first-break and SNR](../docs/guide/qc.md)
 guides for the methods.
