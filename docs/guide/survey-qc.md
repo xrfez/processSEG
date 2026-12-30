@@ -26,8 +26,10 @@ of an `.ops` file, are receiver-domain relations (`rdReceiver`); parseSEG's
 `applySurvey` fills a trace's coordinates, offset and midpoint from the survey. **The
 header stations are the truth:** a trace that carries both stations takes their
 coordinates directly; a trace with only a source station is found among the X records of
-that source, then by channel; the field record number (FFID) is a fallback only. This
-matters on real data. In the Morgantown survey (the reference data of these tests), the
+that source, then by channel; the field record number (FFID) is a fallback only.
+When the header source point differs from the survey's point for that field record,
+the [lineqc example](../../examples/README.md) clears it before joining by record and channel.
+This matters on real data. In the Morgantown survey (the reference data of these tests), the
 SEG-D file `00000151_12900_11300.sgd` has FFID 151 and source 129/113, but the XPS lists
 that source as record 77, and its record 151 is another shot (511/117). Joining by FFID
 would give every trace the wrong geometry; joining by station gives the right one.

@@ -70,8 +70,8 @@ Set-Location ..\..
 
 ## The report
 
-A Linux x86-64 release build produced the following excerpt. Ellipses omit
-repeated warnings, trace flags, record lines and bins.
+A Linux x86-64 release build produced 2,940 lines. The excerpt omits
+repeated trace flags, record lines and zero counts.
 
 ```text
 warning unsupportedRevision [exampleFiles/line001/Line_001.SPS]: no SPS revision in H00; read as 1.0 from the column layout (set SpsOptions.revision to choose)
@@ -83,7 +83,7 @@ XPS 231 (by FFID 231, traces by channel): 282 expected, 282 present (282 live), 
   first breaks confident=161 line-chosen=24 moved=24 verdict=lvEarlier SNR=10.41 dB rows=185
 …
 Records=251 matched=251 traces=71284 present=70782 expected-in-matched=70782 unknown negative-channel auxiliary=502
-Missing records: @[]
+Missing records: 0 of 251
 Header source points unlike the survey's, joined by record and channel: 251 of 251 records, all of them, as in record 231: header 32, survey 701
 …
 Station joins by record number=70782
@@ -95,24 +95,20 @@ dead traces=0
 …
 weak traces=5
 noisy traces=2401
-Header positions: none to compare (absent, or given as angles)
-…
-Bin 2/1218 planned=1 live=1 delta=0
-…
-Fold planned=70782 live=70782 differing bins=0 outside=0/0 no position=0/0 grid=25x1281 along/across=12.506098512337/25.151789200815 azimuth=81.514429236919 origin=(686263.284682472236, 3838588.754972676281) unit not stated (metres assumed, as the other file states)
+Header positions: none
+Fold planned=70782 live=70782 differing bins=0 outside=0/0 no position=0/0 grid=25x1281 along/across=12.506098512337/25.151789200815 azimuth=81.514429236919 origin=(686263.284682472236, 3838588.754972676281) unit not stated
 Worst records by measurable SNR
   record 456 SNR=1.07 dB
   record 280 SNR=4.77 dB
   record 385 SNR=5.62 dB
   record 277 SNR=5.70 dB
   record 334 SNR=5.94 dB
-Elapsed 15953 ms
+Elapsed 27410 ms
 ```
 
 On an AMD Ryzen 9 3950X with Nim 2.4.4 and `-d:release`, the Linux process took
-15.978 s wall time and peaked at 458,864 KiB RSS, measured with the operating
-system's child-process resource usage. The machine was busy with other work:
-five runs took between 13.4 and 27.3 s. All 2,401
+27.438 s wall time and peaked at 458,296 KiB RSS, measured with the operating
+system's child-process resource usage. All 2,401
 high-RMS flags fell within 12 channels of nominal source channel 141.
 Near-source energy can raise whole-trace RMS. There were five weak flags and
 no dead traces. The record line gave 4,442 doubtful picks a choice, moving
@@ -144,12 +140,9 @@ All 70,782 seismic headers have an energy-source point that differs from the
 XPS station point. `joinStations` regards the point alone as a partial station
 and returns a conflict. The example says in one line that all 251 records differ
 and joins them by FFID and channel. The source and receiver XY bytes
-are zero throughout the SEG-Y. The survey files state no length unit; the
-binary header of the SEG-Y says metres, which the report assumes for the grid.
-The zero positions give no way to compare grid units, detect
-a common translation, or validate the survey positions independently. The
-two channel −1 rows at the start of each shot have unknown status in
-`TraceKeys`. Its channel key also comes back missing. The example reads the
+are zero throughout the SEG-Y. The grid uses the survey coordinates, whose
+files state no length unit. The two channel −1 rows at the start of each shot
+have unknown status in `TraceKeys`. Their channel keys also come back missing. The example reads the
 original trace header field to count them as auxiliary. The three geometry
 files omit H00, so the parser identifies SPS 1.0 from its columns and reports
 the assumption. The survey uses the literal name `LINE_001`, mapped through
