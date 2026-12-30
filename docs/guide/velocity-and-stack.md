@@ -530,19 +530,19 @@ for p in found.peaks:
 ## A brute stack of a file
 
 `bruteStack` reads samples through parseSEG's prefetcher and applies optional statics,
-the pre-stack flow (`opts.flow`, a `Pipeline`) and NMO on chunks with the stack's sample
-interval. With stored keys the decode workers process those chunks. The calling thread
-stacks each trace into its bin in selection order. Velocities come from a function or from a field read
-at each bin's location. `writeStack` saves the result as SEG-Y, one
+the pre-stack flow (`opts.flow`, a `Pipeline`) and NMO on groups of rows with the stack's
+sample interval. The decode workers do this processing as they read each chunk. The calling
+thread stacks each trace into its bin in selection order. Velocities come from a function or
+from a field read at each bin's location. `writeStack` saves the result as SEG-Y, one
 trace per bin, whatever the input standard. To write it your own way (other options,
 extra header overrides, some bins only), give parseSEG's `writeTrace(w, keys, samples,
 overrides)` each bin's `stackKeys(res, bin)` and `stackOverrides(res, bin)`: processSEG
 describes its results and parseSEG writes them.
 
 For a very large file, open without stored keys to keep the index at 24 bytes per trace
-instead of 208 bytes. The calling thread reads keys from the headers into reusable buffers
-and processes uniform chunks while the workers decode samples. If the headers supply no
-binning geometry, open with `keys = true` and join the survey with `applySurvey`.
+instead of 208 bytes. The decode workers read header keys into reusable buffers and
+process each run of rows with a common sample interval and channel set. If the headers
+supply no binning geometry, open with `keys = true` and join the survey with `applySurvey`.
 
 ```nim
 import std/math
@@ -613,9 +613,9 @@ f.close()
   starts and close them after it has returned). No thread may `applySurvey`, edit
   headers or `close` the file until `bruteStack` has returned or raised: cancel through
   `progress` and wait for it first.
-- The traces are summed in file order whatever `opts.workers` is, so the stack is the
-  same bit for bit for any number of workers (only a `perPanel` normalization in the
-  flow depends on `opts.chunkTraces`).
+- The traces are summed in selection order for bit-identical stacks at any worker count.
+  A `perPanel` normalization depends on the chunk size and can use different panels
+  when intervals or channel sets vary and the file is opened without stored keys.
 - `res.skipped` counts live traces outside every bin or with a NaN offset or `t0Ms`, a
   non-finite static sum, no interval, non-finite samples, or a full stretch mute.
 - `res.binTraces[bin]` is the number of traces stacked into each bin (a fold map), and

@@ -1097,8 +1097,8 @@ echo res.rule, " ", res.reasons, " ", res.excluded, " not judged"
 
 `bruteStack(f, T, [traces,] binning, velocity, opts, progress)` (`processSEG/batch`) reads
 the file through parseSEG's prefetcher. Pass a range or a list of trace indices (a map
-selection, one component, one channel set), or omit `traces` for the whole file. On
-uniform chunks with the stack's sample interval, the stack runs
+selection, one component, one channel set), or omit `traces` for the whole file. The
+decode workers process uniform runs with the stack's sample interval. They apply
 optional `bruteStackInto` polarity and whole-sample corrections on the decoded samples,
 then optional statics (the corrections' `staticMs` and the datum statics of
 `opts.statics = some(datumStatics(datumZ, vReplacement))`, as one shift), the pre-stack flow
@@ -1119,10 +1119,11 @@ trace's first and last non-zero samples, so muted zeros do not count.
   (`binning.location(bin)`). The field must reach the stack's last sample
   (`field.tMaxMs`; a `ValueError` otherwise, since past its end a field's velocities
   stay constant).
-- **Threads:** `opts.workers` prefetch workers decode samples. With stored keys, each
-  worker also corrects traces with its own `Workspace`. Without stored keys, the calling
-  thread reads keys into reusable buffers and corrects uniform chunks. The calling thread
-  owns the one `StackAccumulator` and adds chunks in selection order.
+- **Threads:** The `opts.workers` decode workers read samples and any unstored keys,
+  then correct traces with their own `Workspace`. A worker splits a chunk at changes
+  in sample interval or channel set. This can change the panels used by `perPanel`
+  normalization when keys are read from headers. The calling thread owns the one
+  `StackAccumulator` and adds chunks in selection order.
 - **Geometry:** Open without stored keys to stack from header geometry. If no selected trace
   falls in the binning and the headers lack geometry, open with `keys = true` and join the
   survey with `applySurvey`.
@@ -1164,7 +1165,7 @@ trace's first and last non-zero samples, so muted zeros do not count.
   as `listedTraces` and set `withCorrections` if the list has corrections. The estimate
   then includes one copy of the list and, with corrections, its trace-to-correction
   lookup table. The caller owns the corrections. For a range, use `listedTraces = 0`.
-  The estimate includes the scratch for reading and regrouping chunks without stored keys.
+  The estimate includes the reusable key buffers for chunks read without stored keys.
   Add 24 bytes per trace for the file index (208 with stored keys) and 64 MiB per unmapped
   file for the read cache. A float32 3D stack of 100 000 bins × 2001 samples is 1.6 GB.
 

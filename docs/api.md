@@ -278,8 +278,9 @@ The pilot recorded in trace `trace` of `f` (opened with keys): its samples, its 
 BruteStackOptions = object
   flow*: Pipeline ## Pre-stack flow, after statics, before NMO. A
                   ## `perPanel` normalization works per prefetch chunk
-                  ## (`chunkTraces`, cut where the interval changes), so its
-                  ## factors depend on the chunking: prefer `perTrace` here.
+                  ## or uniform run within it, so its factors depend on
+                  ## the chunking. When intervals or channel sets vary, files
+                  ## opened without stored keys may cut panels at different rows.
   statics*: Option[DatumStatics] ## Datum statics, applied before the flow:
                                  ## `some(datumStatics(...))`; `none`: no statics.
   staticsInterp*: ShiftInterp ## Interpolation of the statics shifts, datum
@@ -288,7 +289,7 @@ BruteStackOptions = object
   norm*: FoldNorm            ## Normalization of the stack.
   samples*: int              ## Stack samples; 0: the longest input trace's.
   startMs*: float64          ## Time of the stack's sample 0.
-  workers*: int              ## Prefetch threads, also used for processing with stored keys.
+  workers*: int              ## Threads for prefetch and processing.
   chunkTraces*: int          ## Traces per prefetch chunk.
   maxRingBytes*: int         ## Prefetch ring cap (parseSEG's default: 4 MiB).
   velocityCacheBytes*: int   ## Each worker's cache of `VelocityField`
@@ -372,7 +373,7 @@ Estimates the bytes a `bruteStack` or `bruteStackInto` call holds. Pass the larg
 
 - Per worker, the flow scratch (16 lane rows of a 4× padded input trace and 1 MiB for a percentile histogram), one output trace, the velocity column cache and `chunkTraces` float64 statics. The cache takes up to `velocityCacheBytes` with at least one column and at most one per bin. A velocity function takes one column.
 
-- Scratch for a file without stored keys: one sample chunk and `chunkTraces` rows of two keys, a trace entry and a failed-row index.
+- Scratch for a file without stored keys: up to `workers + 3` chunks of `chunkTraces` keys.
 
 - The list copy (one `int` per trace) and, with corrections, the table mapping trace indices to positions (three `int`s per slot).
 
@@ -424,7 +425,7 @@ proc bruteStack(f: SeismicFile; T: typedesc[SampleType]; traces: Slice[int];
     T]
 ```
 
-A brute stack of the traces `traces` into the bins of `binning`, with NMO velocities from `velocity` at each bin (a 2D field by the bin's CDP, which a 2D binning gives; a 3D field by its inline and crossline). Enable `opts.meanMidpoints` for line bins to use their traces' mean midpoints as the output positions. Uses `opts.workers` prefetch threads to decode samples and, with stored keys, apply statics, the flow and NMO. Without stored keys, the calling thread reads headers in chunks and runs those steps. The calling thread sums traces in selection order, so worker count leaves the result bit-identical. `progress(done, total)` counts traces on the calling thread. Returning false while `done < total` raises `SegCancelledError`. With keys read from headers, raises `ValueError` with survey-join advice when none of the selected traces falls in the binning. Also raises `ValueError` when a trace is outside the file, the live traces have no single sample interval, the field does not suit the binning or ends before the stack's last sample (`field.tMaxMs`), an option is invalid or the flow does not compile.
+A brute stack of the traces `traces` into the bins of `binning`, with NMO velocities from `velocity` at each bin (a 2D field by the bin's CDP, which a 2D binning gives; a 3D field by its inline and crossline). Enable `opts.meanMidpoints` for line bins to use their traces' mean midpoints as the output positions. Uses `opts.workers` prefetch threads to decode samples, read any unstored keys, and apply statics, the flow and NMO. The calling thread sums traces in selection order, so worker count leaves the result bit-identical. `progress(done, total)` counts traces on the calling thread. Returning false while `done < total` raises `SegCancelledError`. With keys read from headers, raises `ValueError` with survey-join advice when none of the selected traces falls in the binning. Also raises `ValueError` when a trace is outside the file, the live traces have no single sample interval, the field does not suit the binning or ends before the stack's last sample (`field.tMaxMs`), an option is invalid or the flow does not compile.
 
 ### `bruteStack`
 
@@ -2570,9 +2571,8 @@ Raises nothing.
 func keys(m: ChunkMeta; row: int): lent TraceKeys
 ```
 
-The keys of row `row`, in place (parseSEG's `keysAt`; the meta checked
-`hasKeys`). An `IndexDefect` for a row outside `0 ..< len`, with bound
-checks on.
+The keys of row `row`, in place. An `IndexDefect` for a row outside
+`0 ..< len`, with bound checks on.
 
 Raises nothing.
 

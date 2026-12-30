@@ -65,11 +65,12 @@
 
 ## Brute stacks of large files
 
-Open with `openSeismic(path)` to read header keys in chunks. The parseSEG index takes
-24 bytes per trace, or 208 bytes with `keys = true`. For a 400 GB survey of 94 million
-traces, that is about 2.3 GB or 19.6 GB respectively, before stack buffers and parseSEG's
-64 MiB read cache per unmapped file. `bruteStackMemory` estimates the stack and its
-working buffers, including scratch for chunked header reads.
+Open with `openSeismic(path)` to let the decode workers read header keys in chunks.
+The parseSEG index takes 24 bytes per trace, or 208 bytes with `keys = true`.
+For a 400 GB survey of 94 million traces, that is about 2.3 GB or 19.6 GB respectively,
+before stack buffers and parseSEG's 64 MiB read cache per unmapped file.
+`bruteStackMemory` estimates the stack and its working buffers, including the key
+buffers shared with the caller.
 
 An address-space limit such as `ulimit -v` must allow the file's full size, even with
 unmapped reads. Allow additional address space for the index, stack and other buffers.

@@ -18,6 +18,10 @@
 - `bruteStack` and `bruteStackInto` can read trace keys in chunks from files opened
   without stored keys. This keeps the file index at 24 bytes per trace. For missing
   header geometry, open with `keys = true` and join the survey with `applySurvey`.
+- `bruteStack` and `bruteStackInto` take a file opened without stored keys: the index then
+  needs 24 bytes a trace instead of 208, 2.3 GB instead of 19.6 for 400 GB of data. The
+  workers read each chunk's header keys themselves. When the headers hold no geometry, open
+  with `keys = true` and join the survey with `applySurvey`.
 - `fitLineBinning` fits an orthogonal least-squares line through trace midpoints,
   with bins, a count, and median and maximum perpendicular distances. It returns a
   reason when the midpoints do not determine a direction.
