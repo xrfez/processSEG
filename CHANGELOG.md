@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.29.0
 
+- Built and tested with Nim 2.4.4 and against parseSEG 0.33.0, as 0.28.0 was. `requires`
+  still names parseSEG 0.31.0 or newer. Calls written for 0.28.0 compile and give the same results.
+- Band-pass, Butterworth, predictive deconvolution, pilot correlation and AGC are now compared
+  with answers made by NumPy and SciPy in every test run
+  ([table](docs/proof.md#numerical-agreement-with-numpy-and-scipy)).
 - New example, from field files to a stacked section: `examples/linestack.nim` takes a SEG-Y
   of a 2-D land line with its SPS files and your velocities (one number such as `2200m/s`, or
   a small file) and writes a SEG-Y stack and a picture. It draws the semblance at three places
