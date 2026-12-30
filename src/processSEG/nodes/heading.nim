@@ -17,17 +17,15 @@ type
   ShotMotion* = object
     ## First-motion evidence for one shot. Holds no trace data.
     why*: MotionWhy ## Window outcome. A default value has no usable window.
-    axisDeg: float64
+    axisDeg, verticalSlope: float64
     pressureSense, verticalSense: int8
     opposes: bool
 
   HeadingWhy* = enum
     ## Refusals and reservations can occur together.
     hfTooFew           ## Too few usable shots to judge the heading.
-    hfOneSided         ## The shots lie to one side, where a once-round term can turn the heading.
     hfScattered        ## The individual headings have insufficient agreement.
     hfDeadComponent    ## At least one shot was left out for a dead or nonfinite component.
-    hfAlongLine        ## Bearings gather along one axis, so unequal X and Y turn it unseen.
     hfMirrored         ## The opposite handedness fits, and the requested handedness does not.
     hfPolarityMismatch ## The hydrophone and vertical do not reliably oppose on steep shots.
     hfAxisOnly         ## No hydrophone sense is usable. The result is an unoriented axis.
@@ -43,49 +41,34 @@ type
     why*: set[HeadingWhy]    ## Empty when the heading has no reservations.
     headingDeg*: float64     ## Bearing of sensor X in [0, 360), NaN on refusal.
     otherDeg*: float64       ## Opposite bearing when sense is open, NaN otherwise.
-    errorDeg*: float64       ## Standard error with a free once-round term, NaN if unresolved.
+    errorDeg*: float64       ## Standard error of the mean of the kept shot headings:
+                             ## scatter only. NaN on refusal.
     spreadDeg*: float64      ## RMS angular residual of retained shots under the requested frame.
     otherSpreadDeg*: float64 ## RMS under the opposite handedness, NaN if unavailable.
-    onceRoundDeg*: float64   ## Once-round amplitude. A tilt or wrong position raises it. Or NaN.
+    turnDeg*: float64        ## Most the stated tilt, position error and sensitivity ratio can
+                             ## turn the heading on these shots, to first order. NaN on refusal.
     spanDeg*: float64        ## Retained bearing coverage, 360° minus the largest gap, or NaN.
     used*, leftOut*: int     ## Counts kept for the reported evidence and left out of it.
     steepShots*: int         ## Kept shots strictly nearer than the water depth.
 
   Observation = object
-    azimuth, axis: float64
+    azimuth, axis, offset, verticalSlope: float64
     pressureSense, verticalSense: int8
     steep, opposes: bool
 
   Candidate = object
-    mean, spread: float64
+    mean, spread, axisReference: float64
     kept: seq[int]
 
   VerticalAgreement = enum
     vaUnknown, vaSplit, vaAgrees
 
-  Geometry = object
-    span, amplitude, error, inflation, reach, concentration: float64
-    narrow: bool
-
 const
   # The 20-shot trials can lose one shot to trimming; the 40-shot trials have room.
   MinShots = 19
   MinSteep = 8
-  # A half circle supports the once-round fit; a quarter circle does not.
-  MinSpan = 150.0
-  MaxLineWidth = 15.0
   # Retains tilted gathers while rejecting most half-peak-noise gathers.
   MaxSpread = 16.0
-  # Wide but clustered layouts can also leave the intercept poorly determined.
-  MaxInflation = 16.0
-  # Degrees the once-round term can move the mean, combined with two standard errors.
-  # Of 4000 synthetic level half circles 96 % pass; of 4000 with a tilt or a wrong node position
-  # at most 1 in 300 is answered more than 5° wrong without a reservation.
-  MaxReach = 3.9
-  # Length of the mean twice-round bearing vector: 0 all round, 1 on a line. It scales the turn
-  # from unequal sensitivities, which reaches 6.4° with Y at 0.8 of X. Of 3200 synthetic nodes with
-  # 40 shots all round none passes the limit; of 3200 on four parallel lines all do, from 0.64 up.
-  MaxConcentration = 0.5
   # Float32 samples perturb a clean principal direction by a few microdegrees.
   AngleRoundoff = 1e-5
 
@@ -135,11 +118,14 @@ func windowMotion[T: SampleType](x, y, z, p: openArray[T], lo, hi: int,
       vp > 0 and vp.finite:
     let
       # Halve both arguments to keep twice the covariance representable.
-      angle = 0.5 * arctan2(xy - sx / n * sy, 0.5 * vx - 0.5 * vy)
+      covXY = xy - sx / n * sy
+      angle = 0.5 * arctan2(covXY, 0.5 * vx - 0.5 * vy)
       c = cos(angle)
       s = sin(angle)
+      verticalCov = c * (xz - sx / n * sz) + s * (yz - sy / n * sz)
+      axisVariance = c * c * vx + (2 * c * s) * covXY + s * s * vy
     result = ShotMotion(why: smOk, axisDeg: radToDeg(angle),
-      verticalSense: sense(c * (xz - sx / n * sz) + s * (yz - sy / n * sz)))
+      verticalSense: sense(verticalCov), verticalSlope: verticalCov / axisVariance)
     when withPressure:
       # Outward horizontal motion opposes a pressure rise in the recorded polarity.
       result.pressureSense = sense(-(c * (xp - sx / n * sp) + s * (yp - sy / n * sp)))
@@ -217,8 +203,9 @@ proc candidate(obs: openArray[Observation], handed: Handedness, pressure: bool):
     angles.add wrapped(shotHeading(o, handed, o.pressureSense), period)
     if not axial[i]:
       directed.add angles[i]
+  var anchor = 0.0
   if directed.len > 0 and directed.len < angles.len:
-    let anchor = medoid(directed, period)
+    anchor = medoid(directed, period)
     for i, a in angles.mpairs:
       if axial[i]:
         a = wrapped(anchor + difference(a, anchor, 180), period)
@@ -234,6 +221,7 @@ proc candidate(obs: openArray[Observation], handed: Handedness, pressure: bool):
       result.kept.add i
       keptAngles.add angle * (360 / period)
   result.mean = wrapped(circularMeanDeg(keptAngles).meanDeg * (period / 360), period)
+  result.axisReference = if pressure: anchor else: result.mean
   var squares = 0.0
   for i in result.kept:
     squares += difference(angles[i], result.mean, period) ^ 2
@@ -256,87 +244,77 @@ func verticalAgreement(obs: openArray[Observation], c: Candidate,
   if count >= MinSteep:
     result = if max(aligned, count - aligned) >= count - count div 3: vaAgrees else: vaSplit
 
-func coverage(bearings: openArray[float64], period: float64): float64 =
+func coverage(bearings: openArray[float64]): float64 =
   # The input is sorted and nonempty.
-  var gap = period + bearings[0] - bearings[^1]
+  var gap = 360 + bearings[0] - bearings[^1]
   for i in 1..<bearings.len:
     gap = max(gap, bearings[i] - bearings[i - 1])
-  result = period - gap
+  result = 360 - gap
 
-proc geometry(obs: openArray[Observation], c: Candidate, handed: Handedness): Geometry =
-  result = Geometry(span: NaN, amplitude: NaN, error: NaN, inflation: Inf, reach: NaN)
-  if c.kept.len > 0:
-    let n = float64(c.kept.len)
-    var bearings, axes: seq[float64] = @[]
-    var cs, sn, residuals: seq[float64] = @[]
-    var sumC, sumS, sumC2, sumS2, sumR = 0.0
-    for i in c.kept:
-      let
-        o = obs[i]
-        period = if o.pressureSense == 0: 180.0 else: 360.0
-        r = difference(shotHeading(o, handed, o.pressureSense), c.mean, period)
-      bearings.add o.azimuth
-      axes.add wrapped(o.azimuth, 180)
-      cs.add cos(degToRad(o.azimuth))
-      sn.add sin(degToRad(o.azimuth))
-      residuals.add r
-      sumC += cs[^1]
-      sumS += sn[^1]
-      sumC2 += cos(degToRad(2 * o.azimuth))
-      sumS2 += sin(degToRad(2 * o.azimuth))
-      sumR += r
-    axes.sort()
-    result.span = coverage(bearings, 360)
-    result.narrow = coverage(axes, 180) <= MaxLineWidth
-    result.concentration = hypot(sumC2, sumS2) / n
+func headingTurn(obs: openArray[Observation], c: Candidate, handed: Handedness,
+    tiltDeg, positionM, sensitivityRatio: float64): float64 =
+  var tiltN, tiltE, posN, posE, gainN, gainE = 0.0
+  for i in c.kept:
     let
-      meanC = sumC / n
-      meanS = sumS / n
-      meanR = sumR / n
-    var cc, ss, sc, rc, rs = 0.0
-    for i in 0..<cs.len:
-      cs[i] -= meanC
-      sn[i] -= meanS
-      residuals[i] -= meanR
-      cc += cs[i] * cs[i]
-      ss += sn[i] * sn[i]
-      sc += sn[i] * cs[i]
-      rc += residuals[i] * cs[i]
-      rs += residuals[i] * sn[i]
-    let det = cc * ss - sc * sc
-    if not result.narrow and det > 1e-12 * n * n and c.kept.len > 3:
-      let
-        a = (ss * rc - sc * rs) / det
-        b = (cc * rs - sc * rc) / det
-        leverage = 1 / n + (ss * meanC ^ 2 - 2 * sc * meanC * meanS + cc * meanS ^ 2) / det
-      var squares = 0.0
-      for i in 0..<cs.len:
-        squares += (residuals[i] - a * cs[i] - b * sn[i]) ^ 2
-      result.amplitude = hypot(a, b)
-      result.reach = result.amplitude * hypot(meanC, meanS)
-      result.error = sqrt(squares / (n - 3) * leverage)
-      result.inflation = n * leverage
+      o = obs[i]
+      az = degToRad(o.azimuth)
+      north = cos(az)
+      east = sin(az)
+      # Where pressure leaves the sense open, use the direction aligned with the fit.
+      direction =
+        if o.pressureSense != 0: o.pressureSense
+        else:
+          let delta = difference(shotHeading(o, handed, 1), c.axisReference, 360)
+          if delta >= -90 and delta < 90: 1'i8 else: -1'i8
+      slope = o.verticalSlope * float64(direction)
+    tiltN += slope * north
+    tiltE += slope * east
+    posN += north / o.offset
+    posE += east / o.offset
+    gainN += cos(2 * az)
+    gainE += sin(2 * az)
+  let
+    tilt = sin(degToRad(tiltDeg)) * hypot(tiltN, tiltE)
+    position = positionM * hypot(posN, posE)
+    sensitivity = arcsin((sensitivityRatio - 1) / (sensitivityRatio + 1)) * hypot(gainN, gainE)
+  result = radToDeg((tilt + position + sensitivity) / float64(c.kept.len))
 
 proc fitHeading*(shots: openArray[ShotMotion], azimuthDeg, offsetM: openArray[float64],
-    depthM: float64, params = HeadingParams()): HeadingFit =
+    depthM, tiltDeg, positionM, sensitivityRatio: float64, params = HeadingParams()): HeadingFit =
   ## Fits a heading from source-to-node bearings clockwise from grid north.
   ##
   ## Give one bearing and positive horizontal offset in metres per shot, in any order.
   ##
+  ## State what may still be wrong: `tiltDeg`, the tilt left in the traces; `positionM`, the
+  ## error of the node's position; `sensitivityRatio`, the larger horizontal sensitivity over
+  ## the smaller.
+  ##
+  ## A tilt turns a shot's heading by its vertical over radial first motion and a position
+  ## error by one over its offset, both once round the compass; unlike sensitivities turn it
+  ## by up to arcsin((ratio - 1) / (ratio + 1)), twice round. `turnDeg` is their sum for these
+  ## shots: shots all round cancel all three, two lines at right angles the last.
+  ##
+  ## It is a figure for the stated sizes, not a limit of error: larger ones turn the heading
+  ## further and nothing in the scatter shows it. Noise of a tenth of the peak raised the
+  ## turn by up to a fifth on synthetic nodes.
+  ##
+  ## Raises `ValueError` for unequal array lengths, a nonpositive or nonfinite depth, a
+  ## negative or nonfinite tilt or position error, or a ratio below 1.
+  ##
   ## Leaves out shots with unusable windows or geometry.
-  ##
-  ## Raises `ValueError` for unequal array lengths or a nonpositive or nonfinite depth in metres.
-  ##
-  ## `errorDeg` uses the residual scatter after fitting a free once-round term.
-  ##
-  ## Systematic biases such as unequal horizontal sensitivities are outside that error.
   ##
   ## The heading is NaN on refusal. When polarity is open, the caller gets both bearings.
   if shots.len != azimuthDeg.len or shots.len != offsetM.len or
       not (depthM > 0 and depthM.finite):
     raise newException(ValueError, "fitHeading needs equal array lengths and positive finite depth")
+  if tiltDeg < 0 or not tiltDeg.finite:
+    raise newException(ValueError, "fitHeading needs a nonnegative finite tilt in degrees")
+  if positionM < 0 or not positionM.finite:
+    raise newException(ValueError, "fitHeading needs a nonnegative finite position error in metres")
+  if sensitivityRatio < 1 or not sensitivityRatio.finite:
+    raise newException(ValueError, "fitHeading needs a finite sensitivity ratio of at least 1")
   result = HeadingFit(headingDeg: NaN, otherDeg: NaN, errorDeg: NaN, spreadDeg: NaN,
-    otherSpreadDeg: NaN, onceRoundDeg: NaN, spanDeg: NaN)
+    otherSpreadDeg: NaN, turnDeg: NaN, spanDeg: NaN)
   var obs: seq[Observation] = @[]
   var pressure = false
   for i, shot in shots:
@@ -346,7 +324,7 @@ proc fitHeading*(shots: openArray[ShotMotion], azimuthDeg, offsetM: openArray[fl
       let steep = offsetM[i] < depthM
       obs.add Observation(azimuth: wrapped(azimuthDeg[i], 360), axis: shot.axisDeg,
         pressureSense: shot.pressureSense, verticalSense: shot.verticalSense,
-        steep: steep, opposes: shot.opposes)
+        steep: steep, opposes: shot.opposes, offset: offsetM[i], verticalSlope: shot.verticalSlope)
       pressure = pressure or shot.pressureSense != 0
   result.used = obs.len
   if obs.len < MinShots:
@@ -354,8 +332,10 @@ proc fitHeading*(shots: openArray[ShotMotion], azimuthDeg, offsetM: openArray[fl
   else:
     # A fixed reduction order makes the result independent of shot and chunk order.
     obs.sort(proc(a, b: Observation): int =
-      cmp((a.azimuth, a.axis, a.pressureSense, a.verticalSense, a.steep, a.opposes),
-        (b.azimuth, b.axis, b.pressureSense, b.verticalSense, b.steep, b.opposes)))
+      cmp((a.azimuth, a.axis, a.pressureSense, a.verticalSense, a.steep, a.opposes,
+          a.offset, a.verticalSlope),
+        (b.azimuth, b.axis, b.pressureSense, b.verticalSense, b.steep, b.opposes,
+          b.offset, b.verticalSlope)))
     let
       otherHand = if params.handed == hdRight: hdLeft else: hdRight
       primary = candidate(obs, params.handed, pressure)
@@ -372,35 +352,30 @@ proc fitHeading*(shots: openArray[ShotMotion], azimuthDeg, offsetM: openArray[fl
     let
       mirrored = not fits and otherFits
       picked = if mirrored: alternate else: primary
-      pickedHand = if mirrored: otherHand else: params.handed
-      g = geometry(obs, picked, pickedHand)
     result.used = picked.kept.len
     result.spreadDeg = primary.spread
     result.otherSpreadDeg = alternate.spread
-    result.spanDeg = g.span
+    var bearings: seq[float64] = @[]
     var checked, opposed, signed = 0
     for i in picked.kept:
       let o = obs[i]
+      bearings.add o.azimuth
       signed += int(o.pressureSense != 0)
       if o.steep:
         inc result.steepShots
         checked += int(o.pressureSense != 0)
         opposed += int(o.pressureSense != 0 and o.opposes)
+    result.spanDeg = coverage(bearings)
     if not (fits or otherFits):
       result.why.incl hfScattered
     elif result.used < MinShots:
       result.why.incl hfTooFew
-    elif g.span < MinSpan or (not g.narrow and
-        (g.inflation > MaxInflation or hypot(g.reach, 2 * g.error) > MaxReach)):
-      result.why.incl hfOneSided
     elif mirrored:
       result.why.incl hfMirrored
     else:
       result.headingDeg = picked.mean
-      result.errorDeg = g.error
-      result.onceRoundDeg = g.amplitude
-      if g.concentration > MaxConcentration:
-        result.why.incl hfAlongLine
+      result.errorDeg = result.spreadDeg / sqrt(float64(result.used))
+      result.turnDeg = headingTurn(obs, picked, params.handed, tiltDeg, positionM, sensitivityRatio)
       if otherFits:
         result.why.incl hfHandednessOpen
       if signed == 0:

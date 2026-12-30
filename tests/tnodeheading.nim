@@ -1,13 +1,9 @@
-## Synthetic first motions for the heading fit. Replacing fitHeading with a
-## default result fails the shot count and heading. Replacing motionOf with a
-## successful empty value fails the window and component checks. Removing
-## the trim, coverage, handedness or polarity guards fails the named cases.
-## Lowering the roundoff floor to 1e-9 trims a clean float32 gather.
-## Without the MaxReach check the tilted and misplaced half circles and the 240 degree
-## ring answer unmarked. With hfAlongLine only on narrow lines, four parallel lines and
-## lines crossing at 30 degrees do. Without the standard error in that check the half
-## circle with alternating errors answers. Dropping the length of any one trace from
-## motionOf's window check fails that component's short trace.
+## Synthetic first motions for the heading fit. Removing the retained-shot turn terms,
+## substituting depth/offset for the vertical slope, or skipping a size check fails the
+## named cases. Restoring a layout refusal or a layout-dependent error fails the answered
+## quarter, line and half-circle cases. Removing the trim, handedness or polarity guards
+## fails the named cases. Lowering the roundoff floor to 1e-9 trims a clean float32 gather.
+## Omitting a component from the window length check fails its short trace.
 
 import std/[algorithm, assertions, math, random, strformat]
 import processSEG/nodes/[frame, heading]
@@ -26,7 +22,7 @@ type
     motions: seq[ShotMotion]
     bearings, offsets: seq[float64]
   Layout = enum
-    around, half, quarter, line, crossing, ring240, parallelLines, narrowCross
+    around, half, quarter, line, crossing, ring240, parallelLines, lines3, oneSidedLine
   Polarity = enum
     normal, xReversed, yReversed, xyReversed, pressureReversed, zReversed, pzReversed
 
@@ -42,12 +38,15 @@ func angularError(a, b: float64): float64 =
   abs(floorMod(a - b + 180, 360) - 180)
 
 proc traces[T: SampleType](bearing, offset, pitch, gainY: float64, polarity: Polarity,
-    heading = Heading, depth = Depth): Shot[T] =
+    heading = Heading, depth = Depth, gainX = 1.0, tiltAz = 0.0,
+    headWave = false): Shot[T] =
   let
-    angle = degToRad(bearing)
-    m = initRotation(heading, pitch).matrix
-    horizontal = offset / hypot(offset, depth)
-    vertical = depth / hypot(offset, depth)
+    # Express the shot in the tilt frame and pitch about that frame's east axis.
+    angle = degToRad(bearing - heading - tiltAz)
+    m = rotationFromAngles(0, pitch, -tiltAz, aoZYX).matrix
+    horizontal = if headWave: 1500.0 / 1800 else: offset / hypot(offset, depth)
+    vertical = if headWave: -sqrt(1 - horizontal * horizontal) else: depth / hypot(offset, depth)
+    hasSecondPulse = not headWave and offset >= depth
     north = horizontal * cos(angle)
     east = horizontal * sin(angle)
   for c in 0..2:
@@ -57,12 +56,12 @@ proc traces[T: SampleType](bearing, offset, pitch, gainY: float64, polarity: Pol
       direct = horizontalInSensor + verticalInSensor
       refracted = horizontalInSensor - verticalInSensor
     for i in 0..<Samples:
-      result[c][i] = T(direct * Direct[i] + (if offset >= depth: 0.6 * refracted * Refracted[i]
+      result[c][i] = T(direct * Direct[i] + (if hasSecondPulse: 0.6 * refracted * Refracted[i]
         else: 0.0))
   for i in 0..<Samples:
-    result[3][i] = T(-Direct[i] - (if offset >= depth: 0.6 * Refracted[i] else: 0.0))
+    result[3][i] = T(-Direct[i] - (if hasSecondPulse: 0.6 * Refracted[i] else: 0.0))
   let
-    signX = if polarity in {xReversed, xyReversed}: -1.0 else: 1.0
+    signX = if polarity in {xReversed, xyReversed}: -gainX else: gainX
     signY = if polarity in {yReversed, xyReversed}: -gainY else: gainY
     signZ = if polarity in {zReversed, pzReversed}: -1.0 else: 1.0
     signP = if polarity in {pressureReversed, pzReversed}: -1.0 else: 1.0
@@ -79,7 +78,8 @@ proc motion[T: SampleType](shot: Shot[T], pressure: bool, arrival = Arrival): Sh
 proc survey[T: SampleType](rng: var Rand, n = 200, steep = 20, layout = around,
     polarity = normal, pressure = true, noise = 0.1, pitch = 0.0, wrongPosition = 0.0,
     gainY = 1.0, foreign = false, nearLine = 0.0, scatter = 3.0, minFar = 100.0,
-    heading = Heading, depth = Depth): Survey =
+    heading = Heading, depth = Depth, gainX = 1.0, crossAngle = 90.0,
+    tiltAz = 0.0, positionAz = 90.0, oppositeNear = false, areaOffsets = false): Survey =
   for i in 0..<n:
     let
       along = if layout == parallelLines: rng.rand(-800.0..800.0) else: 0.0
@@ -87,31 +87,38 @@ proc survey[T: SampleType](rng: var Rand, n = 200, steep = 20, layout = around,
       bearing =
         case layout
         of around: rng.rand(360.0)
-        of half: 40 + rng.rand(180.0)
+        of half: 40 + rng.rand(180.0) + (if oppositeNear and i < steep: 180.0 else: 0.0)
         of quarter: 40 + rng.rand(90.0)
         of line: 40.0 + float64(i mod 2) * 180 + rng.rand(nearLine)
-        of crossing: 40.0 + float64(i mod 4) * 90
+        of crossing: 40.0 + float64(i mod 2) * 180 + float64(i mod 4 div 2) * crossAngle
+        of lines3: 40.0 + float64(i mod 6) * 60
+        of oneSidedLine: 40.0 + rng.rand(4.0)
         of ring240: 40 + rng.rand(240.0)
         of parallelLines: 40 + radToDeg(arctan2(across, along))
-        of narrowCross: 40.0 + float64(i mod 2) * 180 + float64(i mod 4 div 2) * 30
       offset =
         if layout == parallelLines: hypot(along, across)
         elif i < steep: 55 + rng.rand(40.0)
+        elif areaOffsets: sqrt(rng.rand(800.0 ^ 2 - minFar ^ 2) + minFar ^ 2)
         else: minFar + rng.rand(800 - minFar)
       direction = if foreign and i mod 5 == 0: bearing + 65 else: bearing
       angle = rng.gauss(direction, scatter)
       sourceAngle = degToRad(bearing)
-      north = offset * cos(sourceAngle)
-      east = offset * sin(sourceAngle) + wrongPosition
-    var shot = traces[T](angle, offset, pitch, gainY, polarity, heading, depth)
+      north = offset * cos(sourceAngle) + wrongPosition * cos(degToRad(positionAz))
+      east = offset * sin(sourceAngle) + wrongPosition * sin(degToRad(positionAz))
+    var shot = traces[T](angle, offset, pitch, gainY, polarity, heading, depth, gainX, tiltAz,
+      headWave = minFar >= 550 and i >= steep)
     for c in 0..3:
       shot[c].addNoise(noise * offset / 500, seed = rng.rand(1..1_000_000_000).int64)
     result.motions.add motion(shot, pressure)
     result.bearings.add radToDeg(arctan2(east, north))
     result.offsets.add hypot(north, east)
 
-proc fit(s: Survey, params = HeadingParams(), depth = Depth): HeadingFit =
-  fitHeading(s.motions, s.bearings, s.offsets, depth, params)
+proc fit(s: Survey, params = HeadingParams(), depth = Depth, tilt = 0.0, position = 0.0,
+    ratio = 1.0): HeadingFit =
+  fitHeading(s.motions, s.bearings, s.offsets, depth, tilt, position, ratio, params)
+
+proc assertScatterError(f: HeadingFit) =
+  doAssert f.errorDeg == f.spreadDeg / sqrt(float64(f.used)), $f
 
 proc assertGood(f: HeadingFit, tolerance: float64) =
   doAssert angularError(f.headingDeg, Heading) <= tolerance, $f
@@ -162,7 +169,7 @@ proc layouts(rng: var Rand) =
   assertGood(clean, 1e-5)
 
   let all = survey[float32](rng)
-  let regular = all.fit
+  let regular = all.fit(tilt = 5, position = 20, ratio = 1.25)
   doAssert regular.used + regular.leftOut == all.motions.len and regular.used >= 190,
     "all-round shot counts"
   assertGood(regular, 0.9)
@@ -171,34 +178,41 @@ proc layouts(rng: var Rand) =
 
   let halfFit = survey[float64](rng, layout = half).fit
   assertGood(halfFit, 1.6)
-  doAssert halfFit.errorDeg > regular.errorDeg * 1.7, "once-round term inflates error on one side"
+  assertScatterError(halfFit)
+  doAssert halfFit.turnDeg == 0, "zero stated errors give zero turn on one side"
   let quarterFit = survey[float32](rng, layout = quarter).fit
-  doAssert hfOneSided in quarterFit.why and quarterFit.headingDeg.isNaN, "quarter circle"
+  assertGood(quarterFit, 1.6)
+  doAssert quarterFit.turnDeg == 0, "quarter circle answers with zero stated turn"
   let oneEnd = survey[float32](rng, layout = line)
   doAssertRaises ValueError:
-    discard fitHeading(oneEnd.motions, [], oneEnd.offsets, Depth)
+    discard fitHeading(oneEnd.motions, [], oneEnd.offsets, Depth, 0, 0, 1)
   doAssertRaises ValueError:
-    discard fitHeading(oneEnd.motions, oneEnd.bearings, oneEnd.offsets, NaN)
+    discard oneEnd.fit(depth = NaN)
   var endOnly: Survey
   for i in countup(0, oneEnd.motions.high, 2):
     endOnly.motions.add oneEnd.motions[i]
     endOnly.bearings.add oneEnd.bearings[i]
     endOnly.offsets.add oneEnd.offsets[i]
   let narrow = endOnly.fit
-  doAssert hfOneSided in narrow.why and narrow.headingDeg.isNaN, "one end of a line"
-  let endFit = fitHeading(oneEnd.motions.toOpenArray(0, 0), [40.0], [100.0], Depth)
-  doAssert hfTooFew in endFit.why and endFit.headingDeg.isNaN, "too few shots"
+  assertGood(narrow, 1.6)
+  doAssert narrow.turnDeg == 0, "one end of a line answers with zero stated turn"
+  let endFit = fitHeading(oneEnd.motions.toOpenArray(0, 0), [40.0], [100.0], Depth, 0, 0, 1)
+  doAssert endFit.why == {hfTooFew} and endFit.headingDeg.isNaN and endFit.turnDeg.isNaN and
+    endFit.errorDeg.isNaN, "too few shots"
   let lineFit = oneEnd.fit
   assertGood(lineFit, 1.4)
-  doAssert hfAlongLine in lineFit.why and lineFit.errorDeg.isNaN, "one line error is undefined"
-  let unequal = survey[float32](rng, layout = line, gainY = 0.8).fit
-  doAssert hfAlongLine in unequal.why and angularError(unequal.headingDeg, Heading) in 3.0..9.0,
+  assertScatterError(lineFit)
+  doAssert lineFit.errorDeg > 0 and lineFit.turnDeg == 0, "one line has scatter error"
+  let unequal = survey[float32](rng, layout = line, gainY = 0.8).fit(ratio = 1.25)
+  doAssert unequal.turnDeg in 6.3..6.5 and angularError(unequal.headingDeg, Heading) in 3.0..9.0,
     "one-line unequal sensitivities can give a biased heading"
   var lineRng = rng
-  let corridor = survey[float32](lineRng, layout = line, nearLine = 10).fit
-  doAssert hfAlongLine in corridor.why and corridor.errorDeg.isNaN, "narrow two-ended corridor"
-  let opened = survey[float32](lineRng, layout = line, nearLine = 24).fit
-  doAssert hfAlongLine in opened.why and opened.errorDeg > 0, "wider corridor resolves error"
+  let corridor = survey[float32](lineRng, layout = line, nearLine = 10).fit(ratio = 1.25)
+  assertScatterError(corridor)
+  let opened = survey[float32](lineRng, layout = line, nearLine = 24).fit(ratio = 1.25)
+  assertScatterError(opened)
+  doAssert 0 < opened.turnDeg and opened.turnDeg < corridor.turnDeg,
+    "a wider corridor cancels more of the sensitivity turn"
   let crossed = survey[float32](rng, layout = crossing).fit
   assertGood(crossed, 1.4)
   doAssert crossed.why == {}, "directed crossing lines determine handedness"
@@ -215,28 +229,32 @@ proc layouts(rng: var Rand) =
   let sparseAxes = survey[float64](sparseRng, layout = crossing, steep = 4, pressure = false).fit
   doAssert hfHandednessOpen in sparseAxes.why, "four steep shots cannot settle handedness"
 
-  # A wide span alone cannot save a layout with no independent cosine term.
+  # A wide span can conceal a cluster that leaves most of a sensitivity turn.
   var imbalanced: Survey
   for i in 0..<80:
     let angle = if i == 0: 43.0 elif i == 1: 237.0 else: 140.0 + float64(i mod 2)
     imbalanced.motions.add motion(traces[float64](angle, 75, 0, 1, normal), true)
     imbalanced.bearings.add angle
     imbalanced.offsets.add 75
-  let weak = imbalanced.fit
-  doAssert weak.spanDeg > 180 and weak.why == {hfOneSided}, "ill-conditioned once-round fit"
+  let weak = imbalanced.fit(ratio = 1.25)
+  assertGood(weak, 1e-6)
+  doAssert weak.spanDeg > 180 and weak.turnDeg > 5, "wide span with clustered bearings"
 
-  # Alternating errors on a half circle leave no once-round term, only its uncertainty.
+  # Alternating errors on a half circle contribute scatter.
   for error in [1.0, 9.0]:
     var alternating: Survey
     for i in 0..<24:
       let
         angle = 40 + float64(i) * 180 / 23
         direction = if i mod 2 == 0: angle + error else: angle - error
-      alternating.motions.add motion(traces[float64](direction, 75, 0, 1, normal), true)
+      alternating.motions.add motion(
+        traces[float64](direction, 75, 0, 1, normal, heading = 90), true)
       alternating.bearings.add angle
       alternating.offsets.add 75
-    let f = alternating.fit
-    doAssert f.why == (if error == 1: {} else: {hfOneSided}), "own error on one side: " & $f
+    let f = alternating.fit(tilt = 5)
+    doAssert f.why == {} and abs(f.errorDeg - error / sqrt(24.0)) < 1e-8,
+      "scatter error on one side: " & $f
+    doAssert f.turnDeg > 3, "pressure keeps opposite principal-axis signs aligned"
 
   var trimmed: Survey
   for i in 0..<19:
@@ -277,12 +295,12 @@ proc layouts(rng: var Rand) =
   doAssert windowOnly.fit.why == {hfTooFew}, "shots without a window are left out"
   let scattered = survey[float64](rng, noise = 1.0).fit
   doAssert hfScattered in scattered.why and scattered.headingDeg.isNaN, "scattered first motion"
-  let tilt = survey[float64](rng, pitch = 15).fit
+  let tilt = survey[float64](rng, pitch = 15).fit(tilt = 15)
   assertGood(tilt, 2.0)
-  doAssert tilt.onceRoundDeg > regular.onceRoundDeg, "tilt produces a once-round term"
-  let shifted = survey[float64](rng, wrongPosition = 20).fit
+  doAssert tilt.turnDeg > 0, "stated tilt contributes a turn"
+  let shifted = survey[float64](rng, wrongPosition = 20).fit(position = 20)
   assertGood(shifted, 2.0)
-  doAssert shifted.onceRoundDeg > regular.onceRoundDeg, "position error produces a once-round term"
+  doAssert shifted.turnDeg > 0, "stated position error contributes a turn"
   let foreign = survey[float64](rng, foreign = true).fit
   assertGood(foreign, 1.3)
   doAssert foreign.leftOut in 39..50, "robust trim of foreign shots"
@@ -317,11 +335,11 @@ proc layouts(rng: var Rand) =
       chunked.motions.add all.motions[i]
       chunked.bearings.add all.bearings[i]
       chunked.offsets.add all.offsets[i]
-  let reverse = chunked.fit
+  let reverse = chunked.fit(tilt = 5, position = 20, ratio = 1.25)
   doAssert regular.why == reverse.why and regular.headingDeg == reverse.headingDeg and
     regular.errorDeg == reverse.errorDeg and regular.spreadDeg == reverse.spreadDeg and
     regular.otherSpreadDeg == reverse.otherSpreadDeg and
-    regular.onceRoundDeg == reverse.onceRoundDeg and regular.spanDeg == reverse.spanDeg and
+    regular.turnDeg == reverse.turnDeg and regular.spanDeg == reverse.spanDeg and
     regular.used == reverse.used and regular.leftOut == reverse.leftOut and
     regular.steepShots == reverse.steepShots, "fit changed when shot chunks were reordered"
 
@@ -404,67 +422,172 @@ proc studyRows(rng: var Rand) =
       doAssert errors.len in 68..94 and p95 < 2.6, $row
     of moderateNoise:
       doAssert errors.len in 5..24 and p95 < 4.5 and errors[^1] < 5, $row
-    of strongNoise, quarterCircle:
+    of strongNoise:
       doAssert errors.len == 0, $row
+    of quarterCircle:
+      doAssert errors.len >= 93 and p95 < 1.7, $row
     of tilted, shifted, foreignShots:
       doAssert errors.len >= 93 and median < 0.9 and errors[^1] < 5, $row
     of halfCircle:
-      doAssert errors.len >= 93 and p95 < 1.7 and own > 0.5, $row
+      doAssert errors.len >= 93 and p95 < 1.7 and own in 0.2..0.45, $row
     of oneLine:
-      doAssert errors.len == Trials and p95 < 1.1 and own.isNaN, $row
+      doAssert errors.len == Trials and p95 < 1.1 and own in 0.2..0.45, $row
     of unequalLine:
       doAssert errors.len == Trials and median in 3.0..7.0 and p95 > 5, $row
     of axisOnly:
       doAssert errors.len == Trials and p95 < 0.95, $row
 
-proc layoutRows(rng: var Rand) =
-  # Layouts where a tilt, a wrong node position or unequal sensitivities turn the mean by more
-  # than 5 degrees, and level nodes on sound layouts, which must keep an unmarked answer.
+proc statedSizes() =
+  for invalid in [-1.0, NaN, Inf, -Inf]:
+    doAssertRaises ValueError:
+      discard Survey().fit(tilt = invalid)
+    doAssertRaises ValueError:
+      discard Survey().fit(position = invalid)
+  for invalid in [0.999, NaN, Inf, -Inf]:
+    doAssertRaises ValueError:
+      discard Survey().fit(ratio = invalid)
+
+  var directed, mixed, axial: Survey
+  for i in 0..<40:
+    let bearing = 65.0 + float64(i)
+    let shot = traces[float64](bearing, 75, 0, 1, normal)
+    directed.motions.add motion(shot, true)
+    mixed.motions.add motion(shot, i mod 2 == 0)
+    axial.motions.add motion(shot, false)
+    directed.bearings.add bearing
+    directed.offsets.add 75
+  mixed.bearings = directed.bearings
+  mixed.offsets = directed.offsets
+  axial.bearings = directed.bearings
+  axial.offsets = directed.offsets
+  let
+    tilt = directed.fit(tilt = 5).turnDeg
+    position = directed.fit(position = 10).turnDeg
+    sensitivity = directed.fit(ratio = 1.25).turnDeg
+    doubledTilt = radToDeg(arcsin(2 * sin(degToRad(5.0))))
+    doubledSensitivity = sin(2 * arcsin((1.25 - 1) / (1.25 + 1)))
+    doubledRatio = (1 + doubledSensitivity) / (1 - doubledSensitivity)
+    combined = directed.fit(tilt = 5, position = 10, ratio = 1.25)
+  doAssert directed.fit.turnDeg == 0, "zero stated sizes"
+  doAssert abs(directed.fit(tilt = doubledTilt).turnDeg - 2 * tilt) < 1e-12, "tilt scaling"
+  doAssert abs(directed.fit(position = 20).turnDeg - 2 * position) < 1e-12, "position scaling"
+  doAssert abs(directed.fit(ratio = doubledRatio).turnDeg - 2 * sensitivity) < 1e-12,
+    "sensitivity scaling"
+  doAssert abs(combined.turnDeg - (tilt + position + sensitivity)) < 1e-12, "turn terms add"
+  doAssert abs(mixed.fit(tilt = 5, position = 10, ratio = 1.25).turnDeg -
+    combined.turnDeg) < 1e-12, "mixed pressure leaves the turn unchanged"
+  doAssert abs(axial.fit(tilt = 5, position = 10, ratio = 1.25).turnDeg -
+    combined.turnDeg) < 1e-12, "the other direction of the axis has the same turn"
+
+  var withOutliers = directed
+  for i in 0..<3:
+    withOutliers.motions.add motion(traces[float64](15.0 + float64(i), 75, 0, 1, normal), true)
+    withOutliers.bearings.add 95.0
+    withOutliers.offsets.add 1.0
+  let trimmed = withOutliers.fit(tilt = 5, position = 10, ratio = 1.25)
+  doAssert trimmed.leftOut == 3 and trimmed.turnDeg == combined.turnDeg,
+    "trimmed shots cannot contribute to the turn"
+
+type LayoutRow = object
+  name: string
+  layout = around
+  shots = 200
+  depth = Depth
+  minFar = 100.0
+  steep = 20
+  noise = 0.1
+  tilt, position: float64
+  gainX = 1.0
+  gainY = 1.0
+  crossAngle = 90.0
+  oppositeNear, turned: bool
+  turnBand: Slice[float64]
+
+proc layoutRows() =
   const Trials = 32
-  type Row = enum
-    deepTilt5, deepTilt15, half40m, half60m, half100m, ring100m,
-    parallelWeakY, parallelStrongY, narrowWeakY, narrowStrongY,
-    allRound, allRound40, halfCircle, ring, rightAngle
-  for row in Row:
-    let depth = if row == deepTilt5: 1000.0 elif row == deepTilt15: 300.0 else: Depth
-    var silent, unmarked, refused, marked = 0
+  const LayoutTable = [
+    LayoutRow(name: "deep tilt 5", layout: half, depth: 1000, steep: 0, noise: 0.033,
+      tilt: 5, turned: true, turnBand: 4.5..7.5),
+    # The direct and refracted pulses in this generator give a larger turn at 300 m.
+    LayoutRow(name: "deep tilt 15", layout: half, depth: 300, tilt: 15,
+      turned: true, turnBand: 5.6..9.4),
+    LayoutRow(name: "half position 40", layout: half, position: 40, turned: true,
+      turnBand: 3.6..6.0),
+    LayoutRow(name: "half position 60", layout: half, position: 60, turned: true,
+      turnBand: 4.9..8.2),
+    LayoutRow(name: "half position 100", layout: half, position: 100, turned: true,
+      turnBand: 7.7..12.9),
+    LayoutRow(name: "ring position 100", layout: ring240, position: 100, turned: true,
+      turnBand: 5.5..9.3),
+    LayoutRow(name: "parallel Y 0.8", layout: parallelLines, gainY: 0.8,
+      turned: true, turnBand: 3.6..6.1),
+    LayoutRow(name: "parallel Y 1.25", layout: parallelLines, gainY: 1.25,
+      turned: true, turnBand: 3.6..6.1),
+    LayoutRow(name: "cross 30 Y 0.8", layout: crossing, crossAngle: 30, gainY: 0.8,
+      turned: true, turnBand: 4.1..6.9),
+    LayoutRow(name: "cross 30 Y 1.25", layout: crossing, crossAngle: 30, gainY: 1.25,
+      turned: true, turnBand: 4.1..6.9),
+    LayoutRow(name: "cross 60", layout: crossing, crossAngle: 60, gainX: 0.8, gainY: 1.25,
+      turned: true, turnBand: 4.7..7.9),
+    LayoutRow(name: "cross 65", layout: crossing, crossAngle: 65, gainX: 0.8, gainY: 1.25,
+      turned: true, turnBand: 4.0..6.7),
+    LayoutRow(name: "cross 65 tilt 5", layout: crossing, crossAngle: 65, tilt: 5,
+      gainX: 0.8, gainY: 1.25, turned: true, turnBand: 4.0..Inf),
+    LayoutRow(name: "one line Y 0.8", layout: line, gainY: 0.8, turned: true, turnBand: 6.3..6.5),
+    LayoutRow(name: "far half tilt 15", layout: half, minFar: 550, steep: 0, tilt: 15,
+      turned: true, turnBand: 4.1..6.9),
+    LayoutRow(name: "split half tilt 15", layout: half, minFar: 550, oppositeNear: true, tilt: 15,
+      turned: true, turnBand: 5.0..8.4),
+    LayoutRow(name: "all round", tilt: 1, position: 2, gainY: 1.05, turnBand: 0.0..1.0),
+    LayoutRow(name: "all round 40", shots: 40, steep: 4, tilt: 1, position: 2, gainY: 1.05,
+      turnBand: 0.0..1.0),
+    LayoutRow(name: "half", layout: half, tilt: 1, position: 2, gainY: 1.05, turnBand: 0.0..1.0),
+    LayoutRow(name: "ring", layout: ring240, tilt: 1, position: 2, gainY: 1.05, turnBand: 0.0..1.0),
+    LayoutRow(name: "cross 90", layout: crossing, tilt: 1, position: 2, gainY: 1.05,
+      turnBand: 0.0..1.0),
+    LayoutRow(name: "three lines", layout: lines3, tilt: 1, position: 2, gainY: 1.05,
+      turnBand: 0.0..1.0),
+    LayoutRow(name: "quarter", layout: quarter, turnBand: 0.0..0.0),
+    LayoutRow(name: "one end", layout: oneSidedLine, turnBand: 0.0..0.0),
+    LayoutRow(name: "half Y 0.8", layout: half, gainY: 0.8, turnBand: 0.0..1.0),
+  ]
+  var rng = initRand(85431)
+  for row in LayoutTable:
+    var errors, turns: seq[float64] = @[]
+    var over = 0
     for trial in 0..<Trials:
       let
         heading = rng.rand(360.0)
-        layout = case row
-          of deepTilt5, deepTilt15, half40m, half60m, half100m, halfCircle: half
-          of ring100m, ring: ring240
-          of parallelWeakY, parallelStrongY: parallelLines
-          of narrowWeakY, narrowStrongY: narrowCross
-          of rightAngle: crossing
-          of allRound, allRound40: around
-        f = survey[float32](rng, n = if row == allRound40: 40 else: 200, layout = layout,
-          pitch = (if row == deepTilt5: 5.0 elif row == deepTilt15: 15.0 else: 0.0),
-          depth = depth, noise = (if row == deepTilt5: 0.033 else: 0.1),
-          wrongPosition = (case row
-            of half40m: 40.0
-            of half60m: 60.0
-            of half100m, ring100m: 100.0
-            else: 0.0),
-          gainY = (case row
-            of parallelWeakY, narrowWeakY: 0.8
-            of parallelStrongY, narrowStrongY: 1.25
-            else: 1.0),
-          heading = heading).fit(depth = depth)
-        plain = f.why <= {hfFewSteep}
-      unmarked += int(plain)
-      refused += int(f.why == {hfOneSided} and f.headingDeg.isNaN)
-      marked += int(hfAlongLine in f.why and f.errorDeg > 0)
-      silent += int(plain and angularError(f.headingDeg, heading) > 5)
-    echo &"{row}: unmarked {unmarked}/{Trials}, refused {refused}, marked {marked}, silent {silent}"
-    doAssert silent <= 1, $row
-    case row
-    of deepTilt5, deepTilt15, half40m, half60m, half100m, ring100m:
-      doAssert unmarked <= 2 and refused >= Trials div 2, $row
-    of parallelWeakY, parallelStrongY, narrowWeakY, narrowStrongY:
-      doAssert marked == Trials, $row
-    of allRound, allRound40, halfCircle, ring, rightAngle:
-      doAssert unmarked >= Trials - 2, $row
+        tiltAz = rng.rand(360.0)
+        positionAz = rng.rand(360.0)
+        f = survey[float32](rng, n = row.shots, steep = row.steep, layout = row.layout,
+          pitch = row.tilt, wrongPosition = row.position, gainX = row.gainX, gainY = row.gainY,
+          minFar = row.minFar, heading = heading, depth = row.depth, noise = row.noise,
+          crossAngle = row.crossAngle, tiltAz = tiltAz, positionAz = positionAz,
+          oppositeNear = row.oppositeNear, areaOffsets = true).fit(depth = row.depth,
+            tilt = row.tilt, position = row.position,
+            ratio = max(row.gainX, row.gainY) / min(row.gainX, row.gainY))
+      if not f.headingDeg.isNaN:
+        let error = angularError(f.headingDeg, heading)
+        assertScatterError(f)
+        doAssert f.turnDeg >= 0 and f.turnDeg < Inf, row.name & ": turn must be finite"
+        errors.add error
+        turns.add f.turnDeg
+        over += int(error > 1.3 * f.turnDeg + 4 * f.errorDeg)
+    errors.sort()
+    turns.sort()
+    doAssert errors.len >= 30, &"{row.name}: only {errors.len} answers"
+    let
+      error = errors[errors.len div 2]
+      turn = turns[turns.len div 2]
+    echo &"{row.name}: {errors.len}/{Trials}, turn {turn:.3f}, " &
+      &"median error {error:.3f}, over {over}"
+    doAssert turn in row.turnBand, &"{row.name}: median turn {turn:.3f} outside {row.turnBand}"
+    doAssert over <= 1, &"{row.name}: {over} headings beyond 1.3 x turn + 4 x scatter error"
+    if row.turned:
+      doAssert error >= 0.4 * turn, &"{row.name}: median error {error:.3f} below 0.4 x turn"
+    if row.name == "half Y 0.8":
+      doAssert error < 1, &"{row.name}: median error {error:.3f} reaches one degree"
 
 proc main*() =
   windows()
@@ -473,6 +596,7 @@ proc main*() =
   polarities(rng)
   rng = initRand(85431)
   studyRows(rng)
-  layoutRows(rng)
+  statedSizes()
+  layoutRows()
 
 when isMainModule: main()
