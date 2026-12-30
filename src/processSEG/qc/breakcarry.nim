@@ -11,9 +11,10 @@ type
     beforeMs*: float64 = 30      ## Window before the given pick.
     afterMs*: float64 = 10       ## Window after it. A longer window can drift to later arrivals.
     maxStepMs*: float64 = 10     ## Search either side of the expected time, in whole samples.
-                                 ## A step must be at least one sample under that reach, since
-                                 ## an edge fit is refused. At 4 ms the default finds steps up to
-                                 ## 4 ms and 12 ms finds 8 ms. Keep it under half the wave's period.
+                                 ## An upright fit on the edge is refused, so the largest step found
+                                 ## is one sample less, counted from the expected time rounded to a
+                                 ## sample: 8 ms at 2 ms, but 4 ms at 4 ms, where 12 finds 8 ms.
+                                 ## Keep it under half the wave's period.
     firstStepMs*: float64 = 30   ## Search reach before a carried step or model step is available.
     minLikeness*: float64 = 0.75 ## Below it the trace cannot be judged.
     maxSkipped*: int = 5         ## Traces in a row without a time that a run steps over.
@@ -83,9 +84,9 @@ proc carryPicks*[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
   ## Omitted rows are `coNone`. A given pick on an unusable row in `order` gives
   ## `coDead` and seeds no carry. Each usable pick
   ## keeps its time. Each other trace uses the nearer pick that reached it, with ties
-  ## going to the earlier pick in `order`. A picked row keeps its time and shows in
-  ## `otherMs` the carried time of the nearer of the picks that reached it, with the same
-  ## tie rule. Where only one pick reached it, that pick's time shows.
+  ## going to the earlier pick in `order`. On a picked row, `otherMs` shows the carried
+  ## time of the nearer of the picks that reached it, with the same tie rule. Where only
+  ## one pick reached it, that pick's time shows.
   ##
   ## Reuses `dst` (one per row) and `runs`. Raises `ValueError` for mismatched row
   ## counts, invalid or repeated rows in `order`, or invalid parameters. `afterMs`

@@ -533,17 +533,18 @@ doAssert carried[2].outcome == coCarried and carried[2].timeMs == 148
 
 `coGiven` keeps the user's time. `coCarried` gives a time with its source row and
 likeness. `coUnlike` means the wave couldn't be judged: its likeness is below
-`minLikeness`, or the fit is on the search edge. `coOpposite` means the windows are
-alike upside down. `coDead` covers dead, failed or masked traces and windows outside
-the usable samples or without energy. `coNone` means the trace was omitted or the carry
-never reached it.
+`minLikeness`, or an upright fit is on the search edge. `coOpposite` means the windows
+are alike upside down. It also requires `minLikeness`. A reversed fit on the edge is
+still `coOpposite` when that likeness is met; a weaker one is `coUnlike`. `coDead`
+covers dead, failed or masked traces and windows outside the usable samples or without
+energy. `coNone` means the trace was omitted or the carry never reached it.
 
-The reaches are in whole samples. `maxStepMs` (10 ms by default) is the search either side
-of the expected time, and a step must be at least one sample under it, since an edge fit is
-refused. At 4 ms the default reaches 2 samples, so only steps within 4 ms of the model's are
-found: an 8 ms step gets no time. On the public line thinned to 4 ms, the share with a time at
-20 places fell to 63% and 51% (75% and 69% at 2 ms). Use `maxStepMs: 12` at 4 ms: it brings
-them back to 73% and 69%. `firstStepMs` (30 ms by default) is the reach of the first step
+`maxStepMs` (10 ms by default) is the search either side of the expected time, in whole
+samples. An upright fit on the edge of the search gives no time, so the largest step found
+is one sample less, counted from the expected time rounded to a sample: 8 ms at 2 ms
+sampling, but only 4 ms at 4 ms. At 4 ms use `maxStepMs: 12`. On the public line thinned to
+4 ms, that brought the share with a time at 20 places from 63% and 51% back to 73% and 69%
+(75% and 69% at 2 ms). `firstStepMs` (30 ms by default) is the reach of the first step
 from the pick when the model gives no step for it. That reach must exceed the step between
 stations: on a synthetic 67 m line at 1,800 m/s the first step is 37 ms, beyond the default,
 and no trace gets a time.
@@ -569,10 +570,8 @@ top half of the 0.70 row and the rows above it are in use.
 
 A pick on the next peak can slide back to the first peak on some traces.
 
-The defaults (`CarryParams()`: a 30 ms window before and 10 ms after the pick, `maxStepMs` 10 ms,
-`firstStepMs` 30 ms and `minLikeness` 0.75) were chosen on that one line only: 25 m spacing, a
-20 to 24 ms period and 2 ms sampling. They may not fit a wide node line. Check the carried
-times on your own data before you rely on them.
+The defaults were chosen on that one line only: 25 m spacing, a 20 to 24 ms period and 2 ms
+sampling. They may not fit a wide node line.
 
 ## A refraction fit per shot
 

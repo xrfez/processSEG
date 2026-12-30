@@ -1,7 +1,8 @@
 ## Removing the model step, the fixed reference, the short window, the skip or gap
 ## stop, or the likeness, polarity and search-edge checks changes the results below.
 ## Skipping input validation, replacing a given time, or averaging two carries
-## also fails the corresponding checks. So do the median or the spread of the offsets
+## also fails the corresponding checks. The 4 ms bend checks need a 12 ms reach: the
+## default stops them. So do the median or the spread of the offsets
 ## between two carries (`pairedVarying`), the likeness of an upside-down fit
 ## (`weakOpposite`), dividing the projected step by the traces stepped over
 ## (`noModelDead`), and the nearer pick's refusal between two picks (`refusedBetween`).
@@ -52,7 +53,7 @@ proc measure[T: SampleType](s: Scene[T]; dst: var seq[CarriedPick]; runs: var se
   let meta = initChunkMeta(s.gather.rows, s.dt, FirstSample, failed = s.failed)
   carryPicks(rowBlock(s.gather.data), meta, s.given, s.model, s.order, s.mask, p, dst, runs)
 
-proc checkBend[T: SampleType](dt: float64) =
+proc checkBend[T: SampleType](dt: float64; reachMs = 10.0) =
   var s = scene[T](dt = dt)
   s.model[Middle - 1] = NaN
   s.model[Middle + 2] = NaN
@@ -60,7 +61,7 @@ proc checkBend[T: SampleType](dt: float64) =
   var runs: seq[CarryRun]
   for seed in [Middle, 0, s.order.high]:
     s.given[seed] = s.times[seed]
-    s.measure(carried, runs, CarryParams(places: 60))
+    s.measure(carried, runs, CarryParams(places: 60, maxStepMs: reachMs))
     doAssert runs.len == 0, "a single pick has no pair"
     for row, pick in carried:
       let expected = if row == seed: coGiven else: coCarried
@@ -73,6 +74,8 @@ proc main*() =
   for dt in [1.0, 2.0]:
     checkBend[float32](dt)
     checkBend[float64](dt)
+  checkBend[float32](4.0, 12)
+  checkBend[float64](4.0, 12)
 
   var carried: seq[CarriedPick]
   var runs: seq[CarryRun]
