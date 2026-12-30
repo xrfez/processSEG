@@ -72,7 +72,7 @@ Set-Location ..\..
 
 The line is of the kind lineqc is for: 251 runs of 284 traces, each with a field record
 number of its own and one source point, all at 2 ms. A Linux x86-64 release build
-produced 695 lines. The excerpt omits
+produced 700 lines. The excerpt omits
 repeated trace flags, record lines and zero counts.
 
 ```text
@@ -96,6 +96,9 @@ dead traces=0
 …
 weak traces=5
 noisy traces=156
+  judged: 34438 traces
+  not judged: inside the exclusion area: 36344 traces
+  not judged: no usable samples: 502 traces
 …
 Header positions: none
 Fold planned=70782 live=70782 differing bins=0 outside=0/0 no position=0/0 grid=25x1281 along/across=12.506098512337/25.151789200815 azimuth=81.514429236919 origin=(686263.284682472236, 3838588.754972676281) unit not stated
@@ -113,9 +116,8 @@ On an AMD Ryzen 9 3950X with Nim 2.4.4 and `-d:release`, the Linux process took
 system's child-process resource usage. `noiseQc` flagged 156 traces after
 applying the source exclusion. It left 36,344 of the 70,782 live traces (51 %) without
 a noise verdict because they are near the shot, 154 of 282 on record 231. A noisy trace
-among them is not counted. The report prints the judged and left-out counts under the
-noisy count, in lines the extract above leaves out. There were five weak flags and no
-dead traces.
+among them is not counted. The 502 traces without usable samples are the auxiliary ones.
+There were five weak flags and no dead traces.
 A line with a finite positive velocity was fitted to all 251 records. The number of picks with confidence
 of at least 0.5 rose from 55,154 to 56,838 after the second pass. The SNR compares
 windows around those final picks. The five lowest measurable SNRs identify records
