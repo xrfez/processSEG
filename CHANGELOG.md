@@ -21,6 +21,12 @@
   "cannot tell". Each frame reports the sizes' first-order effect as `turnDeg`, plus scatter
   and polarity. See the
   [node guide](docs/guide/nodes.md#estimating-the-heading-from-first-arrivals).
+- Brute stacks skip traces whose own and datum statics sum to a non-finite value.
+  An infinite `staticMs` correction reports its index in `corrections`.
+- `bruteStackMemory` includes each worker's statics buffer. Pass `listedTraces` and
+  `withCorrections` to budget for a trace list and its correction lookup table.
+- `semblanceWorkspace` requires a finite positive sample interval, including for scans
+  with a single time.
 
 ## 0.27.0
 

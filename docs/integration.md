@@ -211,8 +211,8 @@ All of it arrives through `TraceKeys`; processSEG never reads header bytes itsel
   are two ways into the stack; mixed, they count the datum twice, and nothing reports it:
   - `stationStaticMs` for both ends, their sum in `TraceCorrection.staticMs`, and
     `opts.statics` left at `none`: the sum holds the datum already. This is the way for
-    sources in holes. The same sum goes into `applyStatics` on samples, without the datum
-    form beside it.
+    sources in holes. The same sum goes into `applyStatics` on samples, without
+    `staticsInto` or the datum form beside it.
   - `weatheringStaticMs` for both ends, their sum in `TraceCorrection.staticMs`, and
     `opts.statics` set to the same `DatumStatics`. This is right only for sources
     on the surface, since the datum static of the stack does not know a hole's depth.
@@ -1099,16 +1099,21 @@ trace's first and last non-zero samples, so muted zeros do not count.
   `binTraces` (the traces stacked into it: a fold map without reading `fold`) and
   `cmpX`, `cmpY` (their mean midpoint, NaN for an empty bin: where a bin of header
   CDP or inline/crossline numbers lies on the map), `stacked`,
-  `skipped` (live traces outside every bin, with a NaN offset, t0 or static, no
-  interval, non-finite samples, or fully stretch-muted) and `failed` (traces that could
-  not be decoded). The traces are summed in file order: the stack is the same bit for
-  bit for any number of workers, run after run.
+  `skipped` (live traces outside every bin, with a NaN offset or t0, a non-finite
+  static sum, no interval, non-finite samples, or a full stretch mute) and `failed`
+  (traces that could not be decoded). Traces are summed in selection order, bit-identically
+  across worker counts.
 - **Memory:** one stack of bins × samples × (sizeof(T) + 4) bytes, whatever the number
   of workers (the sums are normalized in place and become the result), plus the prefetch
-  ring and each worker's scratch and cache of velocity columns
-  (`opts.velocityCacheBytes`, 8 MiB: with a field, one column per bin the worker met
-  last, so shot-sorted input reads the field once per bin, not once per trace)
-  (`bruteStackMemory`). A float32 3D stack of 100 000 bins × 2001 samples is 1.6 GB.
+  ring, the consumer's chunk and each worker's scratch, velocity columns and
+  `chunkTraces` float64 statics. The column budget is `opts.velocityCacheBytes`
+  (8 MiB by default). A worker reuses field columns for its recently visited bins.
+  Use 0 to size the one column a velocity function needs.
+  For a list selection, give `bruteStackMemory` the maximum list length in one call
+  as `listedTraces` and set `withCorrections` if the list has corrections. The estimate
+  then includes one copy of the list and, with corrections, its trace-to-correction
+  lookup table. The caller owns the corrections. For a range, use `listedTraces = 0`.
+  A float32 3D stack of 100 000 bins × 2001 samples is 1.6 GB.
 
 For **several files**, start with `var acc: StackAccumulator[float32]` or use
 `initStackAccumulator` to choose the axis up front. Call
@@ -1116,10 +1121,8 @@ For **several files**, start with `var acc: StackAccumulator[float32]` or use
 on the same thread, then `finishBruteStack(acc, binning, opts.norm)` once. This returns a
 `StackResult` with the combined fold, midpoints and counts. It normalizes the sums in place
 and moves the tensors out of `acc`, resetting it for a new stack. The stack is held once
-across files. Each call needs
-the ring, consumer chunk and worker storage estimated by `bruteStackMemory` less
-`stackMemory`, plus selection storage and, for a list with corrections, a trace index
-lookup. The caller owns the corrections.
+across files. The storage needed on top of the held stack for each call is estimated by
+`bruteStackMemory` less `stackMemory`.
 
 - Keep the same bins in the same order. A default accumulator takes the first file's axis.
   A different bin count, output length (`opts.samples`, or the longest selected live trace
@@ -1131,17 +1134,18 @@ lookup. The caller owns the corrections.
   `shiftSamples` moves sample j to j − shiftSamples on the recorded time axis, so a
   positive shift moves events earlier. Samples shifted past either end of the recording
   are lost and exposed samples are zero. Repeated traces with equal corrections stack
-  once per occurrence. Conflicting corrections for a repeated trace, invalid polarities,
-  infinite statics and incorrect array lengths raise `ValueError` before any traces are
-  added.
+  once per occurrence. Conflicting corrections for a repeated trace, invalid polarities
+  and incorrect array lengths raise `ValueError` before any traces are added.
 - `TraceCorrection.staticMs` (default 0) is a static of the trace in ms, a fraction of a
   sample included. It is added to the times: the sample at t moves to t + `staticMs`, so a
   positive static moves events later, the other way round from `shiftSamples`. It is
   applied after the polarity and the whole-sample shift and before the flow, together with
   the datum static of `opts.statics` as one shift, interpolated by `opts.staticsInterp`.
   A sum of `stationStaticMs` holds the datum already: leave `opts.statics` at `none` then.
-  A trace with a NaN static is not stacked and is counted in `skipped`. Two NaN statics
-  for a repeated trace agree. With `staticMs` 0 the stack keeps its bits.
+  A trace with a non-finite static sum is counted in `skipped`. Two NaN statics for a
+  repeated trace agree. An infinite `staticMs` in ms or samples raises `ValueError` before
+  any trace is read and gives the zero-based position in `corrections`. With `staticMs` 0
+  the stack keeps its bits.
 - Calls add in file order and selection order, bit for bit across worker counts.
   A per-panel flow still depends on chunk boundaries, including file boundaries.
   Progress restarts for each file. If a first call is cancelled or raises before stacking

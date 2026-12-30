@@ -308,8 +308,9 @@ TraceCorrection = object
                            ## moves to t + `staticMs`, so positive is later, the
                            ## other way round from `shiftSamples`. Added to the
                            ## trace's datum static, if any, into one shift by
-                           ## `BruteStackOptions.staticsInterp`. NaN: the trace is
-                           ## skipped.
+                           ## `BruteStackOptions.staticsInterp`. A non-finite
+                           ## sum skips the trace. An infinite correction in
+                           ## ms or samples raises `ValueError`.
 ```
 
 One entry per selected trace. Polarity and whole-sample shift are applied first, on the recorded time axis, then the static, before the pre-stack flow and NMO with its stretch mute.
@@ -354,10 +355,20 @@ Raises nothing.
 ```nim fragment
 func bruteStackMemory(T: typedesc[SampleType];
                       bins, samples, inSamples, workers: int; chunkTraces = 256;
-                      maxRingBytes = 4 shl 20; velocityCacheBytes = 8 shl 20): int
+                      maxRingBytes = 4 shl 20; velocityCacheBytes = 8 shl 20;
+                      listedTraces = 0; withCorrections = false): int
 ```
 
-An estimate of the memory a `bruteStack` holds, in bytes: the stack (`stackMemory`, once: it becomes the result), the prefetch ring and the consumer's chunk (chunks of `chunkTraces` rows of `max(inSamples, samples)` samples), and each worker's scratch (taken as 16 lane rows of a 4× padded trace, which bounds the FFT filters' scratch, plus 1 MiB for a percentile histogram, an output trace and the cache of velocity columns: up to `velocityCacheBytes` and no more than every bin's, as a `VelocityField` takes; a function takes one column. A flow of several long filters may need more: `plan.workspaceSize` is exact). Raises `ValueError` for a negative size, `workers`, `chunkTraces` or `maxRingBytes` that are not positive, or a total beyond `int`.
+Estimates the bytes a `bruteStack` or `bruteStackInto` call holds. Pass the largest list length per call as `listedTraces`, or 0 for a range. Set `withCorrections` when you pass corrections with the list.
+- The stack, once (`stackMemory`).
+
+- The prefetch ring and consumer's chunk, each chunk holding `chunkTraces` rows of `max(inSamples, samples)` samples.
+
+- Per worker, the flow scratch (16 lane rows of a 4× padded input trace and 1 MiB for a percentile histogram), one output trace, the velocity column cache and `chunkTraces` float64 statics. The cache takes up to `velocityCacheBytes` with at least one column and at most one per bin. A velocity function takes one column.
+
+- The list copy (one `int` per trace) and, with corrections, the table mapping trace indices to positions (three `int`s per slot).
+
+A flow with several long filters may need more scratch. `plan.workspaceSize` gives the exact scratch for that flow. Raises `ValueError` for a negative size, non-positive `workers`, `chunkTraces` or `maxRingBytes`, or an overflow.
 
 ### `bruteStackInto`
 
@@ -10367,7 +10378,7 @@ There are two ways into a stack (`bruteStackInto`). Do not mix them: the datum w
 
 - `weatheringStaticMs` for both ends, their sum in `TraceCorrection.staticMs`, and `BruteStackOptions.statics` set to the same `d`. This is right only for sources on the surface, since the datum static of the stack does not know the depth of a hole.
 
-On samples the sum of `stationStaticMs` goes into `applyStatics` alone, without the datum form beside it.
+On samples the sum of `stationStaticMs` goes into `applyStatics` alone, without `staticsInto` or the datum form beside it.
 
 Raises nothing.
 
@@ -11960,7 +11971,7 @@ proc semblanceWorkspace(T: typedesc[SampleType]; rows: int; dtMs: float64;
                         axis: SemblanceAxis; windowMs: float64): WorkspaceSize
 ```
 
-The scratch `semblanceInto` needs for a gather of `rows` rows of `T` sampled every `dtMs` ms (`meta.len`, `meta.dtMs`). It does not grow with the number of velocities. Raises `ValueError` for the `axis` and `windowMs` that `semblanceInto` refuses.
+The scratch `semblanceInto` needs for a gather of `rows` rows of `T` sampled every `dtMs` ms (`meta.len`, `meta.dtMs`). It does not grow with the number of velocities. Raises `ValueError` if `dtMs` is non-finite or non-positive, or if `semblanceInto` would refuse `axis` or `windowMs`.
 
 ### `semblanceInto`
 
@@ -11981,7 +11992,7 @@ A value is NaN unless every time of its window, from time 0 on, has at least `mi
 
 Returns the number of rows used. Left out are rows that are not live, have an offset or `t0Ms` that is not finite, or a live sample that is not finite, or are all zero. The sign of an offset is ignored. `stop` (nil: never) is asked once per velocity, before it; true abandons the job and returns `Stopped`, and `dst` is then unspecified.
 
-Raises `ValueError` when `b` does not match `meta`; a velocity or `windowMs` is not finite and positive; the axis is empty, not finite, or its interval no whole number of `meta.dtMs`; the axis and its window span more than 2²⁴ samples; `minTraces` is below 2; `nmo` is a default; `dst` does not hold `velocities.len * axis.count` values; or `ws` is smaller than `semblanceWorkspace`. Allocates nothing.
+Raises `ValueError` when `b` does not match `meta`; a velocity, `meta.dtMs` or `windowMs` is not finite and positive; the axis is empty, not finite, or its interval no whole number of `meta.dtMs`; the axis and its window span more than 2²⁴ samples; `minTraces` is below 2; `nmo` is a default; `dst` does not hold `velocities.len * axis.count` values; or `ws` is smaller than `semblanceWorkspace`. Allocates nothing.
 
 ### `semblanceInto`
 
