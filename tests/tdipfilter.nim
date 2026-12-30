@@ -5,8 +5,21 @@
 ## changed shuffled rows. Running an empty fan reported rows filtered.
 ## Each refusal lost its message when its check was bypassed. Disabling time,
 ## space or writeback cancellation separately made that stop test fail.
+##
+## Rows and their places: with every row asked for its position, an auxiliary
+## trace at 0 stood at the place of another. With the smallest position as the
+## grid, trace 2 was blamed for a first trace 0.3 off, and 1000 projected
+## stations were refused at trace 627. A mean of two middle distances let two
+## equal groups 0.4 apart pass; distances not taken from their mean direction
+## blamed trace 2 for trace 1; that direction summed as the rows come moved the
+## grid by a bit. With NaN rows ending the gap search, flat events beside them
+## changed. Without the limit on the listed rows, 72 rows on 24 places wrote
+## past the scratch.
+##
+## The balance, the time padding and the `maxHz` fade each have a test that
+## fails without that part alone; the numbers are at the tests.
 
-import std/[assertions, math, random]
+import std/[algorithm, assertions, math, random, strutils]
 import processSEG
 import processSEG/fft/dipfilter
 import utils/[allocs, synth]
@@ -135,13 +148,357 @@ proc gapFill() =
       flat.data[r, j] = ricker(2.0 * float64(j) - 230, 10)
   let full = flat.clone
   discard p.filter(full, pos, ws)
-  for gap in [2..2, 9..11, 14..23, 0..2]:
+  type Unusable = enum dead, notANumber, infinite, mixed
+  for (gap, kind) in [(2..2, dead), (9..11, dead), (14..23, dead), (0..2, dead),
+      (9..10, notANumber), (9..14, notANumber), (0..2, notANumber), (14..23, infinite),
+      (9..11, mixed)]:
     var gapped = flat.clone
-    for r in gap: gapped.keys[r].status = tsDead
+    for r in gap:
+      case kind
+      of dead: gapped.keys[r].status = tsDead
+      of notANumber: gapped.data[r, 100] = NaN
+      of infinite: gapped.data[r, 100] = Inf
+      of mixed:
+        if r mod 2 == 0: gapped.keys[r].status = tsDead
+        else: gapped.data[r, 100] = NaN
     discard p.filter(gapped, pos, ws)
+    # Dead rows do not hold the grid: the first used row always has the first place.
+    let shift = if gap.a == 0: gap.len else: 0
     for r in 0..<n:
       if r notin gap:
-        doAssert sameRow(full, gapped, r, r), "a gap in a flat event changed its neighbours"
+        doAssert sameRow(full, gapped, r - shift, r), "a gap of " & $kind & " rows " & $gap &
+          " in a flat event changed its neighbours"
+
+template refusal(call: untyped): string =
+  var got = ""
+  try: discard call
+  except ValueError: got = getCurrentExceptionMsg() # `e.msg` is borrowed here and dies with `e`
+  got
+
+proc unusedPlaces() =
+  ## Rows that are not filtered may stand anywhere: the others get the same
+  ## samples as without them, bit for bit.
+  const n = 24
+  const cols = 129
+  type Unused = enum auxiliary, dead, failed, zero, notANumber, infinite
+  for origin in [0.0, 1000.0, 6e6]:
+    var line = positions(n, 5)
+    for x in line.mitems: x += origin
+    let p = initDipPlan(float32, fanCut(1000, 1500), 2, 5, cols, n)
+    var ws = initWorkspace()
+    ws.reserve(p)
+    var alone = field[float32](positions(n, 5), cols, 2)
+    var usable = alone.clone
+    doAssert p.filter(alone, line, ws).filtered == n
+    for kind in Unused:
+      for place in [0.0, NaN, Inf, line[7], origin + 2, origin - 5, 9e9]:
+        # Unused rows first, in the middle and last; those at one `place` stand together.
+        var all: seq[float64]
+        var source: seq[int]
+        for r in 0..<n:
+          if r in [0, 1, 12]:
+            all.add place
+            source.add -1
+          all.add line[r]
+          source.add r
+        all.add place
+        source.add -1
+        var g = shotGather[float32](0, positions(all.len, 5), cols, 2)
+        var failures: seq[int]
+        for r, i in source:
+          for j in 0..<cols: g.data[r, j] = if i < 0: float32(j + 1) else: usable.data[i, j]
+          if i < 0:
+            case kind
+            of auxiliary: g.keys[r].status = tsAuxiliary
+            of dead: g.keys[r].status = tsDead
+            of failed: failures.add r
+            of zero:
+              for j in 0..<cols: g.data[r, j] = 0
+            of notANumber: g.data[r, 5] = NaN
+            of infinite: g.data[r, 5] = Inf
+        let src = g.clone
+        let label = $kind & " rows at " & $place & " beside a line at " & $origin
+        var ev: DipEvidence
+        let meta = initChunkMeta(g.rows, 2, failed = failures)
+        let quiet = allocsIn:
+          ev = p.filterDips(rowBlock(g.data), meta, all, all.len, ws)
+        doAssert quiet == 0, label & ": allocated " & $quiet & " times"
+        doAssert ev == DipEvidence(filtered: n, left: 4), label & ": " & $ev
+        for r, i in source:
+          if i < 0: doAssert sameRow(g, src, r, r), label & ": an unused row changed"
+          else: doAssert sameRow(g, alone, r, i), label & ": trace " & $(r + 1) & " differs"
+
+proc gridPlace() =
+  ## The grid lies where most used rows lie, so the row off its place is the one named.
+  const n = 24
+  const cols = 129
+  let line = positions(n, 1)
+  let p = initDipPlan(float64, fanCut(1000, 1500), 2, 1, cols, n)
+  var ws = initWorkspace()
+  ws.reserve(p)
+  let input = field[float64](line, cols, 2)
+  var exact = input.clone
+  discard p.filter(exact, line, ws)
+  var scatter = line
+  for r in 1..<n: scatter[r] += 0.06 * sin(float64(r * r)) # centimetres at 1 m
+  var order = newSeq[int](n)
+  for r in 0..<n: order[r] = r
+  var rng = initRand(91)
+  for off in [0.2, -0.2]:
+    for row in [0, 11, n - 1]:
+      var pos = scatter
+      pos[row] = line[row] + off
+      var seen = NaN
+      for turn in 0..40:
+        var g = input.clone
+        var shuffled = newSeq[float64](n)
+        for r, i in order:
+          shuffled[r] = pos[i]
+          for j in 0..<cols: g.data[r, j] = input.data[i, j]
+        let ev = p.filter(g, shuffled, ws)
+        doAssert ev.filtered == n and abs(ev.maxOffset - 0.2) < 0.06, $ev
+        if turn > 0: doAssert ev.maxOffset == seen, "the row order moved the grid"
+        seen = ev.maxOffset
+        for r, i in order: doAssert sameRow(g, exact, r, i), "a skid changed the places"
+        rng.shuffle(order)
+      order.sort()
+  for off in [0.35, -0.35, 0.45]:
+    for row in [0, 11, n - 1]:
+      var pos = scatter
+      pos[row] = line[row] + off
+      var g = input.clone
+      let message = refusal(p.filter(g, pos, ws))
+      doAssert message.startsWith("trace " & $(row + 1) & " is 0.") and
+        message.endsWith("of the spacing off its place: nothing is resampled"), message
+      doAssert sameBits(g, input)
+  var first = line
+  first[0] += 0.3
+  var g = input.clone
+  doAssert refusal(p.filter(g, first, ws)) ==
+    "trace 1 is 0.3 of the spacing off its place: nothing is resampled"
+  # Half a spacing off, the good traces lie on both sides of the middle between
+  # two places of the first one: 11 above, 12 below.
+  for r in 1..<n: first[r] = line[r] + (if r < 12: 0.03 else: -0.03)
+  first[0] = 0.5
+  let halfway = refusal(p.filter(g, first, ws))
+  doAssert halfway.startsWith("trace 1 is 0.") and "off its place" in halfway, halfway
+
+proc twoGroups() =
+  ## Two groups 0.4 of the spacing apart have no common grid, also when they
+  ## are equally large; 0.2 apart they have.
+  const n = 24
+  let line = positions(n, 1)
+  let p = initDipPlan(float64, fanCut(1000, 1500), 2, 1, 65, n)
+  var ws = initWorkspace()
+  ws.reserve(p)
+  let input = field[float64](line, 65, 2)
+  for (count, first) in [(10, 1), (14, 11), (12, 0)]: # count moved, first trace named (0: either)
+    for apart in [0.4, 0.5]:
+      var pos = line
+      for r in 0..<count: pos[r] += apart
+      var g = input.clone
+      let message = refusal(p.filter(g, pos, ws))
+      doAssert message.endsWith(" is " & $apart &
+        " of the spacing off its place: nothing is resampled"), $count & ": " & message
+      if first == 1: doAssert message.startsWith("trace 1 "), message
+      elif first == 11: doAssert message.startsWith("trace 15 "), message
+      doAssert sameBits(g, input)
+    var pos = line
+    for r in 0..<count: pos[r] += 0.2
+    var g = input.clone
+    let ev = p.filter(g, pos, ws)
+    doAssert ev.filtered == n and abs(ev.maxOffset - 0.2) < 1e-12, $ev
+  # The order of the rows must not move the grid by a bit. Summed as they come,
+  # it moves in about 1 gather of 100; a fan without a band skips the transforms.
+  let still = initDipPlan(float64, fanCut(1000, 1500, 0.01), 2, 1, 4, n)
+  var few = shotGather[float64](0, line, 4, 2)
+  for r in 0..<n: few.data[r, 0] = 1
+  var rng = initRand(17)
+  for gather in 0..<2000:
+    var pos = line
+    for x in pos.mitems: x += rng.rand(-0.12..0.12)
+    let sorted = still.filter(few, pos, ws).maxOffset
+    for turn in 0..<8:
+      rng.shuffle(pos)
+      let off = still.filter(few, pos, ws).maxOffset
+      doAssert off == sorted, "gather " & $gather & ": the row order moved the grid by " &
+        $(off - sorted)
+
+proc projectedLine() =
+  ## Stations 25 m apart on the ground are 24.99 m apart at a map scale of 0.9996.
+  const cols = 65
+  proc run(n: int, spacing: float64): tuple[ev: DipEvidence, message: string] =
+    var pos = newSeq[float64](n)
+    for r in 0..<n: pos[r] = 6e6 + float64(r) * 25 * 0.9996
+    var g = shotGather[float32](0, positions(n, 25), cols, 2)
+    for r in 0..<n: g.data[r, 4] = 1
+    let p = initDipPlan(float32, fanCut(1500, 2250), 2, spacing, cols, n)
+    var ws = initWorkspace()
+    ws.reserve(p)
+    result.message = refusal((result.ev = p.filter(g, pos, ws); 0))
+  let line = run(1000, 25)
+  doAssert line.message == "" and line.ev.filtered == 1000 and line.ev.maxOffset < 0.21, $line
+  let long = run(1400, 25) # 0.56 of a spacing over the line
+  doAssert "of the spacing off its place" in long.message, long.message
+  # The spacing taken from the positions, as `initDipPlan` says.
+  let own = run(1400, (1399 * 25 * 0.9996) / 1399)
+  doAssert own.message == "" and own.ev.filtered == 1400 and own.ev.maxOffset < 1e-6, $own
+
+proc traceCountAsPlaces() =
+  const cols = 65
+  let p = initDipPlan(float32, fanCut(1000, 1500), 2, 5, cols, 24)
+  var ws = initWorkspace()
+  ws.reserve(p)
+  proc refused(pos: openArray[float64]): string =
+    var g = shotGather[float32](0, positions(pos.len, 5), cols, 2)
+    for r in 0..<g.len: g.data[r, 9] = 1
+    let src = g.clone
+    result = refusal(p.filter(g, pos, ws))
+    doAssert sameBits(g, src)
+  # 24 traces, but two stations between them are missing.
+  var holes: seq[float64]
+  for r in 0..<26:
+    if r notin [15, 18]: holes.add 5 * float64(r)
+  doAssert refused(holes) == "trace 24 lies beyond the dip plan's 24 places"
+  let places = int(round((max(holes) - min(holes)) / 5)) + 1
+  let right = initDipPlan(float32, fanCut(1000, 1500), 2, 5, cols, places)
+  var wider = initWorkspace()
+  wider.reserve(right)
+  var g = field[float32](holes, cols, 2)
+  for r in 0..<g.len: g.data[r, 9] += 1
+  doAssert right.filter(g, holes, wider) == DipEvidence(filtered: 24, left: 0, empty: 2)
+  # One stray trace is named, not the line it strays from.
+  var pos = positions(24, 5)
+  for x in pos.mitems: x += 6e6
+  pos[0] = 0
+  doAssert refused(pos) == "trace 1 lies beyond the dip plan's 24 places"
+  pos[0] = 6e6
+  pos[8] = 7e6
+  doAssert refused(pos) == "trace 9 lies beyond the dip plan's 24 places"
+  pos[8] = -1.7e308
+  pos[9] = 1.7e308 # the span overflows
+  doAssert "lies beyond the dip plan's 24 places" in refused(pos)
+  # 25 stations whose ends lean inward span less than 24 spacings.
+  var inward = positions(25, 5)
+  inward[0] += 1
+  inward[^1] -= 1
+  doAssert "lies beyond the dip plan's 24 places" in refused(inward)
+  # Many more traces than places: three components on one line.
+  var three: seq[float64]
+  for c in 0..<3: three.add positions(24, 5)
+  # They must not run past the scratch of the plan either: guard elements behind it stay.
+  let size = p.workspaceSize
+  ws.reserve(WorkspaceSize(f32: size.f32, f64: size.f64 + 72, u32: size.u32 + 72))
+  for i in 0..<72:
+    ws.scratch(float64, 72, size.f64)[i] = -7
+    ws.scratch(uint32, 72, size.u32)[i] = 7
+  doAssert refused(three) ==
+    "traces 1 and 25 stand at one place: pass one receiver line and one component"
+  for i in 0..<72:
+    doAssert ws.scratch(float64, 72, size.f64)[i] == -7 and
+      ws.scratch(uint32, 72, size.u32)[i] == 7, "72 rows on 24 places ran past the scratch"
+
+proc studyRoll() =
+  ## Roll at 300 to 800 m/s from 6 to 20 Hz under five reflections, all falling
+  ## 44 dB both ways from the shot: -17.2 dB, and +1.0 dB without the balance.
+  ## Beside one dead trace -25.6 dB.
+  const
+    n = 120
+    cols = 1001
+    dx = 5.0
+    far = 0.5 * float64(n - 1) * dx
+  func rise(u: float64): float64 = 0.5 - 0.5 * cos(PI * clamp(u, 0.0, 1.0))
+  let fft = initFftPlan(float64, nextFastLen(6 * cols)) # long, so the roll does not wrap
+  var ws = initWorkspace()
+  ws.reserve(fft)
+  var re, im = newSeq[float64](fft.bins)
+  var long = newSeq[float64](fft.len)
+  let pos = positions(n, dx)
+  var roll = shotGather[float64](0, pos, cols, 2)
+  var peak = 0.0
+  for r in 0..<n:
+    let x = abs(pos[r] - far)
+    for k in 0..<fft.bins:
+      let hz = float64(k) / (float64(fft.len) * 0.002)
+      let mps = 800 - 500 * clamp((hz - 6) / 14, 0.0, 1.0)
+      let amp = rise((hz - 4.5) / 3) * (1 - rise((hz - 15) / 10))
+      let phase = -2 * PI * hz * (0.05 + x / mps)
+      re[k] = amp * cos(phase)
+      im[k] = amp * sin(phase)
+    fft.inverse(re, im, long, ws)
+    let decay = 1 / sqrt(max(x, 4 * dx) / (4 * dx))
+    for j in 0..<cols:
+      roll.data[r, j] = decay * long[j]
+      peak = max(peak, abs(roll.data[r, j]))
+  var reflections = shotGather[float64](0, pos, cols, 2)
+  func fall(r: int): float64 = pow(10.0, -2.2 * abs(pos[r] - far) / far)
+  for r in 0..<n:
+    for (t0, mps, amp) in [(400.0, 2000.0, 1.0), (800.0, 2300.0, 0.8), (1200.0, 2600.0, 1.0),
+        (1700.0, 3000.0, 0.7)]:
+      let at = hyperbolicMs(t0, pos[r] - far, mps)
+      for j in 0..<cols: reflections.data[r, j] += amp * ricker(2 * float64(j) - at, 30)
+    for j in 0..<cols:
+      roll.data[r, j] *= 10 / peak * fall(r)
+      reflections.data[r, j] *= fall(r)
+  let p = initDipPlan(float64, fanCut(1500, 2250, 22), 2, dx, cols, n)
+  ws.reserve(p)
+  proc rollDb(dead: int, rows: Slice[int]): float64 =
+    var g = roll.clone
+    for r in 0..<n:
+      for j in 0..<cols: g.data[r, j] += reflections.data[r, j]
+    if dead >= 0: g.keys[dead].status = tsDead
+    discard p.filter(g, pos, ws)
+    var before, after = 0.0
+    for r in rows:
+      if r != dead:
+        for j in 0..<cols:
+          before += (roll.data[r, j] / fall(r)) ^ 2
+          after += ((g.data[r, j] - reflections.data[r, j]) / fall(r)) ^ 2
+    10 * log10(after / before)
+  let whole = rollDb(-1, 0..<n)
+  let beside = rollDb(30, 25..35)
+  echo "  study roll: ", whole, " dB; beside a dead trace ", beside, " dB"
+  doAssert whole <= -16, "the study's roll fell by " & $whole & " dB only: is it balanced?"
+  doAssert beside <= -22, "beside a dead trace the roll fell by " & $beside & " dB only"
+
+proc timePaddingAndFade() =
+  ## Neighbours of opposite sign are the slowest dip there is, so the fan cuts
+  ## all below `maxHz` and the time axis alone shows in the answer.
+  const n = 24
+  const cols = 1001
+  let pos = positions(n, 5)
+  let p = initDipPlan(float64, fanCut(1500, 2250, 22), 2, 5, cols, n)
+  var ws = initWorkspace()
+  ws.reserve(p)
+  template alternating(value: untyped): SynthGather[float64] =
+    var g = shotGather[float64](0, pos, cols, 2)
+    for r in 0..<n:
+      for j {.inject.} in 0..<cols:
+        g.data[r, j] = (if r mod 2 == 0: 1.0 else: -1.0) * value
+    g
+  # Halfway from maxHz to 1.25 maxHz a steady tone keeps half; without the fade all or nothing.
+  for (hz, keeps) in [(22.0, 0.0), (24.75, 0.5), (27.5, 1.0)]:
+    var tone = alternating(sin(2 * PI * hz * 0.002 * float64(j)))
+    let src = tone.clone
+    discard p.filter(tone, pos, ws)
+    var before, after = 0.0
+    for r in 8..15:
+      for j in 300..700:
+        before += src.data[r, j] ^ 2
+        after += tone.data[r, j] ^ 2
+    let kept = sqrt(after / before)
+    doAssert abs(kept - keeps) < 0.02, $hz & " Hz keeps " & $kept & ", not " & $keeps
+  # An event at 1960 of 2000 ms rings past the end: -45.7 dB come back at the
+  # start of the trace, and -32.3 dB without padding.
+  var late = alternating(ricker(2 * float64(j) - 1960, 12))
+  var all, early = 0.0
+  for r in 0..<n:
+    for j in 0..<cols: all += late.data[r, j] ^ 2
+  discard p.filter(late, pos, ws)
+  for r in 0..<n:
+    for j in 0..150: early += late.data[r, j] ^ 2
+  let wrapped = 10 * log10(early / all)
+  doAssert wrapped < -40, "an event at the trace end wraps to its start at " & $wrapped & " dB"
 
 proc aliasing() =
   const n = 120
@@ -373,6 +730,13 @@ proc main*() =
   doAssertRaises ValueError: discard initDipPlan(float64, fanCut(1500, 2250), 2, 5, 1001, int.high)
   refusals()
   gapFill()
+  unusedPlaces()
+  gridPlace()
+  twoGroups()
+  projectedLine()
+  traceCountAsPlaces()
+  studyRoll()
+  timePaddingAndFade()
   rowsAndStops[float32]()
   rowsAndStops[float64]()
   quality()
