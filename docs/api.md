@@ -7285,7 +7285,9 @@ CarryParams = object
   beforeMs*: float64 = 30.0  ## Window before the given pick.
   afterMs*: float64 = 10.0   ## Window after it. A longer window can drift to later arrivals.
   maxStepMs*: float64 = 10.0 ## Search either side of the expected time, in whole samples.
-                             ## Keep it under half the wave's period.
+                             ## A step must be at least one sample under that reach, since
+                             ## an edge fit is refused. At 4 ms the default finds steps up to
+                             ## 4 ms and 12 ms finds 8 ms. Keep it under half the wave's period.
   firstStepMs*: float64 = 30.0 ## Search reach before a carried step or model step is available.
   minLikeness*: float64 = 0.75 ## Below it the trace cannot be judged.
   maxSkipped*: int = 5 ## Traces in a row without a time that a run steps over.
@@ -7316,7 +7318,7 @@ CarriedPick = object
   timeMs*: float64 = NaN ## The given or carried time, in ms. NaN for the other outcomes.
   likeness*: float64 = NaN ## Correlation magnitude in 0 .. 1, including for `coOpposite`.
   source*: int = -1          ## Row that gave `timeMs`: the nearer pick that reached this trace.
-  otherMs*: float64 = NaN ## Time from the pick on the other side. NaN if it did not reach.
+  otherMs*: float64 = NaN ## Other pick's time: farther, or nearer on a picked row. NaN if none.
 ```
 
 One trace's time from a given pick. Defaults to not reached.
@@ -7345,7 +7347,7 @@ proc carryPicks[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
 
 Finds each given pick's wave (`givenMs[row]` finite) on the other traces of `order`, both ways. Each comparison uses the picked trace itself to limit drift. The search is centred on the last time found plus the model's step. With an empty model or a missing model time position either end of the step, it projects the last carried step per place, or searches around the given time until it has a step to project. An unknown trace start is taken as 0 ms. The match uses whole samples and keeps the given pick's fraction of a sample. A pick on a later wiggle follows that wiggle where the waves agree.
 
-Each carry ends at the next usable pick, a gap (-1 in `order`), or its reach. Omitted rows are `coNone`. A given pick on an unusable row in `order` gives `coDead` and seeds no carry. Each usable pick keeps its time. Each other trace uses the nearer pick that reached it, with ties going to the earlier pick in `order`. A picked row reached from both sides shows the nearer neighbour's carried time, with the same tie rule.
+Each carry ends at the next usable pick, a gap (-1 in `order`), or its reach. Omitted rows are `coNone`. A given pick on an unusable row in `order` gives `coDead` and seeds no carry. Each usable pick keeps its time. Each other trace uses the nearer pick that reached it, with ties going to the earlier pick in `order`. A picked row keeps its time and shows in `otherMs` the carried time of the nearer of the picks that reached it, with the same tie rule. Where only one pick reached it, that pick's time shows.
 
 Reuses `dst` (one per row) and `runs`. Raises `ValueError` for mismatched row counts, invalid or repeated rows in `order`, or invalid parameters. `afterMs` must be positive, `beforeMs`, the search reaches, `places` and `maxSkipped` non-negative, and `minLikeness` in 0 .. 1. After a raise, call again before using the outputs.
 
@@ -8124,7 +8126,7 @@ proc waveSteps[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
 
 Measures each trace's wave against its next `places` live, unmasked traces in `order`. Pass any gather order, omitting rows as needed. A -1 breaks the order at a gap or line boundary. Pairs stay within each segment.
 
-Windows use `modelMs`. An unknown trace start is taken as 0 ms. A live neighbour without a fitting model window still takes a place. Similar noise can give a step too. Reads no picks and preserves the inputs. Steps are for neighbours. On the measured line, adding them up ended after a median of four places and departed from the hand-set times.
+Windows use `modelMs`. An unknown trace start is taken as 0 ms. A live neighbour without a fitting model window still takes a place. Similar noise can give a step too. Reads no picks and preserves the inputs. Steps are for neighbours. On one public vibrator line, adding them up ended after a median of four places and departed from the hand-set times.
 
 Reuses `dst`, with `places` consecutive slots per block row. Each pair appears once, under its earlier row in `order`. The lag search uses whole samples within `maxStepMs` and needs an interior peak. A neighbour whose samples do not reach `maxStepMs` past both ends of its window, as in a block cut from a longer record, gives `soUnsure`.
 

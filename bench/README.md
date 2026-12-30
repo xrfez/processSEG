@@ -547,15 +547,18 @@ on each side. The 4,000-row gather carries to every row. Both use 1,501 samples
 per trace, 2 ms sampling, and the same build command above.
 
 Three runs with 15 timed batches each gave these medians and ranges in ms per gather.
-The 1-, 5- and 15-minute load ranges at the run boundaries were
-104.52–112.61, 108.99–110.67, 97.38–98.02.
+The table gives the median of the three run medians and their range. The 1-, 5- and
+15-minute load ranges at the run boundaries were 98.68–110.09, 83.68–86.05 and
+93.65–94.13 on 32 threads. The first run began at a 1-minute load of 110 and gave
+174.8 ms for 4,000 float32 traces, against 1.44 and 1.83 ms in the other two, so
+its range is wide.
 
 | Traces | Sample type | `carryPicks` (ms) |
 |---:|---|---:|
-| 201 | float32 | 0.055 (0.054–0.056) |
-| 201 | float64 | 0.061 (0.057–0.086) |
-| 4,000 | float32 | 9.138 (2.159–15.220) |
-| 4,000 | float64 | 2.181 (1.661–2.198) |
+| 201 | float32 | 0.116 (0.098–0.510) |
+| 201 | float64 | 0.472 (0.159–1.285) |
+| 4,000 | float32 | 1.826 (1.442–174.8) |
+| 4,000 | float64 | 2.077 (1.898–41.64) |
 
 ### Predictive deconvolution in a pipeline
 

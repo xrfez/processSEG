@@ -118,7 +118,7 @@ proc waveSteps*[T: SampleType](b: RowBlock[T]; meta: ChunkMeta; modelMs: openArr
   ## Windows use `modelMs`. An unknown trace start is taken as 0 ms. A live
   ## neighbour without a fitting model window still takes a place. Similar
   ## noise can give a step too. Reads no picks and preserves the inputs.
-  ## Steps are for neighbours. On the measured line, adding them up ended after
+  ## Steps are for neighbours. On one public vibrator line, adding them up ended after
   ## a median of four places and departed from the hand-set times.
   ##
   ## Reuses `dst`, with `places` consecutive slots per block row. Each pair

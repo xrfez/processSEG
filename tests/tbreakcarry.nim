@@ -1,7 +1,10 @@
 ## Removing the model step, the fixed reference, the short window, the skip or gap
 ## stop, or the likeness, polarity and search-edge checks changes the results below.
 ## Skipping input validation, replacing a given time, or averaging two carries
-## also fails the corresponding checks.
+## also fails the corresponding checks. So do the median or the spread of the offsets
+## between two carries (`pairedVarying`), the likeness of an upside-down fit
+## (`weakOpposite`), dividing the projected step by the traces stepped over
+## (`noModelDead`), and the nearer pick's refusal between two picks (`refusedBetween`).
 
 import std/[assertions, math]
 import processSEG
@@ -39,6 +42,11 @@ proc scene[T: SampleType](dt = 2.0; n = 60; bend = 6.0; slope = 2.0): Scene[T] =
     b.row(row).addNoise(0.0001, 5310'i64 + row)
     b.row(row).addOnset(dt, local + delay - 8, 40, decayMs = 120)
 
+func gapMs(row: int): float64 =
+  ## Second onset's delay after the first: 40 ms at row 10, two more per row. At the
+  ## 2 ms sampling of these tests that is one sample a row, so carries step in whole samples.
+  40 + 2 * float64(row - 10)
+
 proc measure[T: SampleType](s: Scene[T]; dst: var seq[CarriedPick]; runs: var seq[CarryRun];
     p = CarryParams()) =
   let meta = initChunkMeta(s.gather.rows, s.dt, FirstSample, failed = s.failed)
@@ -52,7 +60,7 @@ proc checkBend[T: SampleType](dt: float64) =
   var runs: seq[CarryRun]
   for seed in [Middle, 0, s.order.high]:
     s.given[seed] = s.times[seed]
-    s.measure(carried, runs, CarryParams(places: 60, maxStepMs: 12))
+    s.measure(carried, runs, CarryParams(places: 60))
     doAssert runs.len == 0, "a single pick has no pair"
     for row, pick in carried:
       let expected = if row == seed: coGiven else: coCarried
@@ -62,12 +70,28 @@ proc checkBend[T: SampleType](dt: float64) =
     s.given[seed] = NaN
 
 proc main*() =
-  for dt in [1.0, 2.0, 4.0]:
+  for dt in [1.0, 2.0]:
     checkBend[float32](dt)
     checkBend[float64](dt)
 
   var carried: seq[CarriedPick]
   var runs: seq[CarryRun]
+
+  block fourMsReach:
+    # At 4 ms the default reach of 10 ms is 2 samples, and a step must be under that:
+    # an 8 ms bend is out of reach, so the carry stops at the bend.
+    var s = scene[float32](dt = 4.0, bend = 8)
+    s.model[Middle - 1] = NaN
+    s.model[Middle + 2] = NaN
+    s.given[0] = s.times[0]
+    s.measure(carried, runs, CarryParams(places: 60))
+    doAssert abs(carried[Middle].timeMs - s.times[Middle]) <= 4, "carry up to the bend"
+    doAssert carried[Middle + 1].outcome == coUnlike,
+      "an 8 ms step is beyond the default reach at 4 ms"
+    s.measure(carried, runs, CarryParams(places: 60, maxStepMs: 12))
+    doAssert carried[59].outcome == coCarried and abs(carried[59].timeMs - s.times[59]) <= 4,
+      "12 ms reaches the bend at 4 ms"
+
   block noModel:
     var s = scene[float32](bend = 0, slope = 12)
     s.given[5] = s.times[5]
@@ -231,6 +255,67 @@ proc main*() =
       runs[1].overlap == 2 and runs[1].disagreeMs == -24.75, "side-by-side picks and signed overlap"
     doAssert carried[30].otherMs == s.times[30] + 0.25, "picked row shows the nearer alternative"
     doAssert carried[32].source == 31, "carries stop at the next usable pick"
+
+  block pairedVarying:
+    # Each row has a second onset gapMs(row) after the first. The pick on row 30 sits
+    # on the second onset, the pick on row 10 on the first, so the two carries differ
+    # by that row's gap: 40 to 80 ms over rows 10 to 30, with a median of 60 and a first
+    # difference (row 30's own gap) of 80. The 15 ms decay keeps the first wave's tail
+    # out of the second one's window.
+    var s = scene[float32](bend = 0)
+    let b = rowBlock(s.gather.data)
+    for row in s.order:
+      let local = s.model[row] - s.gather.keys[row].t0Ms - FirstSample.float64 * s.dt
+      for x in b.row(row).mitems: x = 0
+      b.row(row).addOnset(s.dt, local - 8, 40, decayMs = 15)
+      b.row(row).addOnset(s.dt, local + gapMs(row) - 8, 40, decayMs = 15)
+    s.given[10] = s.times[10]
+    s.given[30] = s.times[30] + gapMs(30)
+    s.measure(carried, runs)
+    doAssert runs.len == 1 and runs[0].overlap == 21, "both carries meet on rows 10 to 30"
+    doAssert abs(runs[0].disagreeMs - 60) <= 2,
+      "the median of the offsets, not the first one: " & $runs[0]
+    doAssert runs[0].spreadMs >= 8, "the spread of the offsets: " & $runs[0]
+
+  block weakOpposite:
+    # Row 3 holds the reversed wave under noise: its upside-down fit beats the upright
+    # one, but its likeness is below the minimum that a time needs.
+    var s = scene[float32](bend = 0)
+    let b = rowBlock(s.gather.data)
+    s.given[0] = s.times[0]
+    for x in b.row(3).mitems: x = 0
+    b.row(3).addOnset(s.dt, s.model[3] - s.gather.keys[3].t0Ms - FirstSample.float64 * s.dt - 8,
+      40, amp = -1, decayMs = 120)
+    b.row(3).addNoise(1.5, 7721)
+    s.measure(carried, runs)
+    doAssert carried[3].outcome == coUnlike and carried[3].timeMs.isNaN,
+      "a weak upside-down fit gives no time: " & $carried[3]
+
+  block noModelDead:
+    # Without a model the projected step is per trace: across the dead row 6 the
+    # carry must divide the 24 ms it finds over two traces, or row 8 misses its window.
+    var s = scene[float32](bend = 0, slope = 12)
+    s.given[5] = s.times[5]
+    s.gather.keys[6].status = tsDead
+    s.model.setLen(0)
+    s.measure(carried, runs)
+    for row in [7, 8, 9]:
+      doAssert carried[row].outcome == coCarried and abs(carried[row].timeMs - s.times[row]) <= 2,
+        "projected step over a dead trace at row " & $row
+
+  block refusedBetween:
+    # Row 25 is nearer to the pick on row 30 (shifted 25 ms), whose window does not fit
+    # this short trace. The pick on row 10 fits, but row 25 holds only noise there, so it
+    # is refused: the nearer pick's refusal stands.
+    var s = scene[float32](bend = 0)
+    let b = rowBlock(s.gather.data)
+    s.given[10] = s.times[10]
+    s.given[30] = s.times[30] + 25
+    for x in b.row(25).mitems: x = 0
+    b.row(25).addNoise(1, 4411)
+    s.gather.numSamples[25] = FirstSample + 130
+    s.measure(carried, runs)
+    doAssert carried[25].outcome == coDead, "the nearer pick's outcome stands: " & $carried[25]
 
   block storage:
     var s = scene[float32](n = 4000, slope = 0, bend = 0)

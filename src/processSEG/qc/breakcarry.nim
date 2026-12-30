@@ -11,7 +11,9 @@ type
     beforeMs*: float64 = 30      ## Window before the given pick.
     afterMs*: float64 = 10       ## Window after it. A longer window can drift to later arrivals.
     maxStepMs*: float64 = 10     ## Search either side of the expected time, in whole samples.
-                                 ## Keep it under half the wave's period.
+                                 ## A step must be at least one sample under that reach, since
+                                 ## an edge fit is refused. At 4 ms the default finds steps up to
+                                 ## 4 ms and 12 ms finds 8 ms. Keep it under half the wave's period.
     firstStepMs*: float64 = 30   ## Search reach before a carried step or model step is available.
     minLikeness*: float64 = 0.75 ## Below it the trace cannot be judged.
     maxSkipped*: int = 5         ## Traces in a row without a time that a run steps over.
@@ -33,7 +35,7 @@ type
     timeMs*: float64 = NaN   ## The given or carried time, in ms. NaN for the other outcomes.
     likeness*: float64 = NaN ## Correlation magnitude in 0 .. 1, including for `coOpposite`.
     source*: int = -1        ## Row that gave `timeMs`: the nearer pick that reached this trace.
-    otherMs*: float64 = NaN  ## Time from the pick on the other side. NaN if it did not reach.
+    otherMs*: float64 = NaN  ## Other pick's time: farther, or nearer on a picked row. NaN if none.
 
   CarryRun* = object
     ## Two successive usable picks in a piece of `order`, and whether their carries meet.
@@ -81,8 +83,9 @@ proc carryPicks*[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
   ## Omitted rows are `coNone`. A given pick on an unusable row in `order` gives
   ## `coDead` and seeds no carry. Each usable pick
   ## keeps its time. Each other trace uses the nearer pick that reached it, with ties
-  ## going to the earlier pick in `order`. A picked row reached from both sides shows
-  ## the nearer neighbour's carried time, with the same tie rule.
+  ## going to the earlier pick in `order`. A picked row keeps its time and shows in
+  ## `otherMs` the carried time of the nearer of the picks that reached it, with the same
+  ## tie rule. Where only one pick reached it, that pick's time shows.
   ##
   ## Reuses `dst` (one per row) and `runs`. Raises `ValueError` for mismatched row
   ## counts, invalid or repeated rows in `order`, or invalid parameters. `afterMs`
