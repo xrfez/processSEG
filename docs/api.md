@@ -295,7 +295,9 @@ BruteStackOptions = object
                              ## columns, one per bin it met last (8 MiB;
                              ## 0: one column). A bin’s column is reused while
                              ## it is cached. Cache size leaves results unchanged.
-  meanMidpoints*: bool       ## Use mean midpoints as the output positions of line bins.
+  meanMidpoints*: bool ## Use mean midpoints as the output positions of line
+                       ## bins. `bruteStack` reads it; `bruteStackInto` ignores
+                       ## it: pass `meanMidpoints` to `finishBruteStack`.
 ```
 
 The processing and the job's resources. Start from `initBruteStackOptions` and change fields.
@@ -406,19 +408,10 @@ As the list form, with corrections starting at the first trace of the range.
 
 ```nim fragment
 proc finishBruteStack[T](acc: var StackAccumulator[T]; binning: Binning;
-                         meanMidpoints: bool; norm = fnFold): StackResult[T]
+                         norm = fnFold; meanMidpoints = false): StackResult[T]
 ```
 
-Applies `norm` once across all accumulated files, allocates per-bin metadata and moves the tensors into the result. Resets `acc` for a new stack. Pass the binning used for every file. Raises `ValueError` for a different bin count. With `meanMidpoints` enabled, `stackKeys` and `writeStack` use the mean midpoint of the traces stacked into each line bin as its position. The mean of an empty bin is unknown.
-
-### `finishBruteStack`
-
-```nim fragment
-proc finishBruteStack[T](acc: var StackAccumulator[T]; binning: Binning;
-                         norm = fnFold): StackResult[T]
-```
-
-Finishes the stack as the other overload does, using bin centres as the output positions of line bins.
+Applies `norm` once across all accumulated files, allocates per-bin metadata and moves the tensors into the result. Resets `acc` for a new stack. Pass the binning used for every file. Raises `ValueError` for a different bin count. Line bins use their centres as output positions; with `meanMidpoints` enabled, `stackKeys` and `writeStack` use the mean midpoint of the traces stacked into each line bin. The mean of an empty bin is unknown (NaN), which `writeStack` writes as CDP X/Y 0, 0.
 
 ### `bruteStack`
 

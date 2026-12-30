@@ -615,7 +615,7 @@ f.close()
   that mean as the CDP X/Y for header bins and use the bin centre for line and grid bins
   by default. For line bins, set `BruteStackOptions.meanMidpoints` in `bruteStack` or
   pass `meanMidpoints = true` to `finishBruteStack` to use the mean. An empty bin's
-  mean midpoint is unknown.
+  mean midpoint is unknown (NaN), and `writeStack` writes it as CDP X/Y 0, 0.
 - Memory: one stack of bins × samples × (sizeof(T) + 4) bytes, whatever the number of
   workers (the sums are normalized in place and become the result), plus the prefetch
   ring and each worker's scratch and velocity columns (`opts.velocityCacheBytes`, 8 MiB:

@@ -1087,8 +1087,8 @@ calling thread takes the corrected chunks in file order and adds each live trace
 bin. Stacking is linear and needs no sort; the fold is counted per sample, between each
 trace's first and last non-zero samples, so muted zeros do not count.
 
-- **Bins:** `cdpBinning` (header CDP), `lineBinning` (midpoints projected onto a line),
-  `gridBinning` (a rotated 3D grid) or `inlineCrosslineBinning` (header numbers).
+- **Bins:** `cdpBinning` (header CDP), `lineBinning` (midpoints projected onto a line;
+  `fitLineBinning` fits that line through the midpoints), `gridBinning` (a rotated 3D grid) or `inlineCrosslineBinning` (header numbers).
   To save a grid from `gridBinning` or `surveyGrid`, take its origin from `b.location(0)`,
   its counts from `b.inlines` and `b.crosslines`, and its geometry from
   `b.azimuthDeg`, `b.crosslineSpacing` and `b.inlineSpacing`. Pass those values to
@@ -1144,7 +1144,8 @@ trace's first and last non-zero samples, so muted zeros do not count.
 For **several files**, start with `var acc: StackAccumulator[float32]` or use
 `initStackAccumulator` to choose the axis up front. Call
 `bruteStackInto(acc, f, traces, binning, velocity, opts, corrections, progress)` once per file
-on the same thread, then `finishBruteStack(acc, binning, opts.norm)` once. This returns a
+on the same thread, then `finishBruteStack(acc, binning, opts.norm, opts.meanMidpoints)` once
+(`bruteStackInto` itself ignores `opts.meanMidpoints`). This returns a
 `StackResult` with the combined fold, midpoints and counts. It normalizes the sums in place
 and moves the tensors out of `acc`, resetting it for a new stack. The stack is held once
 across files. The storage needed on top of the held stack for each call is estimated by
@@ -1189,7 +1190,8 @@ standards; the guide has an example (velocity-and-stack, "Processed pre-stack tr
 it as SEG-Y, whatever the input standard, one trace per bin (patch F3: headers built from
 `TraceKeys`, no template trace): the bin's CDP number (3D: its 1-based index), inline and
 crossline, as CDP X/Y its centre (line and grid binnings by default) or the mean
-midpoint of its traces (header bins or line bins with `meanMidpoints` enabled),
+midpoint of its traces (header bins or line bins with `meanMidpoints` enabled; 0, 0 in
+the file for such a bin with no trace),
 offset 0, `startMs` and `dtMs`, the largest per-sample fold
 in `numHorzStacked`, and a dead trace for a bin with no fold. `opts` is parseSEG's
 `SegyOutputOptions` (revision, byte order, sample format, textual header; trace sorting 4
