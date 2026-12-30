@@ -393,3 +393,90 @@ python3.11 -m venv .scratch/yardstick-venv &&
   .scratch/yardstick-venv/bin/python -m pip --no-cache-dir install --only-binary=:all: --require-hashes -r tests/yardstick/requirements.txt &&
   .scratch/yardstick-venv/bin/python tests/yardstick/generate.py
 ```
+
+## Larger-than-memory stack
+
+The synthetic check writes 3,072 traces of 2,048 float32
+samples to one SEG-Y, 26,647,184 bytes on disk. With 1, 3 and 8 workers,
+`bruteStack` uses 16 traces per chunk and adds less than 6 MiB of RSS above the
+post-open baseline. The check also bounds the added peak by `bruteStackMemory`
+plus 2 MiB for the allocator, worker stacks and RSS accounting. On Linux it
+resets the high-water mark via `/proc/self/clear_refs` before each call and uses
+`VmRSS` and `VmHWM` from `/proc/self/status`. Windows leaves the RSS assertion
+out because it uses a different process counter. AddressSanitizer leaves it
+out because the sanitizer adds allocations and retains freed blocks.
+[Synthetic regression test](../tests/tbigfile.nim)
+
+The baseline includes the keyed trace index and pages held by the unmapped
+reader's cache at open. The 6 MiB is a budget for additional RSS during
+`bruteStack`. The whole-file reference reads all samples into a tensor and
+applies datum statics, a Butterworth band-pass, RMS AGC and cubic NMO with a
+stretch mute before adding traces in file order. Its float32 sample bits and
+sample folds agree with all three worker counts and with two files accumulated
+in order through `bruteStackInto`.
+
+| Worker threads | Added peak RSS (KiB) | `bruteStackMemory` (KiB, rounded up) |
+|---:|---:|---:|
+| 1 | 1,572 | 2,593 |
+| 3 | 1,304 | 7,009 |
+| 8 | 2,968 | 18,050 |
+
+The Linux debug run took 7.11 seconds including generation, the whole-file
+reference and the multi-file check. Its RSS baseline before the first call
+was 35,260 KiB. The same test passed with the process pinned to two logical
+CPUs, taking 10.08 seconds.
+
+On the two half-files, the progress callback declines at trace 768 out of 1,536
+with 1 and 8 workers. The observed return times were 0.175 ms and 6.479 ms.
+The test allows 2 seconds from the request to catching
+`SegCancelledError`. Linux also checks that the process returns to its original
+thread count. The file is closed and deleted. On Windows the test asks for an
+exclusive read open before deletion to check that shared handles were released.
+Cancellation can wait for a transform already running to finish its chunk, and
+also depends on I/O completion and scheduling. On a stalled filesystem,
+parseSEG can return from its close timeout while a worker blocked in a read
+still holds the file.
+
+```sh
+XDG_CACHE_HOME="$PWD/.nimcache" nim c -r --hints:off --warnings:off tests/tester.nim tbigfile
+taskset -c 0,1 bin/alltests tbigfile
+```
+
+### Large file and the process limit
+
+The benchmark writes 65,060 traces of 16,384 samples, or 4,295,007,760 bytes
+on disk. With a 1 GiB address-space limit from `prlimit --as`, it fails in
+parseSEG's `openReadCache` before stacking, with `OSError: cannot reserve
+4295032832 bytes of memory`. Even when
+`OpenOptions(access: faUnmapped)` uses positional reads, parseSEG reserves a
+file-sized virtual range for its cache. RSS can stay substantially below that
+reservation. A cgroup memory limit can impose a kernel-enforced memory cap
+including charged file-cache pages. This machine exposes a read-only cgroup
+filesystem. [Benchmark commands](../bench/README.md#seg-y-larger-than-4-gib)
+
+The throughput runs used a 6 GiB address-space cap, and a parent process
+sampled the child's RSS high-water mark every 100 ms with a 1 GiB stop
+threshold. The highest recorded process RSS was 168,704 KiB. The watchdog can
+react only after a breach. The test machine ran Linux
+7.3.10 on an AMD Ryzen 9 3950X with 16 cores, 32 logical CPUs and 31 GiB of
+RAM. The build used Nim 2.4.4, GCC 12.2.0, `-d:release` and x86-64-v3.
+
+| Workers | Index open (s) | Open and stack (s) | Input MB/s | Process peak RSS (KiB) | Stack added RSS (KiB) | Stack estimate (KiB) | Load (1, 5, 15 min) |
+|---:|---:|---:|---:|---:|---:|---:|---|
+| 1 | 4.619 | 39.979 | 107.43 | 100,364 | 20,744 | 13,569 | 87.50, 92.75, 90.46 |
+| 4 | 5.545 | 25.878 | 165.97 | 119,276 | 39,712 | 45,057 | 83.10, 90.71, 89.85 |
+| 8 | 11.747 | 33.752 | 127.25 | 132,180 | 52,512 | 87,042 | 90.96, 91.90, 90.27 |
+| 16 | 6.152 | 16.337 | 262.89 | 168,704 | 89,100 | 171,011 | 109.01, 96.51, 91.88 |
+
+At one worker the added peak RSS exceeded the estimate by 7,175 KiB.
+`bruteStackMemory` models the stack, prefetch ring and worker storage. Process
+RSS also reflects the reader's cache as pages are loaded and evicted.
+
+These are single passes on a busy host with the OS page cache left in place.
+Performance on cold or slow disks and network folders remains unmeasured.
+
+At survey scale, the file's keyed trace index adds another cost before the
+stack. At roughly 208 bytes per trace, 400 GB of SEG-Y with 1,001 float32 samples
+and a 240-byte header per trace needs about 19.6 GB for the index alone. At a
+16 GB machine budget, file partitioning and the number of keyed traces held at
+once matter separately from the stack's chunk size.

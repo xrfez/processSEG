@@ -471,6 +471,39 @@ parseSEG's prefetcher; the calling thread stacks), 2026-11-13, medians:
 The result is the same bit for bit for any number of workers (the stacking stays on the
 calling thread, in trace order).
 
+### SEG-Y larger than 4 GiB
+
+`bbigfile` is run by hand and needs at least 25 GiB free in `.scratch/` to leave
+20 GiB after writing the survey. It uses a fixed set of synthetic traces with
+16,384 samples per trace, datum statics, a Butterworth band-pass, RMS AGC and
+cubic NMO with a stretch mute, stacked into eight CDP bins. Each `stack` process
+opens and indexes the SEG-Y, runs the stack, and prints elapsed time, input
+MB/s, and, on Linux, peak RSS, peak address space and load averages taken before
+opening the file.
+
+From the checkout root on Linux, compile and run the bounded-address-space
+check and the throughput runs in sequence.
+
+```sh
+XDG_CACHE_HOME="$PWD/.nimcache" nim c -d:release --hints:off --out:.scratch/bbigfile bench/bbigfile.nim
+(
+  set -eu
+  test "$(df --output=avail -B1 .scratch | awk 'NR == 2 {print $1}')" -ge 26843545600
+  dir=$(mktemp -d .scratch/bbigfile.XXXXXXXX)
+  trap 'rm -r "${dir:?}"' EXIT
+  path="$dir/survey.sgy"
+  timeout 240 prlimit --as=1073741824 -- .scratch/bbigfile make "$path"
+  timeout 60 prlimit --as=1073741824 -- .scratch/bbigfile stack "$path" 1 || echo "stack exit=$?"
+  for workers in 1 4 8 16; do
+    timeout 400 prlimit --as=6442450944 -- .scratch/bbigfile stack "$path" "$workers"
+  done
+)
+```
+
+The 1 GiB address-space check is expected to fail at open. The unmapped reader
+reserves a file-sized virtual address range for its read cache. See the
+measurements and scope of the memory check in [Larger-than-memory stack](../docs/proof.md#larger-than-memory-stack).
+
 ## Semblance
 
 `semblanceInto` (bench/bprestack.nim), one redraw of a velocity panel: 512 traces × 1500
