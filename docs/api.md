@@ -3412,7 +3412,7 @@ proc initDipPlan(T: typedesc[SampleType]; cut: DipCut; dtMs, spacing: float64;
                  samples, places: int): DipPlan[T]
 ```
 
-Plan for `samples` columns at `dtMs` ms. Set `places` to the highest place number among the rows to filter minus the lowest, plus one. This includes gaps in the line. `spacing` is the distance in metres between neighbouring places. It serves only to convert dips to velocities.
+Plan for `samples` columns at `dtMs` ms. Set `places` to the highest place number among the rows to filter minus the lowest, plus one. This includes gaps in the line. `spacing` is the distance in metres between two places whose numbers differ by one. It serves only to convert dips to velocities.
 
 Time is padded by at least 1.25× and space by at least 2×. Raises `ValueError` for an invalid cut, a nonpositive or nonfinite interval or spacing, or invalid sizes.
 
@@ -3436,7 +3436,9 @@ proc filterDips[T: SampleType](p: DipPlan[T]; b: RowBlock[T]; meta: ChunkMeta;
 
 Filter one complete gather in place. Supply its full trace count and each row's whole-numbered place along one receiver line. Use station numbers (`rcvPoint`), or channels (`channel`) if the file has no stations. The parseSEG keys are float64 and use NaN for unknown numbers. With coordinates alone, round distance along the line divided by spacing yourself. Rows may come in any order. Only differences count, with the lowest usable number at the first place.
 
-A receiver off its place is filtered as if it stood there. Nothing is resampled. With ±20% and ±40% scatter in a synthetic gather, the loss in ground-roll attenuation was 0.81 and 1.73 dB. Over 12 draws the mean losses were 0.29 and 0.57 dB and the worst were 0.84 and 1.67 dB. A separate study measured 0.4 and 1.2 dB at the same scatter levels.
+A receiver off its place is filtered as if it stood there. Nothing is resampled. With ±20% and ±40% scatter in a synthetic gather, the losses were 0.81 and 1.73 dB of about 17 dB of ground-roll attenuation. Over 12 draws the mean losses were 0.29 and 0.57 dB and the worst were 0.84 and 1.67 dB. A separate study measured 0.4 and 1.2 dB at the same scatter levels.
+
+It is for spacings of 1 to 10 m: at 25 m slow ground roll folds and a low cut does nearly as well.
 
 Usable rows are balanced by RMS and restored to their own scale. Dead, auxiliary, failed, zero and nonfinite rows keep their bits and their place numbers are ignored. Padding past trace ends also keeps its bits. The padded 0 Hz bin stays unchanged, but cutting off the padding can change a trace's mean.
 
