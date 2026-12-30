@@ -5,9 +5,16 @@
 - `amplitudeUnits` now also gives `paRelative` for AGC or normalization without a
   calibration in effect. Viewers that use it for the amplitude axis show "relative" for
   those flows. Flow results are unchanged.
-- First-break fitting can start with both branches when the straight-line start loses
-  most near picks. Model times are NaN at offsets without sufficient retained support.
-  Automatic pick choices require close agreement with a supported model time.
+- `trimmedModel` and `fitBreakLine` start once more from all confident picks when the first
+  trim lost most of those within 500 m, so a slow layer near the shot is more often held.
+- Their model times are NaN at offsets before the first pick kept, and in 500 m bands where most
+  confident picks were dropped. A `trusted` record can have rows without a time: check each row,
+  and search a row without one without the line's window.
+- `fitBreakLine`'s `fit.modelMs` has one entry per row, all NaN, when the record is not trusted.
+  Before, it was empty when no fit succeeded, and otherwise held a rejected fit's times.
+- `chooseByLine` gives a doubtful trace a time within 12 ms (`TrimFloorMs`) of the line it takes.
+  Before, a loose line allowed three times its sigma. That still holds where two lines compete
+  and `prefer` names one. A trace where the line has no time stays doubtful.
 
 ## 0.27.0
 

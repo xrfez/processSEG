@@ -896,7 +896,8 @@ processSEG's QC modules score this automatically (experimental for land data):
   (`laterLine`, `earlierLine`: `model`, `kept`, `used`, `sigmaMs`). Show a chosen pick as any other,
   with the time in `earlier[row]` as the one not chosen: it is the later one when
   `earlier[row].timeMs > picks[row].timeMs`. A pick that still has confidence 0 and an
-  `earlier[row].col >= 0` stays "cannot judge", with both times.
+  `earlier[row].col >= 0` stays "cannot judge", with both times. That includes a row where the
+  line taken has no time.
   On `lvCompeting` nothing has changed: show "two lines compete" for the record, draw
   `laterLine.model` and `earlierLine.model` with their `used` and `sigmaMs`, and offer "take the
   later" and "take the earlier". Call again on the same arrays with `prefer = plLater` or
@@ -909,7 +910,8 @@ processSEG's QC modules score this automatically (experimental for land data):
   To tell the user which traces were chosen, note the doubtful rows before the call. It can
   choose wrongly, with confidence ([First breaks](guide/qc.md#first-breaks)). It costs two
   calls of `fitBreakLine`, 7 to 13 ms on a record of 120 traces (one thread, -d:release, a
-  loaded machine), and under 1 µs without a doubtful trace.
+  loaded machine), up to about 1.7 times that when a line drops the picks near the shot and is
+  fitted from a second start, and under 1 µs without a doubtful trace.
 - `checkCycles(samples, meta, picks, modelMs, order, mask, params, dst)`
   (`qc/breakcycle`): optionally call after `chooseByLine` on each receiver line from
   `stationLines`, with the samples used for picking and the mask used for `fitBreakLine`.
@@ -931,14 +933,18 @@ processSEG's QC modules score this automatically (experimental for land data):
   misplaced source).
 - `fitBreakLine(meta, picks, mask)` (`qc/breakline`) returns the trimmed first-break
   model and its one- or two-segment fit. The mask selects which picks can influence the fit.
-  Exclude dead and failed rows. Use `trimmed.trusted` and a finite `trimmed.model[row]` before
-  opening a search window or judging a pick at that row. `fit.modelMs` has the same coverage.
+  Exclude dead and failed rows. Require `trimmed.trusted` and a finite `trimmed.model[row]` before
+  opening a search window or judging a pick at that row. A row before the first pick the line kept,
+  or in a 500 m band where it dropped most confident picks, has no time (NaN), and a trusted record
+  may have none near the shot. Search such a row without the line's window, as in a record without
+  a line, and draw no line there. `fit.modelMs` holds the same times, one entry per row. It is all
+  NaN when the record is not trusted, and `noiseQc` then takes the fit as one without a model.
 - `trimmedModel(offset, picks, confidence, fit)` (`qc/breakfit`) trims picks against a
   caller-supplied fit. It starts from the closer half of a robust line and drops picks farther
   than `max(12 ms, 3 σ)` from the fit, up to five rounds. If the first fit loses most confident
-  picks within 500 m, it also starts from all confident picks with a capped cutoff and picks the
-  fit with more weighted support. `keepSecond` checks whether retained picks provide enough
-  support for a second segment.
+  picks within 500 m, it also starts from all confident picks with a capped cutoff and takes that
+  fit if it has more weighted support, else it goes on from the first. `keepSecond` checks whether
+  retained picks provide enough support for a second segment.
 - [`qc/breakrule`](../src/processSEG/qc/breakrule.nim) compares a record's first-break picks
   with model times. See the module documentation for the rule and its inputs.
 
