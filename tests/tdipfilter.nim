@@ -13,10 +13,17 @@
 ## Swapping velocity and offset left the four reflections silent. Using the
 ## wrong station numbers for scattered traces lost the roll attenuation.
 ##
+## `stepAdvice` lost its words when the step refusal said "divide them by 2", named
+## the first row's or an unused row's number as the lowest, counted the span as places,
+## subtracted a negative lowest number, printed 2^53 as an integer, came before the span
+## check, or was left out. A refused step of one stopped 101, 102. `everySecondStation`
+## was refused again with the old words. With three times the distance the roll fell by
+## 3.8 dB only.
+##
 ## The balance, the time padding and the `maxHz` fade each have a test that
 ## fails without that part alone; the numbers are at the tests.
 
-import std/[assertions, math, random]
+import std/[assertions, math, random, strscans]
 import processSEG
 import processSEG/fft/dipfilter
 import utils/[allocs, synth]
@@ -174,6 +181,103 @@ template refusal(call: untyped): string =
   except ValueError: got = getCurrentExceptionMsg() # `e.msg` is borrowed here and dies with `e`
   got
 
+func stepWords(step: int, lowest, shift: string, places: int): string =
+  "the places step by " & $step & " from " & lowest & ": give (place " & shift & ") / " & $step &
+    ", and plan with " & $places & " places and the distance between two traces whose numbers " &
+    "differ by " & $step
+
+type Advice = object
+  ## What the step refusal tells the caller to do, read from its words.
+  shift, divisor: float64
+  places, apart: int
+
+proc advice(words: string): Advice =
+  var step: int
+  var lowest: float64
+  var sign: char
+  doAssert words.scanf("the places step by $i from $f: give (place $c $f) / $f, and plan with $i " &
+    "places and the distance between two traces whose numbers differ by $i$.", step, lowest, sign,
+    result.shift, result.divisor, result.places, result.apart), words
+  if sign == '-': result.shift = -result.shift
+
+func renumbered(a: Advice, places: openArray[float64]): seq[float64] =
+  for place in places: result.add (place + a.shift) / a.divisor
+
+proc stepAdvice() =
+  ## Each line with a common step is refused, then renumbered and planned as the words
+  ## say, from the words alone, and passes.
+  const cols = 65
+  const cut = fanCut(1000, 1500)
+  var ws = initWorkspace()
+  proc gather(numbers, unused: seq[float64]): SynthGather[float32] =
+    ## Usable rows at `numbers`, then dead ones at `unused`.
+    result = field[float32](positions(numbers.len + unused.len, 5), cols, 2)
+    for r in 0..<result.len:
+      result.data[r, 9] += 1
+      if r >= numbers.len: result.keys[r].status = tsDead
+  proc follow(numbers: seq[float64], spacing: float64, places: int, words: string,
+      unused: seq[float64] = @[]) =
+    var g = gather(numbers, unused)
+    let src = g.clone
+    let all = numbers & unused
+    let p = initDipPlan(float32, cut, 2, spacing, cols, places)
+    ws.reserve(p)
+    let got = refusal(p.filter(g, all, ws))
+    doAssert got == words, "expected " & words & ", got " & got
+    doAssert sameBits(g, src), "changed samples: " & words
+    let a = advice(got)
+    let right = initDipPlan(float32, cut, 2, float64(a.apart) * spacing, cols, a.places)
+    ws.reserve(right)
+    let ev = right.filter(g, a.renumbered(all), ws)
+    doAssert ev == DipEvidence(filtered: numbers.len, left: unused.len,
+      empty: a.places - numbers.len), $ev & " after: " & words
+  func line(n: int, first, step: float64): seq[float64] =
+    for i in 0..<n: result.add first + float64(i) * step
+
+  for (first, lowest, shift) in [(0.0, "0", "- 0"), (-0.0, "0", "- 0"), (1.0, "1", "- 1"),
+      (101.0, "101", "- 101"), (-7.0, "-7", "+ 7"), (1000.0, "1000", "- 1000"),
+      (9007199254740700.0, "9007199254740700", "- 9007199254740700"),
+      (9007199254740992.0, "9007199254740992.0", "- 9007199254740992.0"),
+      (-9007199254740992.0, "-9007199254740992.0", "+ 9007199254740992.0")]:
+    for step in [2, 10]:
+      follow(line(24, first, float64(step)), 5, 24 * step, stepWords(step, lowest, shift, 24))
+  for (first, lowest, shift) in [(101.0, "101", "- 101"), (-7.0, "-7", "+ 7")]:
+    follow(line(24, first, 5), 5, 116, stepWords(5, lowest, shift, 24))
+  # float64 holds every 2048th number here, and int64 none. 2048 of them make 5 m.
+  follow(line(12, 9223372036854775808.0, 2048), 5 / 2048, 22529,
+    stepWords(2048, "9.223372036854776e+18", "- 9.223372036854776e+18", 12))
+
+  let odd = line(48, 1, 2)
+  let words = stepWords(2, "1", "- 1", 48)
+  follow(odd, 5, 95, words)
+  follow(odd, 5, 95, words, unused = line(47, 2, 2)) # every second trace dead
+  follow(odd, 5, 95, words, unused = @[NaN, -50.0, 0.0, 1e300])
+  var shuffled = odd
+  var rng = initRand(7)
+  rng.shuffle(shuffled)
+  doAssert shuffled[0] != 1
+  follow(shuffled, 5, 95, words, unused = @[NaN, -50.0])
+  follow(odd[0..19] & odd[21..^1], 5, 95, words) # one receiver missing
+  follow(line(24, 0, 2), 5, 47, stepWords(2, "0", "- 0", 24))
+
+  proc direct(numbers: seq[float64], places: int): string =
+    var g = gather(numbers, @[])
+    let src = g.clone
+    let p = initDipPlan(float32, cut, 2, 10, cols, places)
+    ws.reserve(p)
+    result = refusal(p.filter(g, numbers, ws))
+    doAssert sameBits(g, src) == (result.len > 0), "samples after: " & result
+  # The plan counts receivers: the span comes first, and a plan of 95 gets the words above.
+  doAssert direct(odd, 48) == "the traces span 95 places, the dip plan has 48"
+  doAssert direct(line(24, 101, 1), 24) == "", "a step of one passes"
+  for huge in [1e300, -1e300]:
+    var far = line(24, huge, 0)
+    doAssert direct(far, 24) ==
+      "traces 1 and 2 stand at one place: pass one receiver line and one component"
+    far[3] = 101
+    doAssert direct(far, 24) ==
+      "the traces span more than 9007199254740992 places, the dip plan has 24"
+
 proc unusedPlaces() =
   ## Rows that are not filtered may stand anywhere: the others get the same
   ## samples as without them, bit for bit.
@@ -272,25 +376,21 @@ proc traceCountAsPlaces() =
     doAssert ws.scratch(float64, 72, size.f64)[i] == -7 and
       ws.scratch(uint32, 72, size.u32)[i] == 7, "72 rows on 24 places ran past the scratch"
 
-proc studyRoll(scatter: float64): float64 =
+type StudyLine = object
+  roll, reflections: SynthGather[float64]
+  fall: seq[float64] ## The amplitude left at each receiver.
+
+proc studyLine(pos: openArray[float64], far: float64): StudyLine =
   ## Roll at 300 to 800 m/s from 6 to 20 Hz under four reflections, all falling
-  ## 44 dB both ways from the shot. At exact places the roll fell 17.19 dB
-  ## over the line and 25.61 dB beside a dead trace.
-  const
-    n = 120
-    cols = 1001
-    dx = 5.0
-    far = 0.5 * float64(n - 1) * dx
+  ## 44 dB both ways from the shot at `far` metres.
+  const cols = 1001
   func rise(u: float64): float64 = 0.5 - 0.5 * cos(PI * clamp(u, 0.0, 1.0))
+  let n = pos.len
   let fft = initFftPlan(float64, nextFastLen(6 * cols)) # long, so the roll does not wrap
   var ws = initWorkspace()
   ws.reserve(fft)
   var re, im = newSeq[float64](fft.bins)
   var long = newSeq[float64](fft.len)
-  var pos = positions(n, dx)
-  var rng = initRand(31415)
-  for x in pos.mitems: x += (rng.rand(2.0) - 1) * scatter * dx
-  let stations = positions(n)
   var roll = shotGather[float64](0, pos, cols, 2)
   var peak = 0.0
   for r in 0..<n:
@@ -303,42 +403,78 @@ proc studyRoll(scatter: float64): float64 =
       re[k] = amp * cos(phase)
       im[k] = amp * sin(phase)
     fft.inverse(re, im, long, ws)
-    let decay = 1 / sqrt(max(x, 4 * dx) / (4 * dx))
+    let decay = 1 / sqrt(max(x, 20) / 20)
     for j in 0..<cols:
       roll.data[r, j] = decay * long[j]
       peak = max(peak, abs(roll.data[r, j]))
   var reflections = shotGather[float64](0, pos, cols, 2)
-  func fall(r: int): float64 = pow(10.0, -2.2 * abs(pos[r] - far) / far)
+  var fall = newSeq[float64](n)
   for r in 0..<n:
+    fall[r] = pow(10.0, -2.2 * abs(pos[r] - far) / far)
     for (t0, mps, amp) in [(400.0, 2000.0, 1.0), (800.0, 2300.0, 0.8), (1200.0, 2600.0, 1.0),
         (1700.0, 3000.0, 0.7)]:
       let at = hyperbolicMs(t0, mps, pos[r] - far)
       for j in 0..<cols: reflections.data[r, j] += amp * ricker(2 * float64(j) - at, 30)
     for j in 0..<cols:
-      roll.data[r, j] *= 10 / peak * fall(r)
-      reflections.data[r, j] *= fall(r)
-  doAssert reflections.data[n div 2, 200] > 0.9, "missing reflection at 400 ms"
-  let p = initDipPlan(float64, fanCut(1500, 2250, 22), 2, dx, cols, n)
+      roll.data[r, j] *= 10 / peak * fall[r]
+      reflections.data[r, j] *= fall[r]
+  doAssert reflections.data[n div 2, 200] > 0.9 * fall[n div 2], "missing reflection at 400 ms"
+  StudyLine(roll: roll, reflections: reflections, fall: fall)
+
+proc mixed(line: StudyLine): SynthGather[float64] =
+  result = line.roll.clone
+  for r in 0..<result.len:
+    for j in 0..<result.data.shape[1]: result.data[r, j] += line.reflections.data[r, j]
+
+proc rollDb(p: DipPlan[float64], line: StudyLine, places: openArray[float64], rows: Slice[int],
+    dead = -1): float64 =
+  var ws = initWorkspace()
   ws.reserve(p)
-  proc rollDb(dead: int, rows: Slice[int]): float64 =
-    var g = roll.clone
-    for r in 0..<n:
-      for j in 0..<cols: g.data[r, j] += reflections.data[r, j]
-    if dead >= 0: g.keys[dead].status = tsDead
-    discard p.filter(g, stations, ws)
-    var before, after = 0.0
-    for r in rows:
-      if r != dead:
-        for j in 0..<cols:
-          before += (roll.data[r, j] / fall(r)) ^ 2
-          after += ((g.data[r, j] - reflections.data[r, j]) / fall(r)) ^ 2
-    10 * log10(after / before)
-  result = rollDb(-1, 0..<n)
+  var g = line.mixed
+  if dead >= 0: g.keys[dead].status = tsDead
+  discard p.filter(g, places, ws)
+  var before, after = 0.0
+  for r in rows:
+    if r != dead:
+      for j in 0..<g.data.shape[1]:
+        before += (line.roll.data[r, j] / line.fall[r]) ^ 2
+        after += ((g.data[r, j] - line.reflections.data[r, j]) / line.fall[r]) ^ 2
+  10 * log10(after / before)
+
+proc studyRoll(scatter: float64): float64 =
+  ## At exact places the roll fell 17.19 dB over the line and 25.61 dB beside a dead trace.
+  const
+    n = 120
+    dx = 5.0
+  var pos = positions(n, dx)
+  var rng = initRand(31415)
+  for x in pos.mitems: x += (rng.rand(2.0) - 1) * scatter * dx
+  let line = studyLine(pos, 0.5 * float64(n - 1) * dx)
+  let stations = positions(n)
+  let p = initDipPlan(float64, fanCut(1500, 2250, 22), 2, dx, 1001, n)
+  result = p.rollDb(line, stations, 0..<n)
   if scatter == 0:
-    let beside = rollDb(30, 25..35)
+    let beside = p.rollDb(line, stations, 25..35, dead = 30)
     echo "  study roll: ", result, " dB; beside a dead trace ", beside, " dB"
     doAssert result <= -16, "the study's roll fell by " & $result & " dB only: is it balanced?"
     doAssert beside <= -22, "beside a dead trace the roll fell by " & $beside & " dB only"
+
+proc everySecondStation() =
+  ## Receivers on every second of the stations 1 to 95, which stand 5 m apart. After the
+  ## advice the roll fell 16.15 dB.
+  const cut = fanCut(1500, 2250, 22)
+  let line = studyLine(positions(48, 10), 235)
+  var stations = positions(48, 2)
+  for x in stations.mitems: x += 1
+  let grid = initDipPlan(float64, cut, 2, 5, 1001, 95)
+  var ws = initWorkspace()
+  ws.reserve(grid)
+  var g = line.mixed
+  let a = advice(refusal(grid.filter(g, stations, ws)))
+  let p = initDipPlan(float64, cut, 2, float64(a.apart) * 5, 1001, a.places)
+  let db = p.rollDb(line, a.renumbered(stations), 0..<48)
+  echo "  every second station, renumbered: ", db, " dB"
+  doAssert db <= -15, "after the advice the roll fell by " & $db & " dB only"
 
 proc scatteredRoll() =
   # The fixed draw costs 0.81 and 1.73 dB at 20% and 40% scatter.
@@ -469,11 +605,10 @@ proc refusals() =
     wide.filterDips(b, initChunkMeta(g.rows, dt), moved, n, ws)
   for step in [2, 5, 10]:
     for r in 0..<n: moved[r] = float64((r mod 5 - 3) * step + 1)
-    refuses("step", "the places step by " & $step & ": divide them by " & $step &
-      " and give the spacing between neighbours", wideCall())
+    let below = $(3 * step - 1)
+    refuses("step", stepWords(step, "-" & below, "+ " & below, 5), wideCall())
   moved = positions(n, 2)
-  refuses("step", "the places step by 2: divide them by 2 and give the spacing between neighbours",
-    wideCall())
+  refuses("step", stepWords(2, "0", "- 0", 24), wideCall())
   moved[^1] = 48
   refuses("span", "the traces span 49 places, the dip plan has 48", wideCall())
   moved[^1] = 59
@@ -647,8 +782,10 @@ proc main*() =
   refusals()
   gapFill()
   unusedPlaces()
+  stepAdvice()
   traceCountAsPlaces()
   scatteredRoll()
+  everySecondStation()
   timePaddingAndFade()
   rowsAndStops[float32]()
   rowsAndStops[float64]()

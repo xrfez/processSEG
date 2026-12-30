@@ -63,8 +63,8 @@ proc initDipPlan*(T: typedesc[SampleType]; cut: DipCut; dtMs, spacing: float64;
     samples, places: int): DipPlan[T] =
   ## Plan for `samples` columns at `dtMs` ms. Set `places` to the highest place number
   ## among the rows to filter minus the lowest, plus one. This includes gaps in the line.
-  ## `spacing` is the distance in metres between neighbouring places. It serves only to
-  ## convert dips to velocities.
+  ## `spacing` is the distance in metres between two places whose numbers differ by one.
+  ## It serves only to convert dips to velocities.
   ##
   ## Time is padded by at least 1.25× and space by at least 2×. Raises `ValueError` for
   ## an invalid cut, a nonpositive or nonfinite interval or spacing, or invalid sizes.
@@ -202,15 +202,18 @@ proc gridRows[T](p: DipPlan[T]; b: RowBlock[T]; meta: ChunkMeta; places: openArr
   if fraction < b.len:
     badDip("trace " & $(fraction + 1) & " stands at " & $places[fraction] &
       ": a place is a whole number")
+  const exact = 1'i64 shl 53 # Beyond this, float64 skips whole numbers.
   let halfSpan = highest * 0.5 - lowest * 0.5
   if halfSpan >= 0.5 * float64(p.places):
-    const exact = 1'i64 shl 53 # Beyond this, float64 skips whole numbers.
     let span = if halfSpan >= 0.5 * float64(exact): "more than " & $exact
                else: $(int64(2 * halfSpan) + 1)
     badDip("the traces span " & span & " places, the dip plan has " & $p.places)
   if step > 1:
-    badDip("the places step by " & $step & ": divide them by " & $step &
-      " and give the spacing between neighbours")
+    let size = if abs(lowest) < float64(exact): $abs(int64(lowest)) else: $abs(lowest)
+    let (sign, shift) = if lowest < 0: ("-", " + ") else: ("", " - ")
+    badDip("the places step by " & $step & " from " & sign & size & ": give (place" & shift &
+      size & ") / " & $step & ", and plan with " & $(int(2 * halfSpan) div step + 1) &
+      " places and the distance between two traces whose numbers differ by " & $step)
 
   for j in 0..<p.places:
     grid[j] = 0
@@ -335,10 +338,13 @@ proc filterDips*[T: SampleType](p: DipPlan[T]; b: RowBlock[T]; meta: ChunkMeta;
   ## count, with the lowest usable number at the first place.
   ##
   ## A receiver off its place is filtered as if it stood there. Nothing is resampled.
-  ## With ±20% and ±40% scatter in a synthetic gather, the loss in ground-roll
-  ## attenuation was 0.81 and 1.73 dB. Over 12 draws the mean losses were 0.29 and
-  ## 0.57 dB and the worst were 0.84 and 1.67 dB. A separate study measured 0.4
+  ## With ±20% and ±40% scatter in a synthetic gather, the losses were 0.81 and 1.73 dB
+  ## of about 17 dB of ground-roll attenuation. Over 12 draws the mean losses were 0.29
+  ## and 0.57 dB and the worst were 0.84 and 1.67 dB. A separate study measured 0.4
   ## and 1.2 dB at the same scatter levels.
+  ##
+  ## It is for spacings of 1 to 10 m: at 25 m slow ground roll folds and a low cut does
+  ## nearly as well.
   ##
   ## Usable rows are balanced by RMS and restored to their own scale. Dead, auxiliary,
   ## failed, zero and nonfinite rows keep their bits and their place numbers are ignored.
