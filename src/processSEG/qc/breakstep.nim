@@ -58,8 +58,9 @@ template lagSums*(a, b, sa, sb, width, cross, left, right: untyped;
         let y = float64(b[sb + k + j])
         addProducts(x, y, cross[j], right[j])
 
-func lagPeaks[T](a, b: openArray[T]; sa, sb, width, lo, hi: int):
+func lagPeaks*[T](a, b: openArray[T]; sa, sb, width, lo, hi: int):
     array[2, LagPeak] {.raises: [].} =
+  ## Internal kernel. Both windows and the inclusive lag range must fit their arrays.
   {.push boundChecks: off, overflowChecks: off.}
   result = [(NaN, -Inf), (NaN, -Inf)]
   template keep(offset: int; xy, xx, yy: float64) =
