@@ -16,6 +16,7 @@
 ## and above, as depths are, failed `negative_delay`; the term `- depth` removed from
 ## `stationStaticMs` failed `source_in_a_hole`; `v1 / vReplacement` replaced by `v1 / v2`
 ## failed `replacement_velocity`, and `base_changes_level` too.
+## Allowing negative amounts failed `cannot_judge` on the negative depth.
 
 import std/[assertions, math]
 # The datum comes from the module under test, as for a caller who imports it alone.
@@ -140,8 +141,8 @@ proc main*() =
       doAssert upholeCheckMs(x, Full, Uphole, V1, V2).isNaN, $x
       doAssert upholeCheckMs(Half, x, Uphole, V1, V2).isNaN, $x
     for x in notAmounts:
-      doAssert stationStaticMs(d, Full, V1, V2, 150, depth = x).isNaN, $x
-      doAssert upholeCheckMs(Half, Full, x, V1, V2).isNaN, $x
+      doAssert stationStaticMs(d, Full, V1, V2, 150, depth = x).isNaN, "depth " & $x
+      doAssert upholeCheckMs(Half, Full, x, V1, V2).isNaN, "uphole " & $x
     for v in notVelocities:
       doAssert weatheringStaticMs(d, Full, v, V2).isNaN, $v
       doAssert weatheringStaticMs(d, Full, V1, v).isNaN, $v

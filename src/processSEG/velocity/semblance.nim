@@ -153,6 +153,8 @@ proc checkPanel(len, velocities, times: int, name: string) =
 
 proc fineAxis(axis: SemblanceAxis, dtMs, windowMs: float64): FineAxis =
   checkAxis(axis)
+  if not (dtMs > 0 and dtMs < Inf):
+    badSemblance("dtMs must be finite and positive, got " & $dtMs)
   if windowMs.classify != fcNormal or windowMs < 0:
     badSemblance("windowMs must be finite and positive, got " & $windowMs)
   # One time has no interval.
@@ -183,8 +185,8 @@ proc semblanceWorkspace*(T: typedesc[SampleType], rows: int, dtMs: float64,
     axis: SemblanceAxis, windowMs: float64): WorkspaceSize =
   ## The scratch `semblanceInto` needs for a gather of `rows` rows of `T`
   ## sampled every `dtMs` ms (`meta.len`, `meta.dtMs`). It does not grow with
-  ## the number of velocities. Raises `ValueError` for the `axis` and
-  ## `windowMs` that `semblanceInto` refuses.
+  ## the number of velocities. Raises `ValueError` if `dtMs` is non-finite
+  ## or non-positive, or if `semblanceInto` would refuse `axis` or `windowMs`.
   sizeFor(T, rows, fineAxis(axis, dtMs, windowMs))
 
 # ----------------------------------------------------------------- kernels --
@@ -276,7 +278,7 @@ proc semblanceInto*[T: SampleType](b: RowBlock[T], meta: ChunkMeta,
   ## never) is asked once per velocity, before it; true abandons the job and
   ## returns `Stopped`, and `dst` is then unspecified.
   ##
-  ## Raises `ValueError` when `b` does not match `meta`; a velocity or
+  ## Raises `ValueError` when `b` does not match `meta`; a velocity, `meta.dtMs` or
   ## `windowMs` is not finite and positive; the axis is empty, not finite, or
   ## its interval no whole number of `meta.dtMs`; the axis and its window span
   ## more than 2²⁴ samples; `minTraces` is below 2; `nmo` is a default; `dst` does not hold

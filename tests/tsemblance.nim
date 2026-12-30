@@ -28,6 +28,7 @@
 ## (`nan_ends_a_neighbourhood`), the equal neighbour, the plateau's cell that is
 ## not bracketed and the first of several (`plateaus`), the first and the last
 ## time (`first_last_and_lone_time`).
+## The one-time workspace accepted negative or infinite `dtMs` with its checks removed.
 
 import std/[algorithm, assertions, math, random, sequtils, strutils]
 import processSEG
@@ -867,7 +868,11 @@ proc main*() =
       refused("whole number of sample intervals"):
         run([2000.0], SemblanceAxis(intervalMs: s, count: 900))
     refused("at least one time"): run([2000.0], SemblanceAxis(intervalMs: dt))
-    # One time has no interval.
+    let oneTime = SemblanceAxis(startMs: 1000, count: 1)
+    for sampleMs in [-dt, 0.0, Inf, -Inf, NaN]:
+      refused("dtMs must be finite and positive, got " & $sampleMs):
+        semblanceWorkspace(float32, 48, sampleMs, oneTime, 40)
+    # One time has no axis interval.
     var one = newSeq[float32](1)
     for s in [3.0, 0, -1, NaN, Inf]:
       let single = SemblanceAxis(startMs: 1000, intervalMs: s, count: 1)

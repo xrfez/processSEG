@@ -43,7 +43,7 @@ func finiteOrNaN(x: float64): float64 {.inline, raises: [].} =
   if abs(x) < Inf: x else: NaN
 
 func isAmount(x: float64): bool {.inline, raises: [].} =
-  x >= 0 and x < Inf
+  x >= 0 # The result check handles infinity.
 
 func isLayer(v1, v2: float64): bool {.inline, raises: [].} =
   v1 > 0 and v1 < v2 and v2 < Inf
@@ -85,8 +85,8 @@ func stationStaticMs*(d: DatumStatics; termMs, v1, v2, elevation: float64;
   ##   `BruteStackOptions.statics` set to the same `d`. This is right only for sources on
   ##   the surface, since the datum static of the stack does not know the depth of a hole.
   ##
-  ## On samples the sum of `stationStaticMs` goes into `applyStatics` alone, without the
-  ## datum form beside it.
+  ## On samples the sum of `stationStaticMs` goes into `applyStatics` alone, without
+  ## `staticsInto` or the datum form beside it.
   if isAmount(depth):
     finiteOrNaN(weatheringStaticMs(d, termMs, v1, v2) -
       (elevation - depth - d.datumZ) * 1000 / d.vReplacement)

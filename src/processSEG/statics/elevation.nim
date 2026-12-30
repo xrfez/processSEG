@@ -38,8 +38,9 @@
 ## static leaves its row alone: nothing defaults it (`bruteStack` skips
 ## such traces).
 ##
-## **Batch.** `bruteStack` takes a `DatumStatics` only; per-trace datums
-## and header statics are for callers that apply `applyStatics` themselves.
+## **Batch.** Set `BruteStackOptions.statics` for a shared `DatumStatics`.
+## With `bruteStackInto`, pass statics computed from per-trace datums or
+## read from headers in `TraceCorrection.staticMs`.
 ##
 ## Uphole and refraction (weathering) statics are not computed here.
 
