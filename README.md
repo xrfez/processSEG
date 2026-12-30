@@ -21,6 +21,8 @@ time, from an interactive viewer or a batch job.
   See the [node guide](docs/guide/nodes.md#estimating-the-heading-from-first-arrivals).
 - Inspect what the file's scale headers provide and which values went unused with
   `scaleReport`. See the [calibration guide](docs/guide/calibration.md#the-files-own-factors).
+- Remove slow arrivals from a whole gather with `filterDips`. Supply whole station or channel
+  numbers for one receiver line and the spacing between neighbours in metres.
 - Run predictive deconvolution in a whole-trace flow, or design per trace or per gather
   and inspect the evidence. In a brute stack, the flow runs on chunks that have the stack's
   sample interval.

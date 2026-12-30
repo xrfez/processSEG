@@ -53,12 +53,12 @@ proc dipRun(traces, samples: int) =
   ws.reserve(p)
   var keys = newSeq[TraceKeys](traces)
   var lengths = newSeq[int](traces)
-  var positions = newSeq[float64](traces)
+  var places = newSeq[float64](traces)
   var raw, data = newSeq[float32](traces * samples)
   for r in 0..<traces:
     keys[r] = initTraceKeys()
     keys[r].record = 1
-    positions[r] = float64(r) * spacing
+    places[r] = float64(r)
     lengths[r] = samples
     let lag = float64(r mod 120) * 7.5
     let amp = pow(10.0, -2.2 * float64(r) / float64(traces - 1))
@@ -72,7 +72,7 @@ proc dipRun(traces, samples: int) =
   for i in 0..<18:
     copyMem(addr data[0], addr raw[0], data.len * sizeof(float32))
     let start = cpuTime()
-    let ev = p.filterDips(b, meta, positions, traces, ws)
+    let ev = p.filterDips(b, meta, places, traces, ws)
     let ns = (cpuTime() - start) * 1e9
     clobberMemory()
     doAssert ev.filtered == traces

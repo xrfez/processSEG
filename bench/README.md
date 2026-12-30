@@ -109,12 +109,20 @@ Run `nim c -d:release --opt:speed -o:.scratch/bfft bench/bfft.nim`, then
 with a 1500–2250 m/s fan. It reports median CPU time over 15 whole gathers
 per size after three warm-ups. Input restoration is outside the timed call.
 
-2026-12-30, AMD Ryzen 9 3950X, Linux x86-64-v3, Nim 2.4.4, GCC 12.2.0,
-one-minute load average 95.61 to 92.44.
+2026-12-30, AMD Ryzen 9 3950X, Linux x86-64-v3, Nim 2.4.4, GCC 12.2.0.
+The table gives median CPU time and workspace size. After three warm-up runs,
+each version ran ten times, reversing the order on each pair. One-minute load
+ranged from 37.65 to 58.68.
 
-| Call | 282 × 1501 | 4000 × 3001 |
+| Serial `filterDips` | 282 × 1501 | 4000 × 3001 |
 |---|---:|---:|
-| `filterDips`, serial | 7.28 ms, 2.36 MB workspace | 216.52 ms, 56.43 MB workspace |
+| Receiver coordinates (e3e93d7) | 6.85 ms, 2,358,668 bytes | 210.41 ms, 56,477,724 bytes |
+| Whole place numbers | 6.95 ms, 2,358,652 bytes | 216.23 ms, 56,477,708 bytes |
+
+The timing differences were smaller than the variation between runs. Alternating
+the two calls on the same data within one process gave median time ratios of
+0.996 over 151 pairs and 1.000 over 31 pairs, respectively (whole places divided
+by coordinates, one-minute load 80.26 to 66.26).
 
 ## Filters
 

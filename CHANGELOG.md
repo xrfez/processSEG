@@ -10,6 +10,11 @@
 - `carryPicks` finds the wave at a user's pick along a caller-ordered gather and gives
   its likeness, source and carried time where the samples support one. It keeps the
   given times and shows both carries and their disagreement where two picks meet.
+- `filterDips` removes ground roll and other slow arrivals from one whole shot gather by
+  their velocity (`fanCut`, `initDipPlan`). Give each trace's station or channel number and
+  the spacing between neighbours in metres. A trace off its place is filtered as if it stood
+  there; nothing is resampled. It is for spacings of 1 to 10 m: at 25 m slow ground roll
+  folds and a low cut does nearly as well. Dead and auxiliary traces keep their samples.
 
 ## 0.28.0
 
@@ -29,10 +34,6 @@
 - The field QC example fits a line to confident first breaks, picks again beside it, and
   judges high RMS outside the source's exclusion area. It prints how many traces were judged
   and how many were left out, by reason.
-- Use `fanCut`, `initDipPlan`, and `filterDips` to remove slow arrivals from one
-  whole gather. The caller supplies receiver positions, the full trace count and
-  a workspace. Unusable traces keep their original samples, and cancellation
-  before writeback leaves the gather unchanged.
 - `amplitudeUnits` now also gives `paRelative` for AGC or normalization without a
   calibration in effect. Viewers that use it for the amplitude axis show "relative" for
   those flows. Flow results are unchanged.
