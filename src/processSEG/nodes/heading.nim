@@ -46,7 +46,8 @@ type
     otherDeg*: float64       ## Opposite bearing when sense is open, NaN otherwise.
     errorDeg*: float64       ## Standard error of the mean of the kept shot headings:
                              ## scatter only. NaN on refusal.
-    spreadDeg*: float64      ## RMS angular residual of the kept shots, NaN with too few.
+    spreadDeg*: float64      ## RMS angular residual of the kept shots, also on refusal.
+                             ## NaN with too few usable shots.
     turnDeg*: float64        ## Most the stated tilt, position error and sensitivity ratio can
                              ## turn the heading on these shots, to first order. NaN on refusal.
     spanDeg*: float64        ## Retained bearing coverage, 360° minus the largest gap, or NaN.
@@ -390,9 +391,9 @@ proc fitHeading*(shots: openArray[ShotMotion], azimuthDeg, offsetM: openArray[fl
   ## A refused frame's heading is NaN. When polarity is open, the frame holds both bearings.
   ##
   ## Fits both handednesses. On one line of shots, or on lines at right angles without a
-  ## hydrophone, the bearings cannot tell them apart: `hand` is `hwOpen`. `hand` rests on the
-  ## stated sizes as `turnDeg` does. Pass the three sizes by name: a swapped tilt and position
-  ## are both valid numbers.
+  ## hydrophone, the bearings cannot tell them apart: `hand` is `hwOpen`, unless the
+  ## verticals of steep shots settle it. `hand` rests on the stated sizes as `turnDeg` does.
+  ## Pass the three sizes by name: a swapped tilt and position are both valid numbers.
   if shots.len != azimuthDeg.len or shots.len != offsetM.len or
       not (depthM > 0 and depthM.finite):
     raise newException(ValueError, "fitHeading needs equal array lengths and positive finite depth")

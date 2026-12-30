@@ -5951,7 +5951,8 @@ FrameHeading = object
   otherDeg*: float64         ## Opposite bearing when sense is open, NaN otherwise.
   errorDeg*: float64 ## Standard error of the mean of the kept shot headings:
                      ## scatter only. NaN on refusal.
-  spreadDeg*: float64        ## RMS angular residual of the kept shots, NaN with too few.
+  spreadDeg*: float64 ## RMS angular residual of the kept shots, also on refusal.
+                      ## NaN with too few usable shots.
   turnDeg*: float64 ## Most the stated tilt, position error and sensitivity ratio can
                     ## turn the heading on these shots, to first order. NaN on refusal.
   spanDeg*: float64          ## Retained bearing coverage, 360° minus the largest gap, or NaN.
@@ -6022,7 +6023,7 @@ Leaves out shots with unusable windows or geometry.
 
 A refused frame's heading is NaN. When polarity is open, the frame holds both bearings.
 
-Fits both handednesses. On one line of shots, or on lines at right angles without a hydrophone, the bearings cannot tell them apart: `hand` is `hwOpen`. `hand` rests on the stated sizes as `turnDeg` does. Pass the three sizes by name: a swapped tilt and position are both valid numbers.
+Fits both handednesses. On one line of shots, or on lines at right angles without a hydrophone, the bearings cannot tell them apart: `hand` is `hwOpen`, unless the verticals of steep shots settle it. `hand` rests on the stated sizes as `turnDeg` does. Pass the three sizes by name: a swapped tilt and position are both valid numbers.
 
 Raises ValueError.
 
