@@ -12,6 +12,7 @@ time, from an interactive viewer or a batch job.
   distribute traces across cores.
 - Measure geometry, first breaks, amplitudes and vibrator signals with evidence for each result.
   Compare paired station positions for a feet/metres mismatch or a common shift.
+  Use finite `fitBreakLine` model times to guide first-break picks at supported rows.
   Use `checkCycles` to compare picks with their neighbours. Above a reach of five,
   it reports “on another cycle” when both the near and wide checks agree.
 - Inspect what the file's scale headers provide and which values went unused with

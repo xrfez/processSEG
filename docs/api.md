@@ -7321,8 +7321,8 @@ The model's time (ms) at every trace, fitted to the picks `use` marks; empty whe
 
 ```nim fragment
 Trimmed = object
-  trusted*: bool             ## At least `MinTrimmedPicks` picks were left, and a model was fitted.
-  model*: seq[float64]       ## The last fit's times; empty unless `trusted`.
+  trusted*: bool             ## A model with at least `MinTrimmedPicks` picks and some coverage.
+  model*: seq[float64]       ## Fitted times with NaN at unsupported rows. Empty unless `trusted`.
   kept*: seq[bool] ## The picks the last fit used. When the next set falls under
                    ## `MinTrimmedPicks`, `used` is the rejected count while
                    ## `kept` is still the set just fitted (12 confident picks,
@@ -7402,7 +7402,13 @@ proc trimmedModel(offsetAbs, pickMs, confidence: openArray[float64];
                   fit: ModelFn): Trimmed
 ```
 
-A model that noise picks do not set. It starts from the closer half of the confident picks to a robust straight line (`medianLineStart`); then, performs up to `TrimRounds` updates to the selection. Each update fits the picks kept, then keeps the confident picks within `max(TrimFloorMs, TrimSigmas * sigma)` of that model kept for the next round (sigma: the robust sigma of the picks it was fitted to), until the set no longer changes. Picks dropped may come back when the model moves to them. Not `trusted` when `fit` gives nothing or fewer than `MinTrimmedPicks` picks are left. A trim whose start lies on the record's second segment drops the first as gross: it is made again from the picks kept and the nearest dropped ones when at least `MinSecondPicks` were dropped. The restart must retain at least that many extra picks with sigma at most `RestartSigmaShare` times the larger of the first sigma and `RestartSigmaFloorMs`. A rejected restart calls `fit` again on the first result’s mask to restore that fit. Raises `ValueError` when `offsetAbs`, `pickMs` and `confidence` differ in length.
+A model that noise picks do not set. It starts from the closer half of the confident picks to a robust straight line (`medianLineStart`); then, performs up to `TrimRounds` updates to the selection. Each update fits the picks kept, then keeps the confident picks within `max(TrimFloorMs, TrimSigmas * sigma)` of that model for the next round (sigma: the robust sigma of the picks it was fitted to), until the set no longer changes. Picks dropped may come back when the model moves to them. A fit needs at least `MinTrimmedPicks` picks.
+
+If the first fit drops most confident picks under 500 m, fit all confident picks as a second start, with a trim cutoff capped at 48 ms. A successful alternative replaces the first fit when it has a higher weighted count of retained picks. One far pick counts as one, and one near pick counts as the number of confident far picks divided by the number of confident near picks, with a denominator of at least `MinSecondPicks`.
+
+Otherwise, try the picks kept and the nearest dropped ones when at least `MinSecondPicks` were dropped. The restart must retain at least that many extra picks with sigma at most `RestartSigmaShare` times the larger of the first sigma and `RestartSigmaFloorMs`. A rejected restart calls `fit` again on the first result's mask to restore that fit.
+
+Model times are NaN in 500 m bands where most confident picks were dropped. Times before the first retained pick are also NaN when the first confident pick is more than 125 m before it. The model is trusted when at least one retained pick still has a model time. Raises `ValueError` when `offsetAbs`, `pickMs` and `confidence` differ in length.
 
 Raises ValueError, Exception.
 
@@ -7472,7 +7478,7 @@ proc fitBreakLine(meta: ChunkMeta; picks: openArray[FirstBreakPick];
                   mask: openArray[bool]): tuple[trimmed: Trimmed, fit: ShotFit]
 ```
 
-Trims first-break picks in ms against absolute header offsets from `meta`. The shot fit uses row live status and spread positions from the source and receiver coordinates, with signed offsets, channels or row order as fallbacks. Only picks marked by `mask` count. Leave dead and failed rows out of `mask`, since the shot fit skips them but the straight-line fit can use them. A bend must pass `keepSecond`, or have at least `MinSecondPicks` picks past the crossover and that many more confident picks within the trim cutoff, with a residual sigma within `BendSigmaShare` of the line's. A single segment has `v2 = NaN` and `crossover = Inf`. `trimmed.trusted` indicates a usable trimmed model. `fit` describes the last successful fit, or is empty if none was made. Its diagnostics come from `fitShot` before the straight-line fallback. Raises `ValueError` unless all three inputs have the same row count.
+Trims first-break picks in ms against absolute header offsets from `meta`. The shot fit uses row live status and spread positions from the source and receiver coordinates, with signed offsets, channels or row order as fallbacks. Only picks marked by `mask` count. Leave dead and failed rows out of `mask`, since the shot fit skips them but the straight-line fit can use them. A bend must pass `keepSecond`, or have at least `MinSecondPicks` picks past the crossover and that many more confident picks within the trim cutoff, with a residual sigma within `BendSigmaShare` of the line's. A single segment has `v2 = NaN` and `crossover = Inf`. `trimmed.trusted` indicates a fit usable on rows with finite model times. Both `trimmed.model` and `fit.modelMs` hold those times, with NaN at unsupported rows. The diagnostics come from `fitShot` before the straight-line fallback. Raises `ValueError` unless all three inputs have the same row count.
 
 Raises ValueError.
 
@@ -7491,7 +7497,7 @@ A trace is doubtful when `mask` marks it, its pick has confidence 0 and `earlier
 
 `fitBreakLine` fits two lines: one with every doubtful trace on its later time, one with every doubtful trace on its earlier time, each with the confidence its `snrDb` gives (`confidence(params, snrDb)`). A line is tight when it is trusted and its sigma is at most 1.5 times the other's, or 3 ms if that is more or the other is not trusted. The verdict is:
 
-- `lvCompeting`: both are tight, and on a doubtful trace they lie more than `max(TrimFloorMs, TrimSigmas * sigma)` apart, with the smaller sigma. Nothing changes unless `prefer` names a line, which is then taken;
+- `lvCompeting`: both are tight and support a doubtful trace where they lie more than `max(TrimFloorMs, TrimSigmas * sigma)` apart, with the smaller sigma. Nothing changes unless `prefer` names a line, which is then taken;
 
 - `lvEarlier`: otherwise, the earlier line is tight and is taken;
 
@@ -7501,7 +7507,7 @@ A trace is doubtful when `mask` marks it, its pick has confidence 0 and `earlier
 
 `prefer` is used under `lvCompeting` only and does not change the verdict.
 
-With a line taken, a doubtful trace gets the time nearer it (the later of two equally near), if that lies within `max(TrimFloorMs, TrimSigmas * sigma)` of it and its SNR gives a confidence above 0, with that confidence. `earlier` gets the other time, which after a choice of the earlier onset is the later pick. Every other trace stays doubtful, as one without an offset.
+With a line taken, a doubtful trace gets the time nearer it (the later of two equally near) if it falls within the choice cutoff and has confidence above 0. The chosen line must have a finite model time there. The cutoff under `lvCompeting` is `max(TrimFloorMs, TrimSigmas * sigma)`. An automatic choice uses twice the selected sigma, with a floor of two samples (at most `TrimFloorMs`) and a ceiling of `TrimFloorMs` plus one sample. If the other line is trusted but has no time for that row, an automatic choice must fall within one sample. `earlier` gets the other time, which after a choice of the earlier onset is the later pick. Every other trace stays doubtful, as one without an offset.
 
 A trace that was given a time keeps it, whatever a later call prefers. A trace left doubtful may be judged by a later call, from its own lines. `lvNoDoubt` comes only when no doubtful trace is left. Keep copies of `picks` and `earlier` before the call, or pick again, to change or undo a choice. Where two lines compete the result can depend on the order of the rows.
 

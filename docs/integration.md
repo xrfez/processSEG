@@ -931,11 +931,14 @@ processSEG's QC modules score this automatically (experimental for land data):
   misplaced source).
 - `fitBreakLine(meta, picks, mask)` (`qc/breakline`) returns the trimmed first-break
   model and its one- or two-segment fit. The mask selects which picks can influence the fit.
-  Exclude dead and failed rows and check `trimmed.trusted` before using the trimmed model.
+  Exclude dead and failed rows. Use `trimmed.trusted` and a finite `trimmed.model[row]` before
+  opening a search window or judging a pick at that row. `fit.modelMs` has the same coverage.
 - `trimmedModel(offset, picks, confidence, fit)` (`qc/breakfit`) trims picks against a
   caller-supplied fit. It starts from the closer half of a robust line and drops picks farther
-  than `max(12 ms, 3 σ)` from the fit, up to five rounds. `keepSecond` checks whether retained
-  picks provide enough support for a second segment.
+  than `max(12 ms, 3 σ)` from the fit, up to five rounds. If the first fit loses most confident
+  picks within 500 m, it also starts from all confident picks with a capped cutoff and picks the
+  fit with more weighted support. `keepSecond` checks whether retained picks provide enough
+  support for a second segment.
 - [`qc/breakrule`](../src/processSEG/qc/breakrule.nim) compares a record's first-break picks
   with model times. See the module documentation for the rule and its inputs.
 

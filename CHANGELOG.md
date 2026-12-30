@@ -5,6 +5,9 @@
 - `amplitudeUnits` now also gives `paRelative` for AGC or normalization without a
   calibration in effect. Viewers that use it for the amplitude axis show "relative" for
   those flows. Flow results are unchanged.
+- First-break fitting can start with both branches when the straight-line start loses
+  most near picks. Model times are NaN at offsets without sufficient retained support.
+  Automatic pick choices require close agreement with a supported model time.
 
 ## 0.27.0
 

@@ -445,7 +445,8 @@ Use `fitBreakLine(meta, picks, mask)` to fit one record's first breaks in ms
 against absolute header offsets. The mask selects the traces whose picks can
 influence the fit. Exclude dead and failed rows. A doubtful pick has confidence 0
 and does not count: call `chooseByLine` first ([First breaks](#first-breaks)).
-The result gives the trimmed picks and the fitted line. Use `trimmed.trusted` to check for a usable model.
+The result gives the trimmed picks and the fitted line. Use `trimmed.trusted` to check for a usable
+model, and require a finite model time at each row before using it.
 A single segment has `v2 = NaN` and `crossover = Inf`.
 
 `trimmedModel` starts from the closer half of the confident picks to a robust
