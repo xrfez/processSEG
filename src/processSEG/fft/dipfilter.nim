@@ -1,7 +1,7 @@
 ## Remove slow dips from one whole receiver line in a seismic gather.
 
 import std/[math, sets]
-from parseSEG import numSamples
+from parseSEG import TraceKeys, numSamples, tcrRev2
 import ../core/[rows, types, workspace]
 import ./plan
 
@@ -121,35 +121,6 @@ func workspaceSize*[T](p: DipPlan[T]): WorkspaceSize {.raises: [].} =
   ## The scratch `filterDips` needs. Reserve it once per concurrent call.
   p.scratch
 
-proc mixedRecords(meta: ChunkMeta) {.noinline, noreturn.} =
-  var records: HashSet[float64]
-  for r in 0..<meta.len:
-    let id = meta.keys(r).record
-    if abs(id) < Inf: records.incl id
-  badDip("the rows hold " & $records.len & " records")
-
-proc checkGather[T](p: DipPlan[T]; b: RowBlock[T]; meta: ChunkMeta;
-    places: openArray[float64]; gatherTraces: int) =
-  if b.len != gatherTraces:
-    badDip("the block holds " & $b.len & " of the gather's " & $gatherTraces &
-      " traces: read the whole gather")
-  meta.checkShape(b)
-  if places.len != b.len:
-    badDip("a dip filter needs one place per row")
-  const windowed = "the rows are a window of their traces: filter whole traces, then cut the window"
-  if meta.firstSample > 0: badDip(windowed)
-  if not sameInterval(meta.dtMs, p.dtMs):
-    badDip("the rows' interval " & $meta.dtMs & " ms is not the plan's " & $p.dtMs & " ms")
-  var record = NaN
-  for r in 0..<b.len:
-    if meta.rows.numSamples(r) > b.cols: badDip(windowed)
-    let id = meta.keys(r).record
-    if abs(id) < Inf:
-      if abs(record) < Inf and id != record: mixedRecords(meta)
-      record = id
-  if b.cols != p.samples:
-    badDip("the block has " & $b.cols & " samples, the dip plan needs " & $p.samples)
-
 func rms[T](x: openArray[T]): float64 {.raises: [].} =
   var power, peak: float64
   {.push boundChecks: off, overflowChecks: off.}
@@ -169,6 +140,59 @@ func rms[T](x: openArray[T]): float64 {.raises: [].} =
     else:
       result = sqrt(power / float64(x.len))
   {.pop.}
+
+proc mixedRecords(meta: ChunkMeta) {.noinline, noreturn.} =
+  var records: HashSet[float64]
+  for r in 0..<meta.len:
+    let id = meta.keys(r).record
+    if abs(id) < Inf: records.incl id
+  badDip("the rows hold " & $records.len & " records")
+
+proc mixedLine(values: string) {.noinline, noreturn.} =
+  badDip("the traces state " & values &
+    ": filter one component and one receiver line at a time")
+
+func identification(k: TraceKeys): int16 {.inline.} =
+  # Rev 2 marks an interpolated trace by bit 14, beside the code of its component.
+  if k.traceCodeRev == tcrRev2 and k.traceCode >= 0: k.traceCode and 0x3FFF
+  else: k.traceCode
+
+proc checkGather[T](p: DipPlan[T]; b: RowBlock[T]; meta: ChunkMeta;
+    places: openArray[float64]; gatherTraces: int) =
+  if b.len != gatherTraces:
+    badDip("the block holds " & $b.len & " of the gather's " & $gatherTraces &
+      " traces: read the whole gather")
+  meta.checkShape(b)
+  if places.len != b.len:
+    badDip("a dip filter needs one place per row")
+  const windowed = "the rows are a window of their traces: filter whole traces, then cut the window"
+  if meta.firstSample > 0: badDip(windowed)
+  if not sameInterval(meta.dtMs, p.dtMs):
+    badDip("the rows' interval " & $meta.dtMs & " ms is not the plan's " & $p.dtMs & " ms")
+  var record, line = NaN
+  var code = 0'i16
+  for r in 0..<b.len:
+    if meta.rows.numSamples(r) > b.cols: badDip(windowed)
+    let id = meta.keys(r).record
+    if abs(id) < Inf:
+      if abs(record) < Inf and id != record: mixedRecords(meta)
+      record = id
+    if meta.isLive(r):
+      let rowCode = meta.keys(r).identification
+      let rowLine = meta.keys(r).rcvLine
+      let newCode = rowCode != 0 and rowCode != code
+      let newLine = abs(rowLine) < Inf and rowLine != line
+      if newCode or newLine:
+        # A zero or nonfinite row is not filtered, so what it states does not count.
+        if rms(b.row(r, meta.liveSamples(r, b.cols))) > 0:
+          if newCode:
+            if code != 0: mixedLine("trace identification codes " & $code & " and " & $rowCode)
+            code = rowCode
+          if newLine:
+            if abs(line) < Inf: mixedLine("receiver lines " & $line & " and " & $rowLine)
+            line = rowLine
+  if b.cols != p.samples:
+    badDip("the block has " & $b.cols & " samples, the dip plan needs " & $p.samples)
 
 proc gridRows[T](p: DipPlan[T]; b: RowBlock[T]; meta: ChunkMeta; places: openArray[float64];
     grid, rowOf: ptr UncheckedArray[uint32]; levels, rowLevel: ptr UncheckedArray[float64]):
@@ -352,9 +376,11 @@ proc filterDips*[T: SampleType](p: DipPlan[T]; b: RowBlock[T]; meta: ChunkMeta;
   ## but cutting off the padding can change a trace's mean.
   ##
   ## Raises `ValueError` before writing samples for a partial gather, a trace window,
-  ## multiple records, missing or fractional places, a span beyond the plan, a common
-  ## step greater than one, duplicate places, more than half the places empty, fewer
-  ## than 12 usable traces, or incompatible plan and input. Reserve `p.workspaceSize` in `ws`.
+  ## multiple records, usable rows that state two trace identification codes
+  ## (`traceCode`) or two receiver lines (`rcvLine`), missing or fractional places, a
+  ## span beyond the plan, a common step greater than one, duplicate places, more than
+  ## half the places empty, fewer than 12 usable traces, or incompatible plan and input.
+  ## An unknown code (0) or line (NaN) agrees with any. Reserve `p.workspaceSize` in `ws`.
   ##
   ## A true `stop` before writeback returns `Stopped` in `filtered` and leaves every sample
   ## unchanged. The check is called between transform batches and once before writeback.

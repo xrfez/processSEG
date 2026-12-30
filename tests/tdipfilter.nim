@@ -20,6 +20,12 @@
 ## was refused again with the old words. With three times the distance the roll fell by
 ## 3.8 dB only. Restoring the wording about two traces failed the step message check.
 ##
+## `oneLine` and `unusedPlaces`: without the refusal of two codes, or of two receiver lines,
+## its gathers were filtered as one line. Looking at every row refused the unused rows, and
+## taking a zero row's code as stated refused the zero, NaN and Inf rows. Letting code 0 or
+## an unknown line replace the stated one let the far trace through. Without the mask of
+## Rev 2's interpolated flag, codes 12 and 16396 were refused.
+##
 ## The balance, the time padding and the `maxHz` fade each have a test that
 ## fails without that part alone; the numbers are at the tests.
 
@@ -312,7 +318,9 @@ proc unusedPlaces() =
         var failures: seq[int]
         for r, i in source:
           for j in 0..<cols: g.data[r, j] = if i < 0: float32(j + 1) else: usable.data[i, j]
+          g.keys[r].rcvLine = if i < 0: 2 else: 1
           if i < 0:
+            g.keys[r].traceCode = 14
             case kind
             of auxiliary: g.keys[r].status = tsAuxiliary
             of dead: g.keys[r].status = tsDead
@@ -332,6 +340,50 @@ proc unusedPlaces() =
         for r, i in source:
           if i < 0: doAssert sameRow(g, src, r, r), label & ": an unused row changed"
           else: doAssert sameRow(g, alone, r, i), label & ": trace " & $(r + 1) & " differs"
+
+proc oneLine() =
+  ## The usable rows may state one trace code and one receiver line. A refusal changes
+  ## no sample, and an unknown value changes no answer.
+  const n = 24
+  const cols = 129
+  const advice = ": filter one component and one receiver line at a time"
+  let stations = positions(n)
+  let p = initDipPlan(float32, fanCut(1000, 1500), 2, 5, cols, n)
+  var ws = initWorkspace()
+  ws.reserve(p)
+  let input = field[float32](positions(n, 5), cols, 2)
+  var plain = input.clone
+  doAssert p.filter(plain, stations, ws).filtered == n
+  proc run(codes: openArray[int16], lines: openArray[float64], rev = tcrRev1): string =
+    # Row r states codes[r mod codes.len] and lines[r mod lines.len].
+    var g = input.clone
+    for r in 0..<n:
+      g.keys[r].traceCode = codes[r mod codes.len]
+      g.keys[r].traceCodeRev = rev
+      g.keys[r].rcvLine = lines[r mod lines.len]
+    result = refusal(p.filter(g, stations, ws))
+    doAssert sameBits(g, if result.len > 0: input else: plain), "samples after: " & result
+
+  const codesOf = "the traces state trace identification codes "
+  const linesOf = "the traces state receiver lines "
+  doAssert run([12'i16, 14], [NaN]) == codesOf & "12 and 14" & advice
+  doAssert run([12'i16, 13, 14], [1.0]) == codesOf & "12 and 13" & advice
+  doAssert run([1'i16], [1.0, 2]) == linesOf & "1.0 and 2.0" & advice
+  # The second value stands on the last trace, behind traces that state none.
+  var codes: array[n, int16]
+  (codes[0], codes[^1]) = (12'i16, 14'i16)
+  doAssert run(codes, [NaN]) == codesOf & "12 and 14" & advice
+  var lines: array[n, float64]
+  for x in lines.mitems: x = NaN
+  (lines[0], lines[^1]) = (101.0, 102.0)
+  doAssert run([0'i16], lines) == linesOf & "101.0 and 102.0" & advice
+
+  doAssert run([0'i16, 12], [NaN]) == ""
+  doAssert run([1'i16, 0], [7.0]) == ""
+  doAssert run([12'i16], [NaN, 7, Inf]) == ""
+  # Rev 2 adds 16384 to the code of an interpolated trace. Rev 1 has no such flag.
+  doAssert run([12'i16, 12 + 16384], [7.0], tcrRev2) == ""
+  doAssert run([12'i16, 12 + 16384], [7.0]) == codesOf & "12 and 16396" & advice
 
 proc traceCountAsPlaces() =
   const cols = 65
@@ -784,6 +836,7 @@ proc main*() =
   refusals()
   gapFill()
   unusedPlaces()
+  oneLine()
   stepAdvice()
   traceCountAsPlaces()
   scatteredRoll()
