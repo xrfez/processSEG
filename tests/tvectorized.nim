@@ -11,7 +11,7 @@
 ## `extremeFloat64` failed while the modulus squared in float64: an f-k panel
 ## of uniform(-1e155, 1e155) was 40 infinities, and a constant 1e200
 ## spectrogram read Inf at bin 0.
-## With vectorization disabled, both predictive deconvolution kernels failed
+## With vectorization disabled, the predictive deconvolution kernels failed
 ## the packed-instruction check for float32 and float64. `autocorrelationInto`
 ## also failed with bound checks on in `accumulateLags`, and with that loop in
 ## a call of its own (`noinline`), which made 40 lags 1.4 times slower.
@@ -203,18 +203,28 @@ proc checkBuild(mode: string) =
     " --nimcache:" & quoteShell(dir / "nc") & " -o:" & quoteShell(bin) & " " &
     quoteShell(here / "utils" / "veckernels.nim"))
   doAssert build.exitCode == 0, build.output
+  let dipBin = dir / "dipfilter.bin"
+  let dipBuild = execCmdEx(quoteShell(getCurrentCompilerExe()) &
+    " c --parallelBuild:4 --hints:off " & mode & " " & getEnv("PROCESSSEG_VEC_FLAGS") &
+    " --nimcache:" & quoteShell(dir / "dip-nc") & " -o:" & quoteShell(dipBin) & " " &
+    quoteShell(here / "tdipfilter.nim"))
+  doAssert dipBuild.exitCode == 0, dipBuild.output
   let syms = execCmdEx("nm " & quoteShell(bin))
   doAssert syms.exitCode == 0, syms.output
+  let dipSyms = execCmdEx("nm " & quoteShell(dipBin))
+  doAssert dipSyms.exitCode == 0, dipSyms.output
   var all: seq[(string, string)]
   for k in kernels: all.add (k, "__veckernels")
   for (k, m) in moduleKernels: all.add (k, m)
+  all.add ("dipGain", "__tdipfilter")
   for (k, suffix) in all:
     # An instance and its GCC parts and clones (`name.part.0`,
     # `name.constprop.0`) count as one: a split function keeps its loops in
     # the part, and its outer symbol is a thin wrapper.
     var packedOf, scalarOf = initOrderedTable[string, int]()
     var sqrtOf = initOrderedTable[string, bool]()
-    for line in syms.output.splitLines:
+    let symbols = if k == "dipGain": dipSyms.output else: syms.output
+    for line in symbols.splitLines:
       let sym = line.splitWhitespace()
       if sym.len < 3: continue
       let name = sym[^1]
@@ -222,7 +232,7 @@ proc checkBuild(mode: string) =
       if not (name.startsWith(k & "_u") and base.endsWith(suffix)):
         continue
       let dis = execCmdEx("objdump -d --no-show-raw-insn --disassemble=" &
-        name & " " & quoteShell(bin))
+        name & " " & quoteShell(if k == "dipGain": dipBin else: bin))
       doAssert dis.exitCode == 0, dis.output
       var packed, scalar = 0
       var sawSqrt = false
@@ -248,6 +258,8 @@ proc checkBuild(mode: string) =
         if k in sqrtPd:
           doAssert sqrtOf.getOrDefault(base), base & " has no vsqrtpd"
     doAssert packedOf.len > 0, "no instance of " & k & " in the kernel build"
+    if k == "dipGain":
+      doAssert packedOf.len == 2, "need float32 and float64 dip gain kernels"
     echo "  ", k, ": ", packedOf.len, " instance(s) vectorized"
 
 when isMainModule: main()
