@@ -40,7 +40,7 @@
 ## is in, the last bin's upper edge out. A NaN key, or a position outside
 ## the bins, gives −1; no key gives a bin outside `0 ..< len`.
 
-import std/math
+import std/[algorithm, math]
 import parseSEG
 import ../core/types
 
@@ -72,6 +72,22 @@ type
     inline*: float64    ## 3D: the inline number.
     crossline*: float64 ## 3D: the crossline number.
     x*, y*: float64     ## The bin centre (line and grid binnings).
+
+  LineFitKind* = enum
+    ## Whether the midpoints determine a line.
+    lfTooFew      ## Fewer than two distinct midpoints.
+    lfNoDirection ## The scatter is equally wide along both principal axes.
+    lfFitted      ## A line and its departures are available.
+
+  LineFit* = object
+    ## The result of an orthogonal least-squares fit to trace midpoints.
+    used*: int                             ## Midpoints supplied, counting repeats.
+    case kind*: LineFitKind
+    of lfFitted:
+      binning*: Binning                    ## Bins along the fitted line.
+      medianOffLine*, maxOffLine*: float64 ## Perpendicular distances in coordinate units.
+    of lfTooFew, lfNoDirection:
+      discard
 
 proc badBinning(msg: string) {.noinline, noreturn.} =
   raise newException(ValueError, msg)
@@ -221,6 +237,91 @@ func nearest(u: float64, n: int): int {.inline.} =
   if not (u >= -0.5 and u < float64(n) - 0.5): return -1
   let whole = floor(u)
   min(int(whole) + int(u - whole >= 0.5), n - 1)
+
+proc fitLineBinning*(x, y: openArray[float64], binSize: float64): LineFit =
+  ## Fits a line by minimizing squared perpendicular distances through the
+  ## centroid of the supplied live-trace midpoints. Each midpoint has equal
+  ## weight. Bin 0 is centred at the projected end nearest the first midpoint.
+  ## Bins cover all supplied midpoints, starting at CDP 1 with step 1 and
+  ## unlimited off-line distance. The azimuth is clockwise from north in
+  ## [0, 360) degrees. Returns `lfTooFew` for fewer than two distinct
+  ## points and `lfNoDirection` when the covariance eigenvalues differ by
+  ## at most 1e-12 times their sum.
+  ## Raises `ValueError` for unequal lengths, non-finite coordinates, a
+  ## non-finite or non-positive `binSize`, or geometry whose bins or
+  ## perpendicular distances cannot be represented at that size.
+  checkPositive(binSize, "binSize")
+  if x.len != y.len:
+    badBinning("fitLineBinning: x and y must have the same length")
+  var minX = Inf
+  var minY = Inf
+  var maxX = NegInf
+  var maxY = NegInf
+  for i in 0..<x.len:
+    if not (finite(x[i]) and finite(y[i])):
+      badBinning("fitLineBinning: midpoint " & $i & " must have finite coordinates")
+    minX = min(minX, x[i])
+    minY = min(minY, y[i])
+    maxX = max(maxX, x[i])
+    maxY = max(maxY, y[i])
+  if x.len == 0 or (minX == maxX and minY == maxY):
+    result = LineFit(kind: lfTooFew, used: x.len)
+  else:
+    # Centre before scaling so a large coordinate offset does not erase the scatter.
+    let refX = minX * 0.5 + maxX * 0.5
+    let refY = minY * 0.5 + maxY * 0.5
+    let scale = max(max(maxX - refX, refX - minX), max(maxY - refY, refY - minY))
+    var meanX, meanY: float64
+    for i in 0..<x.len:
+      meanX += (x[i] - refX) / scale
+      meanY += (y[i] - refY) / scale
+    meanX /= float64(x.len)
+    meanY /= float64(x.len)
+    var xx, xy, yy: float64
+    for i in 0..<x.len:
+      let dx = (x[i] - refX) / scale - meanX
+      let dy = (y[i] - refY) / scale - meanY
+      xx += dx * dx
+      xy += dx * dy
+      yy += dy * dy
+    if hypot(yy - xx, 2 * xy) <= 1e-12 * (xx + yy):
+      result = LineFit(kind: lfNoDirection, used: x.len)
+    else:
+      let angle = 0.5 * arctan2(2 * xy, yy - xx)
+      let (ux, uy) = (sin(angle), cos(angle))
+      var lo = Inf
+      var hi = NegInf
+      for i in 0..<x.len:
+        let u = ((x[i] - refX) / scale - meanX) * ux + ((y[i] - refY) / scale - meanY) * uy
+        lo = min(lo, u)
+        hi = max(hi, u)
+      let first = ((x[0] - refX) / scale - meanX) * ux + ((y[0] - refY) / scale - meanY) * uy
+      let reverse = hi - first < first - lo
+      let endU = if reverse: hi else: lo
+      let azimuth = (radToDeg(angle) + (if reverse: 180.0 else: 360.0)) mod 360.0
+      let x0 = refX + (meanX + endU * ux) * scale
+      let y0 = refY + (meanY + endU * uy) * scale
+      var b = lineBinning(x0, y0, azimuth, binSize, 1)
+      # Half-bin boundaries must fit in float64 as well as the count in int.
+      const maxBins = int(min(int64(high(int)), 1'i64 shl 52))
+      var distances = newSeq[float64](x.len)
+      for i in 0..<x.len:
+        let dx = x[i] - x0
+        let dy = y[i] - y0
+        let bin = nearest((dx * b.ux + dy * b.uy) / binSize, maxBins)
+        let distance = abs(dx * b.uy - dy * b.ux)
+        if bin < 0 or not finite(distance):
+          badBinning("fitLineBinning: midpoint " & $i & " is outside the representable binning")
+        b.crosslines = max(b.crosslines, bin + 1)
+        distances[i] = distance
+      distances.sort()
+      let mid = x.len div 2
+      let median = if x.len mod 2 == 0:
+        distances[mid - 1] + (distances[mid] - distances[mid - 1]) * 0.5
+      else:
+        distances[mid]
+      result = LineFit(kind: lfFitted, used: x.len, binning: b, medianOffLine: median,
+        maxOffLine: distances[^1])
 
 func gridBin(b: Binning, u, v: float64): int {.inline.} =
   let i = nearest(v, b.inlines)

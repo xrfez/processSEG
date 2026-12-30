@@ -4,8 +4,10 @@
 ## validation and no allocation.
 ## Geometry accessors failed to compile on the base. Returning the other
 ## axis or removing a kind check fails the spacing or NaN assertions.
+## The midpoint fit failed without bin-size, coordinate, and extent validation,
+## the two refusal checks, or the orientation toward the first midpoint.
 
-import std/[assertions, math, random]
+import std/[algorithm, assertions, math, random]
 import parseSEG
 import processSEG
 import utils/[allocs, synth]
@@ -18,6 +20,107 @@ proc main*() =
     result.cmpX = x
     result.cmpY = y
     result.status = tsLive
+
+  block fit_straight_line:
+    let x = [500.0, 503, 506, 509, 512]
+    let y = [800.0, 804, 808, 812, 816]
+    let fit = fitLineBinning(x, y, 5)
+    doAssert fit.kind == lfFitted and fit.used == x.len
+    let b = fit.binning
+    doAssert b.kind == bnLine and b.len == x.len
+    doAssert near(b.azimuthDeg, radToDeg(arctan2(3.0, 4.0)))
+    doAssert near(fit.medianOffLine, 0) and near(fit.maxOffLine, 0)
+    for i in 0..<x.len:
+      doAssert b.binAt(x[i], y[i]) == i
+      doAssert b.binOf(keysAt(x[i], y[i])) == i
+    doAssert b.binAt(518, 824) == -1
+    let edge = fitLineBinning([0.0, 0.5], [0.0, 0], 1)
+    doAssert edge.binning.binAt(0.5, 0) == 1
+
+  block fit_gentle_bend:
+    var x, y: array[91, float64]
+    x[0] = 650_000
+    y[0] = 5_750_000
+    for i in 1..<x.len:
+      let bearing = degToRad(if i <= 60: 70.0 else: 75.0)
+      x[i] = x[i - 1] + 25 * sin(bearing)
+      y[i] = y[i - 1] + 25 * cos(bearing)
+    var meanX, meanY: float64
+    for i in 0..<x.len:
+      meanX += x[i] / float64(x.len)
+      meanY += y[i] / float64(y.len)
+    proc misfit(bearing: float64): float64 =
+      let a = degToRad(bearing)
+      for i in 0..<x.len:
+        let d = (x[i] - meanX) * cos(a) - (y[i] - meanY) * sin(a)
+        result += d * d
+    # Minimize squared perpendicular distances directly over the planted bearings.
+    var lo = 70.0
+    var hi = 75.0
+    for _ in 0..<40:
+      let a = (2 * lo + hi) / 3
+      let b = (lo + 2 * hi) / 3
+      if misfit(a) < misfit(b): hi = b
+      else: lo = a
+    let bearing = (lo + hi) / 2
+    let a = degToRad(bearing)
+    var distances: array[x.len, float64]
+    for i in 0..<x.len:
+      distances[i] = abs((x[i] - meanX) * cos(a) - (y[i] - meanY) * sin(a))
+    distances.sort()
+    let fit = fitLineBinning(x, y, 12.5)
+    doAssert fit.kind == lfFitted and fit.used == x.len
+    doAssert abs(fit.binning.azimuthDeg - bearing) < 0.01, "bend fit azimuth"
+    doAssert abs(fit.medianOffLine - distances[x.len div 2]) < 0.1, "bend fit median"
+    doAssert abs(fit.maxOffLine - distances[^1]) < 0.1, "bend fit maximum"
+    for i in 0..<x.len:
+      doAssert fit.binning.binAt(x[i], y[i]) >= 0, "bend midpoint excluded"
+
+  block fit_right_angle:
+    let fit = fitLineBinning([0.0, 90, 90, 90], [0.0, 0, 0, 90], 10)
+    doAssert fit.kind == lfFitted and fit.used == 4
+    doAssert near(fit.binning.azimuthDeg, 45)
+    # Two midpoints at the vertex have equal weight, including in the median.
+    doAssert near(fit.medianOffLine, 45 / sqrt(2.0))
+    doAssert near(fit.maxOffLine, 45 / sqrt(2.0))
+    let uneven = fitLineBinning([0.0, 90, 90, 0], [0.0, 0, 90, 0], 10)
+    doAssert uneven.kind == lfFitted
+    let a = degToRad(uneven.binning.azimuthDeg)
+    var distances = [abs(-45 * cos(a) + 22.5 * sin(a)),
+      abs(45 * cos(a) + 22.5 * sin(a)), abs(45 * cos(a) - 67.5 * sin(a)),
+      abs(-45 * cos(a) + 22.5 * sin(a))]
+    distances.sort()
+    doAssert near(uneven.medianOffLine, (distances[1] + distances[2]) / 2)
+
+  block fit_underdetermined:
+    for n in 0..3:
+      let fit = fitLineBinning(newSeq[float64](n), newSeq[float64](n), 10)
+      doAssert fit.kind == lfTooFew and fit.used == n, "fewer than two distinct midpoints"
+    let fit = fitLineBinning([0.0, 100, 0, 100], [0.0, 0, 100, 100], 10)
+    doAssert fit.kind == lfNoDirection and fit.used == 4, "isotropic midpoints have no direction"
+
+  block fit_bad_arguments:
+    for size in [0.0, -1, NaN, Inf]:
+      doAssertRaises ValueError: discard fitLineBinning([], [], size)
+    doAssertRaises ValueError: discard fitLineBinning([], [0.0], 10)
+    for bad in [NaN, Inf, NegInf]:
+      for (x, y) in [([0.0, bad, 100], [0.0, 0, 0]), ([0.0, 0, 100], [0.0, bad, 0])]:
+        var message = ""
+        try:
+          discard fitLineBinning(x, y, 10)
+        except ValueError as e:
+          message = e.msg
+        doAssert message == "fitLineBinning: midpoint 1 must have finite coordinates", message
+    doAssertRaises ValueError: discard fitLineBinning([0.0, 1], [0.0, 0], 1e-30)
+
+  block fit_first_midpoint:
+    for (x, y, bearing) in [([0.0, 0, 0], [60.0, 0, 80], 180.0),
+        ([60.0, 0, 80], [0.0, 0, 0], 270.0)]:
+      let fit = fitLineBinning(x, y, 10)
+      doAssert fit.kind == lfFitted
+      doAssert near(fit.binning.azimuthDeg, bearing), "bin zero is at the nearer end"
+      doAssert fit.binning.binAt(x[2], y[2]) == 0
+      doAssert fit.binning.binAt(x[1], y[1]) == 8
 
   proc checkGridRoundTrip(b: Binning; azimuth, along, across: float64; clockwise = true) =
     doAssert near(b.crosslineSpacing, along), "crossline spacing must be along the azimuth"
