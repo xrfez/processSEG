@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `amplitudeUnits` now gives `paRelative` for flows with AGC or normalization,
+  including flows without calibration. Viewers that use it for the amplitude axis
+  show "relative" for those flows. Flow results are unchanged.
+
 ## 0.27.0
 
 - Built and tested with Nim 2.4.4 and against parseSEG 0.33.0, as 0.26.0 was. `requires`

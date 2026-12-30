@@ -7,6 +7,10 @@ run on the CPU, on their own or as pipeline ops (`gainDbOp`, `normalizeOp`, `agc
 `gainCurveOp`). See [integration.md, "Display gain"](../integration.md#display-gain-cpu-or-gpu)
 for the viewer's side.
 
+In a flow, AGC and normalization set the level, so `plan.amplitudeUnits` reports
+`paRelative` for either normalization scope and with or without calibration. Whitening
+also sets the level. Any change to calibrated amplitudes gives `paRelative`.
+
 ## Fixed gain, normalization and AGC
 
 ```nim

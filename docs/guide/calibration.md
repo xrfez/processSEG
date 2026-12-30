@@ -19,9 +19,8 @@ hydrophone and three geophones, so the factor differs by component within a unit
 them is a pressure sensor ([the worked example](#rules-which-rows-get-which-factor)). Most
 files need none of this.
 
-**Nothing changes for code that does not calibrate.** Every new argument is optional
-(`scales`), and a pipeline without `calibrateOp` compiles to the same steps and gives the
-same samples, bit for bit, whether or not its metas carry a file-scale column.
+The `scales` argument is optional. For a pipeline without calibration ops, the presence
+of a file-scale column has no effect on the processing steps or sample values.
 
 Calibrate before anything that changes amplitudes: gain, AGC, normalization, statistics and
 QC then see physical values ([pipelines](#in-a-pipeline) below).
@@ -260,9 +259,10 @@ doAssert spread.rows == 1
 
 `calibrateOp(cal)` converts in a flow; `compile` refuses it after any op that changes
 amplitudes (scale, gain, clip, AGC, normalization, gain curve, deconvolution, whitening), so
-everything after it sees physical values. `plan.amplitudeUnits` tells a viewer how to label
-the output: recorded, calibrated (the per-row units of `resolveInto`) or relative (an op that
-changes amplitudes follows, or the flow whitens).
+everything after it sees physical values. For the output label, `plan.amplitudeUnits`
+gives `paRelative` if AGC, normalization or whitening sets the level, or if an op
+changes calibrated amplitudes. Otherwise it gives `paCalibrated` (the per-row units
+of `resolveInto`) when a calibration is in effect and `paRecorded` for recorded units.
 
 ```nim
 import parseSEG, processSEG

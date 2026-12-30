@@ -7,6 +7,9 @@ the flow as plain data (`Pipeline`), compiles it once per sample interval and wi
 is the viewer contract (stale buffers, raw caches, what allocates); this page shows the
 calls. To work in physical units, put `calibrateOp` first in the flow
 ([calibration.md](calibration.md#in-a-pipeline)).
+Use `plan.amplitudeUnits` to label the output axis. AGC, normalization and whitening
+set the level and give `paRelative`, as does an amplitude change after calibration.
+Other flows report `paCalibrated` or `paRecorded` according to their calibration steps.
 
 ## Build, compile, apply
 

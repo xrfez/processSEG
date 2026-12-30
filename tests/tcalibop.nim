@@ -2,6 +2,7 @@
 ## `uncalibrateOp`; gain, statistics, a per-panel normalization and AGC after
 ## it see physical values; the order rule; `amplitudeUnits`; editing the op;
 ## the pool with a file-scale column; no allocation per apply.
+## The AGC label check failed when only whitening set relative units.
 
 import std/[assertions, math, strutils]
 import parseSEG, processSEG
@@ -154,7 +155,7 @@ proc main*() =
     template units(ops: openArray[Op]): PlanAmplitude =
       initPipeline(ops).compile(float32, dt, cols).amplitudeUnits
     doAssert units([]) == paRecorded
-    doAssert units([demeanOp(), agcOp(100)]) == paRecorded
+    doAssert units([demeanOp(), agcOp(100)]) == paRelative
     doAssert units([calibrateOp(cal)]) == paCalibrated
     doAssert units([calibrateOp(cal), detrendOp(), bandPassOp(Corners(f1: 4, f2: 8, f3: 60,
       f4: 80))]) == paCalibrated

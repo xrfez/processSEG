@@ -3,8 +3,9 @@
 ## sensitivities applied later from a table by component. End to end on a
 ## synthetic SEG-D record: what the file says, prefetch, the file's descale
 ## column, a pipeline with `calibrateOp`, the pool; hydrophones in Pa,
-## geophones in m/s, to the last bit of the factor. And a caller who does not
-## calibrate sees no change.
+## geophones in m/s, to the last bit of the factor. Without calibration,
+## the file-scale column has no effect on the samples.
+## The AGC label check failed when only whitening set relative units.
 
 import std/[assertions, math]
 import parseSEG, processSEG
@@ -97,11 +98,11 @@ proc main*() =
   block no_change_without_calibration:
     # A caller who does not calibrate: the same flow gives the same bits with
     # or without a file-scale column in the meta, the plan has no calibration
-    # step, its output stays "recorded", and applying it allocates nothing.
+    # step, its output is relative after AGC, and applying it allocates nothing.
     let flow = initPipeline([demeanOp(), bandPassOp(Corners(f1: 4, f2: 8, f3: 60, f4: 80)),
       agcOp(windowMs = 50)])
     let plan = flow.compile(float32, dtMs = 1, samples = 100)
-    doAssert plan.len == 3 and plan.amplitudeUnits == paRecorded
+    doAssert plan.len == 3 and plan.amplitudeUnits == paRelative
     var raw = f.readTraces(0 ..< f.len, float32)
     for r in 0 ..< f.len:
       for j in 0 ..< 100: raw[r, j] = raw[r, j] + float32(50 * sin(0.3 * float64(j * (r + 1))))

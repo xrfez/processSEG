@@ -2,6 +2,7 @@
 ## apply against the same ops run one by one (tiles, per-panel parts, dead,
 ## failed and short rows), src → dst, margins, generations, no allocation,
 ## and one plan shared by pointer across 4 threads.
+## The level-setting label checks failed when only whitening set relative units.
 
 import std/[assertions, math, strutils]
 import processSEG
@@ -173,6 +174,33 @@ proc main*() =
     var ws = initWorkspace()
     ws.reserve(plan)
     doAssert ws.fits(plan.workspaceSize)
+
+  block amplitude_units:
+    proc units(ops: openArray[Op]): PlanAmplitude =
+      initPipeline(ops).compile(float32, 2, 2001).amplitudeUnits
+
+    let band = bandPassOp(Corners(f1: 4, f2: 8, f3: 60, f4: 80))
+    let cal = initCalibration()
+    let calibrate = calibrateOp(cal)
+    let uncalibrate = uncalibrateOp(cal)
+    var failures: seq[string] = @[]
+    for (name, op) in [("AGC", agcOp(100)),
+        ("per-trace normalization", normalizeOp(normRms, perTrace)),
+        ("per-panel normalization", normalizeOp(normRms, perPanel))]:
+      for (order, ops) in [("alone", @[op]), ("after a filter", @[band, op]),
+          ("before a filter", @[op, band]), ("after calibration", @[calibrate, op]),
+          ("after uncalibration", @[calibrate, uncalibrate, op])]:
+        let label = $units(ops)
+        if label != "relative":
+          failures.add name & " " & order & ": expected relative, got " & label
+      doAssertRaises ValueError:
+        discard units([calibrate, op, uncalibrate])
+    doAssert failures.len == 0, failures.join("\n")
+
+    doAssert units([]) == paRecorded
+    for op in [scaleOp(2), gainDbOp(3), clipOp(-1, 1), gainCurveOp(powerGain(2)),
+        deconOp(predictiveSpec(wpMinimum, 2, 14, timeMute(40), windowMs = 600))]:
+      doAssert units([op]) == paRecorded, $op.kind
 
   proc equalsOneByOne[T](relTol: float64) =
     # `relTol` is relative to the largest output sample: the plan and the ops run

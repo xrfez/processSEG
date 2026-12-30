@@ -548,10 +548,11 @@ For the viewer:
   columns stay valid. Cost: a 2000 × 2001 float32 panel converts in about 1.4 ms `src →
   dst` on one thread (0.8 ms in place, the memory baseline), its rows' rules resolved
   included (bench/README, "Calibration").
-- **Labels**: `plan.amplitudeUnits` gives `paCalibrated` when the flow ends with calibrated
-  amplitudes, `paRelative` after a change to those amplitudes and `paRecorded` for recorded
-  values. Whitening always gives `paRelative`. For calibrated
-  output, `initCalibrationPlan(flow[0].calibration).resolveInto(meta, rows)` gives each row
+- **Labels**: Use `plan.amplitudeUnits` for the amplitude axis. It gives `paRelative` after
+  AGC, normalization or whitening sets the level, or after any change to calibrated
+  amplitudes. Other flows give `paCalibrated` or `paRecorded` according to their calibration
+  steps. For calibrated output,
+  `initCalibrationPlan(flow[0].calibration).resolveInto(meta, rows)` gives each row
   its unit (V, m/s, m/s², Pa or recorded), its factor, where each factor came from, and the
   counts of unresolved rows, conflicts and sensor-type mismatches to warn about. It touches
   no sample (0.2 ms for 2000 rows), so a raw-amplitude readout can show `raw ·
