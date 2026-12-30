@@ -42,10 +42,10 @@
 ##   the largest rise of that ratio (a mean rise over `w / 2` samples, in
 ##   place of the smoothing).
 ##
-## With a weak first swing followed about half a period later by a strong one,
+## In a narrow guided window with a weak first swing about half a period before a strong one,
 ## `pmCoppens` can take the strong swing as the noise grows, and `pmStaLta`
 ## with a `windowMs` of 40 nearly always does, late by about half a period;
-## the default `pmEnergyRatio` does so least. Picks that look steady from
+## `pmEnergyRatio` does so least. Picks that look steady from
 ## trace to trace are not shown to be on the first movement.
 ##
 ## The ratios' denominators get `1e-6` of the mean energy of the samples
@@ -197,11 +197,13 @@ type
     pmStaLta      ## Trailing STA over the LTA before it.
     pmEnergyRatio ## Modified energy ratio: after over before, times |x|.
     pmCoppens     ## Modified Coppens: trailing window over cumulative energy.
+    pmAuto        ## Uses `pmStaLta` without a guide because its long window blunts later events.
+                  ## Uses `pmEnergyRatio` beside a velocity guide to follow a weak first swing.
 
   FirstBreakParams* = object
     ## What `initFirstBreakPlan` builds a plan from. Times in ms, velocities
     ## in offset units per second.
-    pickMethod*: PickMethod = pmEnergyRatio ## Attribute whose peak selects the pick.
+    pickMethod*: PickMethod = pmAuto ## How to select the pick within the search window.
     windowMs*: float64 = 20 ## STA, energy-ratio and Coppens window.
     ltaMs*: float64 = 100 ## `pmStaLta`: the long window.
     stabilization*: float64 = 0.2 ## `pmCoppens`: β, relative to the mean window energy.
@@ -270,7 +272,7 @@ proc initFirstBreakPlan*(T: typedesc[SampleType], params: FirstBreakParams,
   ## a slope the Butterworth design rejects at `dtMs` (`butterBandPass`;
   ## the slope a multiple of 6 dB/octave), `samples < 1`, or a `dtMs` that
   ## is not finite and positive.
-  let p = params
+  var p = params
   if not positive(dtMs): badParams("dtMs must be finite and positive, got " & $dtMs)
   if samples < 1: badParams("a first-break plan needs samples ≥ 1, got " & $samples)
   if not (positive(p.windowMs) and positive(p.ltaMs) and positive(p.snrWindowMs)):
@@ -293,6 +295,8 @@ proc initFirstBreakPlan*(T: typedesc[SampleType], params: FirstBreakParams,
       badParams("beforeMs and afterMs must be finite and ≥ 0")
     if p.guideT0Ms.classify in {fcNan, fcInf, fcNegInf}:
       badParams("guideT0Ms must be finite")
+  if p.pickMethod == pmAuto:
+    p.pickMethod = if p.guideVelocity.isNaN: pmStaLta else: pmEnergyRatio
   result = FirstBreakPlan[T](params: p, dtMs: dtMs, samples: samples,
     w: p.windowMs.samplesIn(dtMs, samples), lta: p.ltaMs.samplesIn(dtMs, samples),
     snr: p.snrWindowMs.samplesIn(dtMs, samples))
@@ -324,7 +328,7 @@ proc initFirstBreakPlan*(T: typedesc[SampleType], params: FirstBreakParams,
   result.after = max(w, snr)
 
 func params*[T](plan: FirstBreakPlan[T]): lent FirstBreakParams {.inline, raises: [].} =
-  ## What the plan was built from.
+  ## What the plan was built from, with `pickMethod` resolved to the method it uses.
   plan.params
 
 func dtMs*[T](plan: FirstBreakPlan[T]): float64 {.inline, raises: [].} =
@@ -445,6 +449,7 @@ proc argmaxAttribute(m: PickMethod, p, a: ptr UncheckedArray[float64], n, lo, hi
     for i in i0 - 1 .. lastRead:
       a[i] = energy(max(0, i + 1 - w), i + 1) / (energy(0, i + 1) + beta + eps)
     risePick(i0)
+  of pmAuto: discard # Resolved by initFirstBreakPlan.
 
 {.pop.}
 

@@ -32,8 +32,11 @@
 ## Searched from 40 samples before the window:
 ## `a_strong_event_before_the_window_is_no_onset`. An onset's column counted
 ## without the stretch's first: the zoom-window block.
+## Fail-first (method selection): restoring the energy-ratio default loses the
+## first arrivals in `the_default_follows_the_guide`. Forcing either method or
+## overwriting an explicit method fails the window or named-method checks.
 
-import std/[algorithm, assertions, math, os]
+import std/[algorithm, assertions, math, os, random]
 import processSEG
 import parseSEG
 import utils/[allocs, synth]
@@ -76,13 +79,73 @@ proc main*() =
   let guided = FirstBreakParams(guideVelocity: vel, guideT0Ms: t0, beforeMs: 60,
     afterMs: 80)
 
+  func sameBits(a, b: FirstBreakPick): bool =
+    # Equal bit for bit, NaNs included.
+    template eq(x, y: float64): bool = cast[uint64](x) == cast[uint64](y)
+    eq(a.timeMs, b.timeMs) and a.col == b.col and eq(a.snrDb, b.snrDb) and
+      eq(a.confidence, b.confidence)
+
+  block the_default_follows_the_guide:
+    # A symmetric first arrival with six equally strong later events, separated by lulls.
+    const traces = 96
+    const samples = 750
+    var g = shotGather[float32](0, endOn(traces, 25, 25), samples, dt)
+    var truth: array[traces, float64]
+    var rng = initRand(5)
+    for r, k in g.keys:
+      truth[r] = min(k.offset / 1.8, 250 + k.offset / 3.2)
+      for j in 0..<samples:
+        let tau = dt * float64(j) - truth[r]
+        var signal = ricker(tau, 35)
+        for event in 1..6:
+          signal += ricker(tau - 70 * float64(event) - 3 * float64(r mod 5), 35)
+        g.data[r, j] = float32(signal + rng.gauss(0, 0.01))
+    let meta = initChunkMeta(g.rows, dt)
+    let mer = initFirstBreakPlan(float32, FirstBreakParams(pickMethod: pmEnergyRatio), dt, samples)
+    let blind = initFirstBreakPlan(float32, FirstBreakParams(), dt, samples)
+    var ws = initWorkspace()
+    ws.reserve(max(mer.workspaceSize, blind.workspaceSize))
+    var picked, earlier, other = newSeq[FirstBreakPick](traces)
+    mer.pickInto(g.data, meta, other, ws)
+    blind.pickInto(g.data, meta, picked, earlier, ws)
+    var merRight, blindRight = 0
+    for r, timeMs in truth:
+      if abs(other[r].timeMs - timeMs) <= 20: inc merRight
+      if abs(picked[r].timeMs - timeMs) <= 20: inc blindRight
+    doAssert 100 * merRight div traces == 9, "energy ratio: " & $merRight & " / 96 right"
+    doAssert 100 * blindRight >= 90 * traces, "unguided default: " & $blindRight & " / 96 right"
+
+    var pool = newProcessPool(2)
+    var expected, expectedEarlier, pooledEarlier = newSeq[FirstBreakPick](traces)
+    for (options, methodUsed) in [(FirstBreakParams(), pmStaLta),
+        (FirstBreakParams(searchStartMs: 50, searchEndMs: 1450), pmStaLta),
+        (guided, pmEnergyRatio)]:
+      let plan = initFirstBreakPlan(float32, options, dt, samples)
+      doAssert plan.params.pickMethod == methodUsed, "resolved method: " & $options
+      var named = options
+      named.pickMethod = methodUsed
+      let explicitPlan = initFirstBreakPlan(float32, named, dt, samples)
+      ws.reserve(plan.workspaceSize)
+      plan.pickInto(g.data, meta, picked, earlier, ws)
+      explicitPlan.pickInto(g.data, meta, expected, expectedEarlier, ws)
+      pool.pickInto(plan, g.data, meta, other, pooledEarlier)
+      for r in 0..<traces:
+        doAssert sameBits(picked[r], expected[r]) and sameBits(earlier[r], expectedEarlier[r])
+        doAssert sameBits(picked[r], other[r]) and sameBits(earlier[r], pooledEarlier[r])
+      plan.pickInto(g.data, meta, other, ws)
+      for r in 0..<traces: doAssert sameBits(picked[r], other[r])
+      for m in pmStaLta..pmCoppens:
+        named.pickMethod = m
+        let explicitMethod = initFirstBreakPlan(float32, named, dt, samples)
+        doAssert explicitMethod.params.pickMethod == m, "named method overridden: " & $named
+
   block picks_within_a_tolerance:
     # High SNR: every method picks every trace within 2 samples, confidently.
     var g = shot(0.02, 1)
     # STA/LTA and the energy ratio pick the energy arrival, a consistent
     # fraction of a period after the onset: the bias is bounded and the
     # spread small.
-    for m in PickMethod:
+    for m in pmStaLta..pmCoppens:
       var p = guided
       p.pickMethod = m
       let ps = picks(g, p)
@@ -104,7 +167,7 @@ proc main*() =
     # draws: 85 % of the picks within 3 samples of the method's bias (which a
     # filter's delay adds to), with a 60 Hz minimum-phase high cut, which
     # helps every method. The energy ratio needs the longer window.
-    for m in PickMethod:
+    for m in pmStaLta..pmCoppens:
       var counts: array[2, int]
       for f, hc in [60.0, Inf]:
         var bp = guided
@@ -140,7 +203,7 @@ proc main*() =
       var row = newSeq[float32](cols)
       row.addNoise(1.0, 100 + r)
       for j in 0 ..< cols: noise.data[r, j] = row[j]
-    for m in PickMethod:
+    for m in pmStaLta..pmCoppens:
       var p = guided
       p.pickMethod = m
       var cs: seq[float64]
@@ -298,7 +361,7 @@ proc main*() =
     g.keys[9].status = tsDead
     let failed = @[17]
     let meta = initChunkMeta(g.rows, dt, failed = failed)
-    for m in PickMethod:
+    for m in pmStaLta..pmCoppens:
       var p = guided
       p.pickMethod = m
       p.lowCutHz = 8
@@ -400,7 +463,7 @@ proc main*() =
       row.addOnset(dt, 400, 30)
       row.addNoise(0.02, 900 + r)
       for j in edge ..< cols: g.data[r, j] = row[j]
-    for m in PickMethod:
+    for m in pmStaLta..pmCoppens:
       for hc in [Inf, 60.0]:
         let ps = picks(g, FirstBreakParams(pickMethod: m, highCutHz: hc))
         var atOnset = 0
@@ -420,7 +483,8 @@ proc main*() =
       row.addNoise(0.02, 950 + r)
       for j in 0 ..< cols:
         if j notin 60 ..< 200: d.data[r, j] = row[j]
-    for q in picks(d, FirstBreakParams(searchStartMs: 380, searchEndMs: 420)):
+    for q in picks(d, FirstBreakParams(pickMethod: pmEnergyRatio, searchStartMs: 380,
+        searchEndMs: 420)):
       doAssert q.col == 200 and q.snrDb.isNaN and q.confidence == 0, $q
 
   block a_windowed_pick_reads_only_its_stretch:
@@ -451,12 +515,6 @@ proc main*() =
     template eq(x, y: float64): bool = x == y or (x.isNaN and y.isNaN)
     eq(a.timeMs, b.timeMs) and a.col == b.col and eq(a.snrDb, b.snrDb) and
       a.confidence == b.confidence
-
-  func sameBits(a, b: FirstBreakPick): bool =
-    # Equal bit for bit, NaNs included.
-    template eq(x, y: float64): bool = cast[uint64](x) == cast[uint64](y)
-    eq(a.timeMs, b.timeMs) and a.col == b.col and eq(a.snrDb, b.snrDb) and
-      eq(a.confidence, b.confidence)
 
   block a_zoom_window_with_the_required_margin_picks_the_same:
     # The first breaks come 500 ms and more into the traces. A window of the
@@ -525,7 +583,7 @@ proc main*() =
     g.keys[40].offset = NaN
     let failed = @[17, 130]
     let meta = initChunkMeta(g.rows, dt, failed = failed)
-    for m in PickMethod:
+    for m in pmStaLta..pmCoppens:
       for (lc, hc) in [(0.0, Inf), (8.0, 70.0)]:
         var p = guided
         p.pickMethod = m
@@ -569,7 +627,7 @@ proc main*() =
     # The burst takes the pick, which was certain (confidence 1.00). Now it is
     # doubtful, and the arrival's own pick is returned beside it.
     var ws = initWorkspace()
-    for m in PickMethod:
+    for m in pmStaLta..pmCoppens:
       for window in 0 .. 2:
         for bandPass in [false, true]:
           let plan = initFirstBreakPlan(float32, windowed(m, window, bandPass), dt, 1000)
@@ -593,7 +651,7 @@ proc main*() =
 
   block a_lone_arrival_keeps_its_confidence:
     var ws = initWorkspace()
-    for m in PickMethod:
+    for m in pmStaLta..pmCoppens:
       for window in 0 .. 2:
         let plan = initFirstBreakPlan(float32, windowed(m, window, false), dt, 1000)
         ws.reserve(plan.workspaceSize)
@@ -662,7 +720,7 @@ proc main*() =
   block the_search_changes_nothing_but_the_confidence:
     var cell, doubtful = 0
     var ws = initWorkspace()
-    for m in PickMethod:
+    for m in pmStaLta..pmCoppens:
       for window in 0 .. 2:
         for bandPass in [false, true]:
           var p = windowed(m, window, bandPass)
@@ -751,7 +809,7 @@ proc main*() =
       let x = twoArrivals(r + 1, 20, noise = 0.03)
       for j in 0 ..< x.len: g.data[r, j] = x[j]
     let meta = initChunkMeta(g.rows, dt)
-    for m in PickMethod:
+    for m in pmStaLta..pmCoppens:
       for (lc, hc) in [(8.0, 60.0), (15.0, 80.0), (0.0, 60.0), (8.0, Inf), (0.0, Inf)]:
         for late in [0.0, 6.0, 12.0, 25.0, -25.0]:
           let at = $m & " " & $lc & "-" & $hc & " late " & $late & ": "
@@ -784,7 +842,7 @@ proc main*() =
   block a_lone_band_passed_arrival_with_an_early_guide_keeps_its_confidence:
     # The guide 25 ms early: a few in 200 lose it to noise, not more.
     var ws = initWorkspace()
-    for m in PickMethod:
+    for m in pmStaLta..pmCoppens:
       for (lc, hc) in [(8.0, 60.0), (15.0, 80.0)]:
         let plan = initFirstBreakPlan(float32, FirstBreakParams(pickMethod: m,
           guideVelocity: vel, guideT0Ms: -25, lowCutHz: lc, highCutHz: hc), dt, 1000)
@@ -799,7 +857,7 @@ proc main*() =
   block a_strong_event_before_the_window_is_no_onset:
     # 5 times the arrival, over 20 ms before the window opens at 380 ms.
     var ws = initWorkspace()
-    for m in PickMethod:
+    for m in pmStaLta..pmCoppens:
       for (lc, hc) in [(8.0, 60.0), (15.0, 80.0)]:
         let plan = initFirstBreakPlan(float32, FirstBreakParams(pickMethod: m,
           searchStartMs: 380, lowCutHz: lc, highCutHz: hc), dt, 1000)
@@ -818,7 +876,7 @@ proc main*() =
     # Zeros to 200 ms, the arrival 30 ms after them and a burst 60 ms later:
     # no whole band-passed noise window lies before the arrival.
     var ws = initWorkspace()
-    for m in PickMethod:
+    for m in pmStaLta..pmCoppens:
       for (lc, hc) in [(8.0, 60.0), (15.0, 80.0)]:
         let plan = initFirstBreakPlan(float32, FirstBreakParams(pickMethod: m,
           lowCutHz: lc, highCutHz: hc), dt, 1000)
@@ -870,7 +928,7 @@ proc main*() =
     # for a signal window. A window that opens 16 ms before the arrival still
     # offers it: the onset's noise lies before the window.
     var ws = initWorkspace()
-    for m in PickMethod:
+    for m in pmStaLta..pmCoppens:
       for (startMs, burstMs, least) in [(430.0, 520.0, 430.0), (NaN, 436.0, Inf)]:
         let plan = initFirstBreakPlan(float32, FirstBreakParams(pickMethod: m,
           searchStartMs: startMs), dt, 1000)
@@ -891,7 +949,8 @@ proc main*() =
           $m & " seed " & $seed & ": " & $earlier
     # A pick within a window of the trace's start leaves nothing to search
     # (a prefix sum read before its start is an AddressSanitizer error).
-    let plan = initFirstBreakPlan(float32, FirstBreakParams(windowMs: 60), dt, 1000)
+    let plan = initFirstBreakPlan(float32,
+      FirstBreakParams(pickMethod: pmEnergyRatio, windowMs: 60), dt, 1000)
     ws.reserve(plan.workspaceSize)
     for seed in 1'i64 .. 20:
       var x = newSeq[float32](1000)
@@ -907,7 +966,7 @@ proc main*() =
     # onset. (Behind zeros only a burst this strong takes the pick; Coppens
     # can place an onset a few samples into the noise that follows them.)
     var ws = initWorkspace()
-    for m in PickMethod:
+    for m in pmStaLta..pmCoppens:
       let plan = initFirstBreakPlan(float32, FirstBreakParams(pickMethod: m), dt, 1000)
       ws.reserve(plan.workspaceSize)
       for (first, level, burst) in [(125, 0.1'f32, 100.0), (10, 0'f32, 1e5)]:
@@ -951,7 +1010,7 @@ proc main*() =
     let failed = @[4]
     let meta = initChunkMeta(g.rows, dt, failed = failed)
     let junk = FirstBreakPick(timeMs: 1, col: 1, snrDb: 1, confidence: 1)
-    for m in PickMethod:
+    for m in pmStaLta..pmCoppens:
       for window in 0 .. 2:
         for bandPass in [false, true]:
           let at = $m & " window " & $window & " band-pass " & $bandPass & " row "

@@ -861,8 +861,12 @@ proc main*() =
     for kind in laterOn60..earlierOnAll:
       for bandPass in [false, true]:
         if not bandPass or kind in {laterFarHalf, laterBend, earlierOn60}:
-          let params = if bandPass: FirstBreakParams(lowCutHz: 8, highCutHz: 60)
-                       else: FirstBreakParams()
+          # Use the amplitude-weighted energy ratio to reproduce the later bursts
+          # whose picks the line-choice rules are meant to recover.
+          let params = if bandPass:
+            FirstBreakParams(pickMethod: pmEnergyRatio, lowCutHz: 8, highCutHz: 60)
+          else:
+            FirstBreakParams(pickMethod: pmEnergyRatio)
           let plan = initFirstBreakPlan(float32, params, 2, int(RecordMs / 2))
           ws.reserve(plan.workspaceSize)
           # The band-pass delays every pick by about 5 ms (qc/firstbreak).
@@ -955,8 +959,8 @@ proc main*() =
     # Both lines are loose (38 and 91 ms) and the tighter one is taken. A cutoff
     # that grows with its sigma makes 120 of 120 rows confidently wrong.
     var ws = initWorkspace()
-    let plan = initFirstBreakPlan(float32, FirstBreakParams(lowCutHz: 8, highCutHz: 60), 1,
-      int(RecordMs))
+    let plan = initFirstBreakPlan(float32,
+      FirstBreakParams(pickMethod: pmEnergyRatio, lowCutHz: 8, highCutHz: 60), 1, int(RecordMs))
     ws.reserve(plan.workspaceSize)
     var (d, samples, truth) = burstRecord(earlierOnAll, 3, 1)
     let meta = initChunkMeta(rowsOf(d.keys, d.counts), 1)
