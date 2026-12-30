@@ -35,15 +35,21 @@
 ## `meanMidpoints` ahead of `norm`. It did not compile with a template `s` in the
 ## decode worker, because of the `var s` in utils/callervar.nim.
 ## Without keyless reads the stored-keys refusal replaced the stack and survey
-## advice. The mixed-panel tests split on both interval and channel set.
+## advice. The mixed-panel test saw the old regrouping cross a prefetch
+## boundary, and failed when the worker stopped splitting mixed intervals.
+## Removing the channel-set split merges two panels of the same interval.
+## Translating a worker's truncated header read to ValueError loses the cut.
+## Losing the failed-row indices when splitting a chunk changes panel gain.
 ## Synthetic rows without channel-set metadata failed SEG-D calibration parity.
+## Renumbering rows at a chunk boundary selects the wrong geophone rule.
 ## Without the keyless scratch term the memory estimate was too low.
 
 # nimtest: separate: bruteStack must first be instantiated in utils/callervar.nim
 import std/[assertions, math, options, os, random, sequtils, strutils]
 import processSEG
 import parseSEG/io/diskio
-from parseSEG/model/traceindex import mindex # the tests corrupt the index
+from parseSEG/model/traceindex import mindex, unsafeGuard # fault injection
+from parseSEG/private/mapguard import lowerGuardCut
 from parseSEG import TraceEntry, SurveyGeometry, addReceiver, addSource, applySurvey
 import parseSEG/segy/[samples as segysamples, textheader, binheader,
   traceheader, writer as segywriter]
@@ -1157,6 +1163,30 @@ proc main*() =
         doAssert sameBits(a.finishBruteStack(binning), b.finishBruteStack(binning)),
           "mixed files with list corrections and datum statics"
     doAssert not plain.hasKeys
+    block geophone_trace_numbers:
+      let sensors = [initGeophone(15, 0.7)]
+      var rules = newSeq[uint8](plain.len)
+      rules[128] = 1
+      rules[170] = 1
+      var opts = initBruteStackOptions(workers = 3)
+      opts.chunkTraces = 3
+      opts.flow = initPipeline([geophoneOp(sensors, rules, 5)])
+      let expected = bruteStack(stored, float32, list, binning, vel, opts)
+      doAssert not sameBits(expected, bruteStack(stored, float32, list, binning, vel))
+      doAssert sameBits(bruteStack(plain, float32, list, binning, vel, opts), expected),
+        "geophone rules use source trace numbers in a keyless list"
+      let span = 125..<175
+      doAssert sameBits(bruteStack(plain, float32, span, binning, vel, opts),
+        bruteStack(stored, float32, span, binning, vel, opts)), "geophone rules with a keyless range"
+      opts.workers = 1
+      opts.flow = initPipeline([geophoneOp(sensors, [0'u8], 5)])
+      var refusals: array[2, string]
+      for i, f in [addr stored, addr plain]:
+        try:
+          discard bruteStack(f[], float32, list, binning, vel, opts)
+        except ValueError as e:
+          refusals[i] = e.msg
+      doAssert "trace 35, past the end" in refusals[0] and refusals[0] == refusals[1]
     # One unreadable sample payload with a readable trace header.
     var broken = openSeismic(topo.path)
     defer: broken.close()
@@ -1192,12 +1222,27 @@ proc main*() =
     doAssert allocCount(late - early) == 0, "keyless steady-state chunks allocated"
     doAssertRaises ValueError: discard bruteStack(plain, float32, [0, plain.len], binning, vel)
     doAssertRaises ValueError: discard bruteStack(plain, float32, 0..plain.len, binning, vel)
+    # Report a cut after preflight without faulting the map or editing the file.
+    let guard = mapped.unsafeGuard
+    let cutAt = mapped.index.entries[224].offset
+    var cutProgress = 0'i64
+    let cut: Progress = proc (done, total: int64): bool =
+      cutProgress = done
+      if done == 64: guard.lowerGuardCut(cutAt)
+      true
+    var cutOffset = -1'i64
+    try:
+      discard bruteStack(mapped, float32, binning, vel, opts, progress = cut)
+    except SegTruncatedError as e:
+      cutOffset = e.offset
+    doAssert cutOffset == cutAt, "worker header read reports the cut offset"
+    doAssert cutProgress < 224, "worker header failure stops the consumer"
 
   block keyless_interval_boundaries:
     let path = dir / "keyless-intervals.sgy"
     block:
       var w = openSeismicWriter(path, SegyOutputOptions())
-      for i in 0..<6:
+      for i in 0..<7:
         var k = stationKeys(100, 100, 0, 0, dt)
         k.ensemble = if i == 3: 9 else: 1
         if i in [1, 5]: k.intervalUs = 4000
@@ -1213,12 +1258,22 @@ proc main*() =
       plain.close()
     doAssert stored.traceKeys(1).status == tsDead and stored.traceKeys(1).intervalUs == 4000
     let bins = cdpBinning(1, 1)
-    var opts = initBruteStackOptions(flow = initPipeline([normalizeOp(normRms, perPanel)]))
+    var opts = initBruteStackOptions(flow = initPipeline([normalizeOp(normRms, perPanel)]),
+      workers = 3)
     opts.chunkTraces = 3
-    let expected = bruteStack(stored, float32, 0..<5, bins, vel, opts)
-    doAssert expected.stacked == 3 and expected.skipped == 1
-    doAssert sameBits(bruteStack(plain, float32, 0..<5, bins, vel, opts), expected),
-      "interval boundary and one live trace without a bin"
+    var panels: StackAccumulator[float32]
+    panels.bruteStackInto(stored, 0..<3, bins, vel, opts)
+    panels.bruteStackInto(stored, 3..<5, bins, vel, opts)
+    let expected = panels.finishBruteStack(bins)
+    let actual = bruteStack(plain, float32, 0..<5, bins, vel, opts)
+    doAssert actual.stacked == 3 and actual.skipped == 1
+    doAssert sameBits(actual, expected), "mixed intervals split within each prefetch chunk"
+    doAssert not sameBits(actual, bruteStack(stored, float32, 0..<5, bins, vel, opts)),
+      "panel boundaries can differ from stored keys"
+    opts.flow = initPipeline([normalizeOp(normRms, perTrace)])
+    opts.samples = 24
+    doAssert sameBits(bruteStack(plain, float32, 0..<5, bins, vel, opts),
+      bruteStack(stored, float32, 0..<5, bins, vel, opts)), "mixed intervals with per-trace flow"
     var refusals: array[2, string]
     for i, f in [addr stored, addr plain]:
       try:
@@ -1226,6 +1281,15 @@ proc main*() =
       except ValueError as e:
         refusals[i] = e.msg
     doAssert "different sample intervals" in refusals[0] and refusals[0] == refusals[1]
+    for f in [addr stored, addr plain]:
+      f[].mindex.entries[6].headerBytes += 4
+    let subset = [0, 1, 2, 6]
+    opts.chunkTraces = subset.len
+    opts.flow = initPipeline([normalizeOp(normRms, perPanel)])
+    let failed = bruteStack(plain, float32, subset, bins, vel, opts)
+    doAssert failed.failed == 1 and failed.skipped == 0
+    doAssert sameBits(failed, bruteStack(stored, float32, subset, bins, vel, opts)),
+      "failed rows within a run stay out of its panel gain"
     for f in [addr stored, addr plain]:
       f[].mindex.entries[0].numSamples = 0
     let empty = bruteStack(plain, float32, 0..0, bins, vel)
@@ -1310,13 +1374,14 @@ proc main*() =
     var rawShot = openSeismic(d / "shot.sgd")
     defer: rawShot.close()
     var shotOpts = initBruteStackOptions(nmo = initNmoParams(maxStretch = Inf))
-    shotOpts.flow = initPipeline([normalizeOp(normRms, perPanel)])
-    # An auxiliary row between two live runs shifts every later chunk boundary.
+    shotOpts.flow = initPipeline([normalizeOp(normRms, perTrace)])
+    # Keep selection order across chunks with auxiliary rows and repeats.
     var seismic, auxiliary: seq[int]
     for t in 0..<shot.len:
       if shot.traceKeys(t).status in {tsLive, tsUnknown}: seismic.add t
       else: auxiliary.add t
-    let mixed = @[seismic[0], auxiliary[0], seismic[1], seismic[0], seismic[1], seismic[0]]
+    let panel = [seismic[0], auxiliary[0], seismic[1]]
+    let mixed = @panel & @[seismic[0], seismic[1], seismic[0]]
     for workers in [1, 3, 8]:
       shotOpts.workers = workers
       for chunk in [1, 2, 3, 8]:
@@ -1326,14 +1391,12 @@ proc main*() =
         let expected = bruteStack(shot, float32, mixed, line, shotVelocity, shotOpts)
         doAssert expected.stacked == 5 and
           sameBits(bruteStack(rawShot, float32, mixed, line, shotVelocity, shotOpts), expected),
-          "SEG-D uniform list boundaries"
-    shotOpts.chunkTraces = 3
-    var boundaries: seq[int64]
-    let noteBoundary: Progress = proc (done, total: int64): bool =
-      boundaries.add done
-      true
-    discard bruteStack(rawShot, float32, mixed, line, shotVelocity, shotOpts, noteBoundary)
-    doAssert boundaries == @[1'i64, 2, 5, 6], "SEG-D channel-set chunk boundaries"
+          "SEG-D mixed channel sets in a list"
+    shotOpts.chunkTraces = panel.len
+    shotOpts.flow = initPipeline([normalizeOp(normRms, perPanel)])
+    doAssert sameBits(bruteStack(rawShot, float32, panel, line, shotVelocity, shotOpts),
+      bruteStack(shot, float32, panel, line, shotVelocity, shotOpts)),
+      "same-interval SEG-D channel sets need separate panels"
     let liveSet = shot.rowsOf(0..<shot.len).channelSetIndex(seismic[0])
     doAssert liveSet >= 0
     let cal = initCalibration([
@@ -1431,11 +1494,7 @@ proc main*() =
       plain.close()
     doAssert stored.traceKeys(1).intervalUs.isNaN and stored.traceKeys(2).intervalUs.isNaN
     let bins = lineBinning(1, 0, 90, 1, 1)
-    var updates: seq[int64]
-    let res = bruteStack(plain, float32, bins, vel, progress = proc (done, total: int64): bool =
-      updates.add done
-      true)
-    doAssert updates == @[1'i64, 3, 4], "consecutive unknown intervals share a chunk"
+    let res = bruteStack(plain, float32, bins, vel)
     doAssert res.stacked == 2 and res.skipped == 2
     doAssert sameBits(res, bruteStack(stored, float32, bins, vel))
 
@@ -1685,8 +1744,7 @@ proc main*() =
             ", heap " & $held
           echo label
           # The estimate reserves keyless scratch even for this stored-key job.
-          let keyScratch = opts.chunkTraces * (width * sizeof(float32) +
-            2 * sizeof(TraceKeys) + sizeof(TraceEntry) + sizeof(int))
+          let keyScratch = (opts.workers + 3) * opts.chunkTraces * sizeof(TraceKeys)
           doAssert estimate - keyScratch >= held and
             estimate - keyScratch - held <= held div 3, label
 
@@ -1702,12 +1760,12 @@ proc main*() =
     let cache = ((8 shl 20) div (2001 * 8)) * 2001 * 8
     doAssert cache <= 8 shl 20 and cache > (8 shl 20) - 2001 * 8
     let scratch = 4 * (16 * 4 * 2001 * 8 + (1 shl 20) + 2001 * 8 + cache + 256 * 8)
-    let keyScratch = chunk + 256 * (2 * sizeof(TraceKeys) + sizeof(TraceEntry) + sizeof(int))
+    let keyScratch = 7 * 256 * sizeof(TraceKeys)
     doAssert m == stackMemory(float32, 1000, 2001) + ring + scratch + keyScratch,
       "estimate must include the keyless chunk scratch"
     # ... of every bin when there are few, and of one bin at least.
     let small = stackMemory(float32, 3, 2001) + max(4 shl 20, 2 * chunk) + chunk +
-      16 * 4 * 2001 * 8 + (1 shl 20) + 2001 * 8 + 256 * 8 + keyScratch
+      16 * 4 * 2001 * 8 + (1 shl 20) + 2001 * 8 + 256 * 8 + 4 * 256 * sizeof(TraceKeys)
     doAssert bruteStackMemory(float32, 3, 2001, 2001, 1) == small + 3 * 2001 * 8
     doAssert bruteStackMemory(float32, 3, 2001, 2001, 1,
       velocityCacheBytes = 0) == small + 2001 * 8

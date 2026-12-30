@@ -4,7 +4,7 @@
 ## A `ChunkMeta` wraps parseSEG's `TraceRows` view of the block plus the three
 ## things the view does not know: the sample interval, the window origin
 ## (`firstSample`) and the rows that could not be decoded. It copies no header
-## value: per-row keys are read from the view when they are needed.
+## value: keys come from the view or from the current chunk's header buffer.
 ##
 ## **File scales.** A meta may also point at a caller's per-row `FileScale`
 ## column (`scales`): what the file's headers say about each row's descale
@@ -78,6 +78,7 @@ type
     failedLen: int
     failedBase: int ## Subtracted from `failed[i]` (a `sub` meta shares the list).
     scales: ptr UncheckedArray[FileScale] ## One per row; nil when there are none.
+    rowKeys: ptr UncheckedArray[TraceKeys] ## Batch header keys in row order.
 
 proc initChunkMeta*(rows: TraceRows, dtMs: float64, firstSample = 0,
     failed: openArray[int] = [], scales: openArray[FileScale] = []): ChunkMeta =
@@ -207,10 +208,14 @@ func fileScale*(m: ChunkMeta, row: int): lent FileScale {.inline, raises: [].} =
   m.scales[row]
 
 func keys*(m: ChunkMeta, row: int): lent TraceKeys {.inline, raises: [].} =
-  ## The keys of row `row`, in place (parseSEG's `keysAt`; the meta checked
-  ## `hasKeys`). An `IndexDefect` for a row outside `0 ..< len`, with bound
-  ## checks on.
-  m.rows.keysAt(row)
+  ## The keys of row `row`, in place. An `IndexDefect` for a row outside
+  ## `0 ..< len`, with bound checks on.
+  if m.rowKeys == nil:
+    return m.rows.keysAt(row)
+  when compileOption("boundChecks"):
+    if row < 0 or row >= m.len:
+      raise newException(IndexDefect, "row " & $row & " is outside 0 ..< " & $m.len)
+  m.rowKeys[row]
 
 func isFailed*(m: ChunkMeta, row: int): bool {.raises: [].} =
   ## Row `row` could not be decoded (its samples are zero). O(log failedCount).
@@ -255,6 +260,8 @@ func sub*(m: ChunkMeta, rows: Slice[int]): ChunkMeta {.raises: [ValueError].} =
     result.failedLen = 0
     result.scales = nil
     return
+  if m.rowKeys != nil:
+    result.rowKeys = cast[ptr UncheckedArray[TraceKeys]](addr m.rowKeys[rows.a])
   if m.scales != nil:
     result.scales = cast[ptr UncheckedArray[FileScale]](addr m.scales[rows.a])
   # The failed rows within `rows`: [lo, hi) of the list, by binary search.
