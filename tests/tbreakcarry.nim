@@ -10,8 +10,11 @@
 ## between two carries (`pairedVarying`), the likeness of an upside-down fit
 ## (`weakOpposite`), dividing the projected step by the traces stepped over
 ## (`noModelDead`), and the nearer pick's refusal between two picks (`refusedBetween`).
+## Removing the guide helper's gap check or counting exactly maxSkipped as a stop
+## fails at a gap after two misses. Dropping the order bound or the seed as the last
+## time fails at the order boundary or when the first three traces are unusable.
 
-import std/[assertions, math]
+import std/[assertions, macros, math, strutils]
 import processSEG
 import processSEG/qc/breakcarry
 import utils/[allocs, synth]
@@ -81,17 +84,15 @@ proc addLobe(x: var openArray[float32]; dtMs, startMs, lengthMs, amp: float64) =
     if t > 0 and t < 1:
       x[i] += float32(amp * sin(PI * t))
 
-func carryEnd(dst: openArray[CarriedPick]; order: openArray[int]; pick, dir: int;
-    p: CarryParams): tuple[at, last: int; stopped: bool] =
-  result = (at: pick, last: pick, stopped: false)
-  var i = pick + dir
-  while i in 0..order.high and order[i] != -1 and dst[order[i]].outcome != coNone:
-    result.at = i
-    if dst[order[i]].outcome == coCarried: result.last = i
-    i += dir
-  result.stopped = abs(result.at - result.last) > p.maxSkipped
+macro documentedCarryEnd(): untyped =
+  let guide = staticRead("../docs/guide/qc.md").replace("\r\n", "\n")
+  let start = guide.find("\nfunc carryEnd(") + 1
+  let stop = guide.find("\n\n", start)
+  doAssert start > 0 and stop > start, "cannot find carryEnd in docs/guide/qc.md"
+  result = parseStmt(guide[start..<stop])
 
 proc main*() =
+  documentedCarryEnd()
   for dt in [1.0, 2.0, 4.0]:
     checkBend[float32](dt)
     checkBend[float64](dt)
@@ -240,6 +241,16 @@ proc main*() =
     doAssert carryEnd(carried, s.order, 0, 1, p) == (8, 8, false), "find the place limit"
     doAssert carryEnd(carried, s.order, 0, -1, p) == (0, 0, false), "find the line end"
 
+    s.given[0] = NaN
+    s.given[6] = s.times[6]
+    s.mask[5] = false
+    for row in [3, 4, 10, 11]: s.gather.keys[row].status = tsDead
+    s.measure(carried, runs, p)
+    doAssert carryEnd(carried, s.order, 6, -1, p) == (3, 6, true),
+      "keep the given pick as the last time when the first traces are unusable"
+    doAssert carryEnd(carried, s.order, 6, 1, p) == (11, 9, false),
+      "find the line end after two dead traces"
+
   block edge:
     var s = scene[float64](bend = 0)
     s.given[0] = s.times[0]
@@ -369,12 +380,12 @@ proc main*() =
 
   block noModelDead:
     # Without a model the projected step is per trace: across the dead row 6 the
-    # carry must divide the 24 ms it finds over two traces, or row 8 misses its window.
+    # carry must divide the 24 ms over two traces, or row 8 misses the 10 ms reach.
     var s = scene[float32](bend = 0, slope = 12)
     s.given[5] = s.times[5]
     s.gather.keys[6].status = tsDead
     s.model.setLen(0)
-    s.measure(carried, runs)
+    s.measure(carried, runs, CarryParams(maxStepMs: 10))
     for row in [7, 8, 9]:
       doAssert carried[row].outcome == coCarried and abs(carried[row].timeMs - s.times[row]) <= 2,
         "projected step over a dead trace at row " & $row
