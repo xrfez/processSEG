@@ -4,6 +4,7 @@
 ## Seen to fail with a missing file or heading, an unlinked page, an overlong README,
 ## an absent index link and a doc comment changed without regeneration. The original
 ## generator template also failed the transitive single-name export fixture.
+## Without the final LF adjustment, a 120-line README failed the length check.
 ## The reference also goes stale when a module's opening sentence changes. The fixture checks
 ## a wrapped lent signature without JSON documentation, a module description with two sentences,
 ## and a heading with an uppercase accented letter. A page citing "D14" fails too.
@@ -215,7 +216,8 @@ proc main*() =
         page.relativePath(root) & " cannot be reached from docs/index.md"
 
   let readme = readFile(readmePath)
-  doAssert readme.countLines <= ReadmeLines,
+  let lineCount = readme.countLines - ord(readme.endsWith('\n'))
+  doAssert lineCount <= ReadmeLines,
     "README.md has over " & $ReadmeLines & " lines: move detail to docs/"
   var linksToIndex = false
   for link in byPage[readmePath]:

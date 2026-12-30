@@ -2,6 +2,7 @@
 ## Seen to fail with the README example's fence changed to `nim fragment`, its band-pass or its
 ## `plan.apply` taken out, `st1` changed to `stKeep`, its loop started at 1000 and every trace
 ## written with the headers of trace 0.
+## The bad-input cases fail without the README example's log or either early exit.
 ## The file-based lineqc command is compiled without its field data.
 ##
 ## Every fenced code block in the guides, README, index and limits whose info
@@ -178,6 +179,18 @@ proc main*() =
     discard run(quoteShell(exe), "running the guide examples (module doc_<page>_<fence line>)",
       runDir)
     checkFiltered(runDir / "line-filtered.sgy")
+    let input = runDir / "line.sgy"
+    let output = runDir / "line-filtered.sgy"
+    let line = readFile(input)
+    removeFile(output)
+    # Cut the last trace short or leave only the SEG-Y file headers.
+    for (size, reason) in [(line.len - 32, "fatal truncated"),
+        (3600, "No traces in line.sgy.")]:
+      writeFile(input, line[0..<size])
+      let (message, code) = execCmdEx(quoteShell(exe), workingDir = runDir)
+      doAssert not fileExists(output), "the README example wrote output for " & reason
+      doAssert reason in message, "the README example did not report " & reason
+      doAssert code != 0, "the README example succeeded despite " & reason
     echo "tdocs: ", all.len, " examples of ", pages.len, " documentation pages ok"
 
   discard run(getCurrentCompilerExe().quoteShell & " c --compileOnly --hints:off --warnings:off" &

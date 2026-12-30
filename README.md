@@ -45,43 +45,44 @@ Other free software may suit you better:
 
 - [ObsPy](https://docs.obspy.org/), if you work in Python or with earthquakes: a framework for
   seismology that also fetches waveforms, events and stations from data centres.
-- [Seismic Unix](https://wiki.seismic-unix.org/start), if you want finished commands: more than 450
-  tools, migration among them, for teaching and for 2-D data of moderate size.
-- [Madagascar](https://ahay.org/wiki/Main_Page), for research that others can repeat: more than
-  1,000 programs, and processing flows written in Python.
+- [Seismic Unix](https://wiki.seismic-unix.org/start), if you want finished commands, migration among them.
+- [Madagascar](https://ahay.org/wiki/Main_Page), for research that others can repeat, with flows in Python.
 
 ## Example: filter your own file
 
-[Install](#install) first. Save this as `first.nim` beside `line.sgy`, your recording in SEG-Y, the
-usual file format. It writes `line-filtered.sgy` with the same trace headers.
+[Install](#install) first. Save this as `first.nim` beside your SEG-Y recording `line.sgy`.
+It writes `line-filtered.sgy` with the same trace headers, filling in inferred sample counts.
 [parseSEG](https://github.com/xrfez/parseSEG) reads and writes the files.
 
 ```nim
 import parseSEG, processSEG
 
-var f = openSeismic("line.sgy", keys = true)           # keys: offsets, intervals, trace status
+var f = openSeismic("line.sgy", keys = true)
+for problem in f.log: echo problem
+if f.log.hasErrors: quit QuitFailure
+if f.len == 0: quit "No traces in line.sgy."
 let flow = initPipeline([
-  bandPassOp(Corners(f1: 4, f2: 8, f3: 60, f4: 80)),   # keeps 8 to 60 Hz, fades out to 4 and 80
-  agcOp(windowMs = 500)])                              # evens out loud and quiet parts
+  bandPassOp(Corners(f1: 4, f2: 8, f3: 60, f4: 80)), # passes 8–60 Hz
+  agcOp(windowMs = 500)]) # evens out loud and quiet parts
 let plan = flow.compile(float32, chunkMeta(f, 0 .. 0).dtMs, f.maxSamples)
-var ws = initWorkspace()                               # scratch memory, used again for each block
+var ws = initWorkspace() # scratch memory, reused
 ws.reserve(plan)
-
 var w = openSeismicWriter("line-filtered.sgy", like = f, segyFormat = st1)
-for first in countup(0, f.len - 1, 1000):              # 1000 traces at a time
+for first in countup(0, f.len - 1, 1000): # 1000 traces at a time
   let traces = first .. min(first + 999, f.len - 1)
-  var samples = f.readTraces(traces)                   # one row per trace
-  plan.apply(samples, chunkMeta(f, traces), ws)        # in place
+  var samples = f.readTraces(traces)
+  plan.apply(samples, chunkMeta(f, traces), ws) # in place
   for row in 0 ..< traces.len:
     w.writeTrace(f, first + row, samples, row)
-for problem in w.close(): echo problem                 # the output file appears here
+for problem in w.close(): echo problem
 echo f.len, " traces written to line-filtered.sgy"
 ```
 
-For your file, change the two names and the four frequencies, which must stay below half the
-sampling rate (250 Hz at 2 ms). `agcOp` hides true amplitude differences: `gainDbOp(6)` in its
-place doubles every sample instead. Keep `st1`, which writes floating-point samples: the AGC brings
-them to about 1, and a file of whole numbers would lose them.
+For your file, change the two names and the four frequencies, and keep these below half the sampling
+rate (250 Hz at 2 ms). Every trace, dead ones too, needs the same known sample interval. A very large
+file takes 208 bytes of memory per trace for its [index](docs/limits.md), beside one block of traces.
+`agcOp` hides true amplitude differences. `gainDbOp(6)` in its place roughly doubles live samples.
+Keep `st1` for floating-point output, since the AGC brings samples to about 1.
 
 ## Install
 
