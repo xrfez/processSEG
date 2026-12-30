@@ -37,8 +37,8 @@
 ##
 ## **Traces.** Only live traces are stacked (`ChunkMeta.isLive`). A live
 ## trace is skipped, and counted in `StackResult.skipped`, when it falls
-## outside every bin, has a NaN offset or `t0Ms`, a NaN static (its own, or
-## its datum static with `statics`), no sample interval in its headers, or a
+## outside every bin, has a NaN offset or `t0Ms`, a non-finite sum of its own
+## and datum statics, no sample interval in its headers, or a
 ## NaN or infinite sample, or when the mute, shift or static leaves nothing
 ## of it. Traces that could not be decoded are counted in `failed` (their
 ## diagnostics are dropped: read them with parseSEG if needed). The live
@@ -139,8 +139,9 @@ type
                              ## moves to t + `staticMs`, so positive is later, the
                              ## other way round from `shiftSamples`. Added to the
                              ## trace's datum static, if any, into one shift by
-                             ## `BruteStackOptions.staticsInterp`. NaN: the trace is
-                             ## skipped.
+                             ## `BruteStackOptions.staticsInterp`. A non-finite
+                             ## sum skips the trace. An infinite correction in
+                             ## ms or samples raises `ValueError`.
 
   StackResult*[T: SampleType] = object
     ## A brute stack: `data[bin, j]` at time `startMs + j·dtMs`.
@@ -289,10 +290,10 @@ proc slothOf[T](job: ptr Job[T], s: var WorkerState[T],
 func stackable[T](job: ptr Job[T], k: TraceKeys, bin: int,
     staticMs: float64): bool {.inline.} =
   # A live trace is corrected and stacked: it has a bin, an offset, a start
-  # time, the job's interval and a static (0 without statics).
+  # time, the job's interval and a finite static (0 without statics).
   bin >= 0 and bin < job.binning[].len and not k.offset.isNaN and
     not k.t0Ms.isNaN and k.intervalUs == job.intervalUs and
-    not staticMs.isNaN
+    abs(staticMs) < Inf
 
 proc correctChunk[T](worker: int, samples: ptr UncheckedArray[T], rows, cols: int,
     traces: TraceRows, failed: openArray[int], user: pointer) {.nimcall,
@@ -319,8 +320,8 @@ proc correctChunk[T](worker: int, samples: ptr UncheckedArray[T], rows, cols: in
       for r in 1 ..< rows:
         moveMem(addr samples[r * n], addr samples[r * cols], n * sizeof(T))
     let b = rowBlock(samples.toOpenArray(0, rows * n - 1), rows, n)
-    template statics: untyped = s.staticsMs.toOpenArray(0, rows - 1)
-    if job.useStatics: staticsInto(meta, job.statics, statics)
+    template rowStatics: untyped = s.staticsMs.toOpenArray(0, rows - 1)
+    if job.useStatics: staticsInto(meta, job.statics, rowStatics)
     else:
       for r in 0..<rows: s.staticsMs[r] = 0
     if job.corrections != nil:
@@ -334,7 +335,7 @@ proc correctChunk[T](worker: int, samples: ptr UncheckedArray[T], rows, cols: in
         timeShift(b.row(r, width), edit.shiftSamples)
         s.staticsMs[r] += edit.staticMs
     if job.useStatics or job.corrections != nil:
-      applyStatics(b, meta, statics, job.staticsInterp) # NaN: untouched
+      applyStatics(b, meta, rowStatics, job.staticsInterp) # non-finite: untouched
     {.cast(gcsafe).}:
       job.plan[].apply(b, meta, s.ws)
     for r in countdown(rows - 1, 0):
@@ -464,12 +465,12 @@ proc runStack[T](acc: var StackAccumulator[T], f: SeismicFile, sel: TraceSel,
   let samples = if opts.samples > 0: opts.samples else: inSamples
   if corrections.len != 0 and corrections.len != sel.len:
     raise newException(ValueError, "expected one correction per selected trace")
-  for edit in corrections:
+  for i, edit in corrections:
     if edit.polarity != 1 and edit.polarity != -1:
       raise newException(ValueError, "trace polarity must be +1 or -1")
     # In samples: a shift that overflows there would leave the trace unmoved.
     if (edit.staticMs / dtMs).classify in {fcInf, fcNegInf}:
-      raise newException(ValueError, "a trace's staticMs is infinite, in ms or in " &
+      raise newException(ValueError, "corrections[" & $i & "].staticMs is infinite, in ms or in " &
         "samples: " & $edit.staticMs)
   var positions = default(Table[int, int])
   if corrections.len > 0:

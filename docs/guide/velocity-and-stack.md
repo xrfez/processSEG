@@ -585,8 +585,8 @@ f.close()
 - The traces are summed in file order whatever `opts.workers` is, so the stack is the
   same bit for bit for any number of workers (only a `perPanel` normalization in the
   flow depends on `opts.chunkTraces`).
-- `res.skipped` counts live traces outside every bin or with a NaN offset, `t0Ms` or
-  static, no interval, non-finite samples, or fully stretch-muted.
+- `res.skipped` counts live traces outside every bin or with a NaN offset or `t0Ms`, a
+  non-finite static sum, no interval, non-finite samples, or a full stretch mute.
 - `res.binTraces[bin]` is the number of traces stacked into each bin (a fold map), and
   `res.cmpX[bin]`, `res.cmpY[bin]` their mean midpoint: with `cdpBinning` or
   `inlineCrosslineBinning` that is where the bin lies on a map, and what `stackKeys` and
@@ -647,8 +647,9 @@ doAssert res.stacked == 2 and res.skipped == 1
 f.close()
 ```
 
-A trace with a NaN static is skipped and counted in `res.skipped`; an infinite one raises
-`ValueError` before any trace is read. A static of 0 changes nothing.
+A trace whose own and datum statics sum to a non-finite value is skipped and counted in
+`res.skipped`. A correction that is infinite in ms or samples raises `ValueError` before any
+trace is read, with its position in `corrections`. A static of 0 changes nothing.
 
 ## Processed pre-stack traces, written like the input
 

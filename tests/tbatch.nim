@@ -20,6 +20,9 @@
 ## static, and with each of these removed: the NaN skip, the refusal of an
 ## infinite static (in ms, in samples), the static or the two NaN in the check of
 ## repeats, the reset of the statics buffer, and the bound on that buffer's size.
+## Reopening the joined record lost its bin. Bypassing the static shift for
+## float64 lost the expected sample; a NaN-only check stacked infinite statics.
+## The infinite correction checks failed without the position in the message.
 ## The two ways of weathering statics into the stack: with the move to the datum gone from
 ## `stationStaticMs`, or `weatheringStaticMs` dividing by the refractor's velocity instead
 ## of the replacement velocity, they miss the values by hand. For a source in a hole the
@@ -31,6 +34,7 @@ import std/[assertions, math, options, os, random, sequtils, strutils]
 import processSEG
 import parseSEG/io/diskio
 from parseSEG/model/traceindex import mindex # the tests corrupt the index
+from parseSEG import SurveyGeometry, addReceiver, addSource, applySurvey
 import parseSEG/segy/[samples as segysamples, textheader, binheader,
   traceheader, writer as segywriter]
 import utils/[demo, synth]
@@ -324,9 +328,9 @@ proc main*() =
     result = openSeismic(path, keys = true)
 
   proc stackWith(f: SeismicFile, bins: Binning, opts: BruteStackOptions, listed: bool,
-      edits: openArray[TraceCorrection]): StackResult[float32] =
+      edits: openArray[TraceCorrection], T: typedesc[SampleType] = float32): StackResult[T] =
     ## The whole file, as a range or as a list.
-    var acc: StackAccumulator[float32]
+    var acc: StackAccumulator[T]
     if listed:
       var list: seq[int]
       for t in 0..<f.len: list.add t
@@ -343,30 +347,58 @@ proc main*() =
         for j in 0..<a.data.shape[1]:
           result = result and cast[uint32](a.data[i, j]) == cast[uint32](b.data[i, j])
 
-  proc atSamples(res: StackResult[float32], bin: int): seq[(int, float32)] =
+  proc atSamples[T](res: StackResult[T], bin: int): seq[(int, T)] =
     ## The non-zero samples of a bin.
     for j in 0..<res.data.shape[1]:
       if res.data[bin, j] != 0: result.add (j, res.data[bin, j])
 
-  block trace_statics:
-    var f = spikes("trace-statics", 9)
+  proc joinedSurvey(T: typedesc[SampleType]) =
+    let path = demoDir() / "record.sgd"
+    var f = openSeismic(path, keys = true)
+    defer: f.close()
+    let bins = lineBinning(1250, 2400, 90, 50, 3, maxOffLine = 1)
+    let span = 0..<f.len
+    let list = toSeq(span)
+    proc checkStack(count: int) =
+      for workers in [1, 4]:
+        let opts = initBruteStackOptions(workers = workers)
+        for res in [bruteStack(f, T, bins, vel, opts),
+            bruteStack(f, T, span, bins, vel, opts), bruteStack(f, T, list, bins, vel, opts),
+            stackWith(f, bins, opts, false, [], T), stackWith(f, bins, opts, true, [], T)]:
+          doAssert res.stacked == count, "survey traces: " & $res.stacked & " expected " & $count
+          doAssert res.binTraces == @[0'i32, int32(count), 0] and res.skipped == 1 - count
+          if count == 1: doAssert res.cmpX[1] == 1300 and res.cmpY[1] == 2400
+    checkStack(0)
+    var survey: SurveyGeometry
+    survey.addReceiver(10, 104, 1, 1300, 2400, 50)
+    survey.addSource(20, 99.5, 1, 1300, 2400, 40)
+    doAssert f.applySurvey(survey) == 1
+    checkStack(1)
+
+  joinedSurvey(float32)
+  joinedSurvey(float64)
+
+  proc traceStatics(T: typedesc[SampleType]) =
+    var f = spikes("trace-statics", 11)
     f.mindex.keys[3].status = tsDead
     f.mindex.keys[8].srcZ = NaN
-    let bins = cdpBinning(1, 9)
+    f.mindex.keys[9].srcZ = Inf
+    f.mindex.keys[10].srcZ = -1.6e305 # a finite datum static that overflows in the sum
+    let bins = cdpBinning(1, f.len)
     var edits: seq[TraceCorrection]
-    for ms in [3.5, -3.5, 4.0, NaN, NaN, 0.0, 250.0, -1e300, 3.5]:
+    for ms in [3.5, -3.5, 4.0, NaN, NaN, 0.0, 250.0, -1e300, 3.5, 4.0, 1.7976931348623157e308]:
       edits.add TraceCorrection(staticMs: ms)
-    const nothing: seq[(int, float32)] = @[]
+    let nothing: seq[(int, T)] = @[]
     # The impulse is at sample 50, 100 ms: at 103.5 ms, 0.25 of it at 102 ms
     # and 0.75 at 104 ms.
-    let alone = [@[(51, 0.25'f32), (52, 0.75'f32)], @[(48, 0.75'f32), (49, 0.25'f32)],
-      @[(52, 1'f32)], nothing, nothing, @[(50, 1'f32)], nothing, nothing,
-      @[(51, 0.25'f32), (52, 0.75'f32)]]
+    let alone = [@[(51, T(0.25)), (52, T(0.75))], @[(48, T(0.75)), (49, T(0.25))],
+      @[(52, T(1))], nothing, nothing, @[(50, T(1))], nothing, nothing,
+      @[(51, T(0.25)), (52, T(0.75))], @[(52, T(1))], nothing]
     # With a datum static of -1.5 ms, in one shift: 3.5 is one whole sample
-    # (two shifts would smear it). The last trace has no datum static.
-    let withDatum = [@[(51, 1'f32)], @[(47, 0.5'f32), (48, 0.5'f32)],
-      @[(51, 0.75'f32), (52, 0.25'f32)], nothing, nothing,
-      @[(49, 0.75'f32), (50, 0.25'f32)], nothing, nothing, nothing]
+    # (two shifts would smear it). The last three traces have non-finite sums.
+    let withDatum = [@[(51, T(1))], @[(47, T(0.5)), (48, T(0.5))],
+      @[(51, T(0.75)), (52, T(0.25))], nothing, nothing,
+      @[(49, T(0.75)), (50, T(0.25))], nothing, nothing, nothing, nothing, nothing]
     var opts = initBruteStackOptions()
     for datum in [false, true]:
       opts.statics = if datum: some(datumStatics(-0.75, 1000)) else: none(DatumStatics)
@@ -378,29 +410,42 @@ proc main*() =
             opts.chunkTraces = chunkTraces
             let label = "datum=" & $datum & " listed=" & $listed & " workers=" &
               $workers & " chunkTraces=" & $chunkTraces
-            let res = stackWith(f, bins, opts, listed, edits)
+            let res = stackWith(f, bins, opts, listed, edits, T)
             for bin in 0..<want.len:
               doAssert res.atSamples(bin) == want[bin], label & " bin " & $bin & ": " &
                 $res.atSamples(bin)
             # The dead trace is not counted.
-            doAssert res.skipped == (if datum: 4 else: 3), label & " " & $res.skipped
-            doAssert res.stacked == (if datum: 4 else: 5), label & " " & $res.stacked
+            doAssert res.skipped == (if datum: 6 else: 4), label & " " & $res.skipped
+            doAssert res.stacked == (if datum: 4 else: 6), label & " " & $res.stacked
+    # Every selection form skips a non-finite datum even without corrections.
+    let span = 0..<f.len
+    let list = toSeq(span)
+    for workers in [1, 4]:
+      opts.workers = workers
+      for res in [bruteStack(f, T, bins, vel, opts), bruteStack(f, T, span, bins, vel, opts),
+          bruteStack(f, T, list, bins, vel, opts), stackWith(f, bins, opts, false, [], T),
+          stackWith(f, bins, opts, true, [], T)]:
+        doAssert res.stacked == 7 and res.skipped == 3, "datum only: " & $res.stacked
+        doAssert res.atSamples(9) == nothing
     # The interpolation is the one of the options.
     opts = initBruteStackOptions()
     opts.staticsInterp = siCubic
-    var cubic = newSeq[float32](100)
+    var cubic = newSeq[T](100)
     cubic[50] = 1
     shiftSamples(cubic, -1.75, siCubic)
-    let res = stackWith(f, bins, opts, false, edits)
+    let res = stackWith(f, bins, opts, false, edits, T)
     for j in 0..<100: doAssert res.data[0, j] == cubic[j], "cubic " & $j
     # The whole-sample shift clips at the recorded end first: 50 samples later
     # the impulse is lost, and the static does not bring it back.
     edits[0] = TraceCorrection(shiftSamples: -50, staticMs: -100)
     edits[1] = TraceCorrection(polarity: -1, shiftSamples: 2, staticMs: 3.5)
-    let both = stackWith(f, bins, opts = initBruteStackOptions(), false, edits)
+    let both = stackWith(f, bins, opts = initBruteStackOptions(), false, edits, T)
     doAssert both.atSamples(0) == nothing, "the static went before the shift"
-    doAssert both.atSamples(1) == @[(49, -0.25'f32), (50, -0.75'f32)]
+    doAssert both.atSamples(1) == @[(49, T(-0.25)), (50, T(-0.75))]
     f.close()
+
+  traceStatics(float32)
+  traceStatics(float64)
 
   block weathering_two_ways:
     # Weathering of 800 m/s on 2400 m/s, datum 100 m, replacement 2000 m/s: 20 m of
@@ -506,8 +551,10 @@ proc main*() =
         result = e.msg
         doAssert acc.dtMs == 0 and calls == 0, "refused after reading"
     for ms in [Inf, -Inf]:
-      doAssert "infinite" in f.message(0..1, [0.0, ms]), $ms
-      doAssert "infinite" in f.message(@[1, 0], [ms, 0.0]), $ms
+      let span = f.message(0..1, [0.0, ms])
+      let list = f.message(@[1, 0], [ms, 0.0])
+      doAssert "infinite" in span and "corrections[1]" in span, span
+      doAssert "infinite" in list and "corrections[0]" in list, list
     # Finite in ms, not in samples of 0.5 ms.
     for ms in [1.7e308, -1.7e308]:
       doAssert "infinite" in fine.message(0..0, [ms]), $ms
