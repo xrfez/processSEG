@@ -12,6 +12,8 @@
 ## The fixture also failed without the comment from a template body, with the compiler's
 ## "`gensym" names left in, with Inf and NaN printed as bits, and with the text of `std/options`
 ## in the page.
+## A missing public comment, a disabled source fallback, and HTML in place of raw comments
+## each fail the API checks.
 
 import std/[algorithm, os, sets, strutils, tables, uri]
 from std/unicode import Rune, `$`, runes, size, toLower
@@ -94,6 +96,7 @@ export renamed except privateProc,
 export b.single
 {.pop.}
 
+proc undocumented*(): int = 0
 proc last*(): int =
   ## The umbrella can declare names too.
   1
@@ -106,6 +109,10 @@ export transitive
 
 proc exposed*(): int =
   ## A name from the aliased module.
+  ##
+  ## | Unit | Meaning |
+  ## | --- | --- |
+  ## | ms | [Time](https://example.org/time) |
   1
 proc privateProc*(): int = 2
 proc alsoPrivate*(): int = 3
@@ -115,6 +122,9 @@ type Window* = object
   first*: float64 = -Inf
   last*: float64 = Inf
   guide*: float64 = NaN
+
+type Bounds* = object
+  upper*: int ## The upper bound.
 
 template accessors(name, field: untyped, T: typedesc,
     what: string) =
@@ -135,7 +145,7 @@ proc single*(): int =
   ## The explicitly re-exported name.
   1
 proc single*(rows: seq[int];
-    row: int): lent int =
+    row: int): lent int = # The comment belongs to this overload.
   ## Borrows an element from the sequence.
   rows[row]
 proc spare*(): int = 2
@@ -146,8 +156,12 @@ proc transitive*(): int =
   1
 proc unused*(): int = 2
 """)
-  let api = apiText(fixture)
+  var bare: seq[string]
+  let api = apiText(fixture, bare)
   doAssert "### `exposed`" in api, "an export through an import alias is missing"
+  when (NimMajor, NimMinor) >= (2, 4):
+    doAssert "| ms | [Time](https://example.org/time) |" in api,
+      "a table or link was lost from a doc comment"
   doAssert "### `privateProc`" notin api and "### `alsoPrivate`" notin api,
     "an export exclusion was ignored"
   doAssert "### `single`" in api and "### `spare`" notin api,
@@ -172,6 +186,7 @@ proc unused*(): int = 2
   doAssert "### `last`" in api, "a name declared in the umbrella is missing"
   doAssert "### `transitive`" in api and "### `unused`" notin api,
     "a transitive single-name export must select only the requested name"
+  doAssert bare == @["undocumented"], "wrong list of undocumented symbols: " & $bare
 
 proc main*() =
   let root = currentSourcePath().parentDir.parentDir
@@ -225,8 +240,12 @@ proc main*() =
       linksToIndex = true
   doAssert linksToIndex, "README.md does not lead to docs/index.md"
 
-  when not defined(windows): # the compiler words some effects by platform
-    doAssert readFile(root / "docs" / "api.md").replace("\r\n", "\n") == apiText(root),
-      "docs/api.md is out of date: run `nim apidoc`"
+  when (NimMajor, NimMinor) >= (2, 4):
+    var bare: seq[string]
+    let api = apiText(root, bare)
+    doAssert bare.len == 0, "public symbols without a doc comment: " & bare.join(", ")
+    when not defined(windows): # the compiler words some effects by platform
+      doAssert readFile(root / "docs" / "api.md").replace("\r\n", "\n") == api,
+        "docs/api.md is out of date: run `nim apidoc`"
 
 when isMainModule: main()

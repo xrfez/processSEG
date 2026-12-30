@@ -6,6 +6,7 @@
 ##
 ## Follows the umbrella's exports through modules, aliases, exclusions and single names. Names from
 ## Nim's own library are listed with a link to its page: their text changes with the compiler.
+## Reports public names with no doc comment. A type documented through its fields or values counts.
 
 import std/[algorithm, compilesettings, json, os, osproc, sequtils, strutils, tables]
 
@@ -16,6 +17,7 @@ const
   Literals = [("0x7FF0000000000000'f64", "Inf"), ("0x7FF7FFFFFFFFFFFF'f64", "NaN"),
     ("= -inf", "= -Inf")] ## What the compiler prints for them in a declaration.
   Routines = ["proc", "func", "iterator", "template", "macro", "converter"]
+  RawComments = (NimMajor, NimMinor) >= (2, 4)
 
 iterator statements(source, keyword: string): string =
   ## Join top-level statements across commas and import brackets.
@@ -107,19 +109,22 @@ proc signature(entry: JsonNode): (string, string) =
   result[0] = code.withoutGensym.multiReplace(Literals)
 
 proc sourceComment(lines: seq[string]; line: int): string =
-  ## Recover the leading doc comment when jsondoc only emitted a declaration.
-  var i = line
-  while i < lines.len and lines[i].startsWith(" "):
-    let previous = lines[i - 1].strip
-    if previous.strip(leading = false, chars = {',', ';', '(', '['}) == previous:
+  ## Nim can omit the doc comment of a one-expression `lent` or `var` routine.
+  ## Scan its signature and stop before the next declaration at the same indentation.
+  let first = line - 1
+  let indent = lines[first].indentation
+  for i in first..<lines.high:
+    let header = lines[i].strip
+    if i > first and lines[i].indentation <= indent:
       break
-    inc i
-  while i < lines.len and lines[i].startsWith(" "):
-    let comment = lines[i].strip(trailing = false)
-    if not comment.startsWith("##"):
+    let code = header.split(" #", 1)[0].strip(trailing = true)
+    if code.endsWith("="):
+      for j in i + 1..lines.high:
+        let comment = lines[j].strip(trailing = false)
+        if lines[j].indentation <= indent or not comment.startsWith("##"):
+          break
+        result.add comment.substr(if comment.startsWith("## "): 3 else: 2) & "\n"
       break
-    result.add comment.substr(if comment.startsWith("## "): 3 else: 2) & "\n"
-    inc i
   result = result.strip
 
 proc arguments(lines: seq[string]; first: int): seq[string] =
@@ -173,12 +178,19 @@ proc templateComment(lines: seq[string]; line: int; code: string): string =
             return sourceComment(lines, start + 1)
         inc i
 
+proc description(htmlOrRaw: JsonNode): string =
+  when RawComments:
+    htmlOrRaw.getStr.strip
+  else:
+    htmlOrRaw.getStr.plain
+
 proc firstSentence(description: string): string =
-  let paragraph = description.plain.split("\n\n", 1)[0].splitWhitespace.join(" ")
+  let paragraph = description.split("\n\n", 1)[0].splitWhitespace.join(" ")
   let stop = paragraph.find(". ")
   result = if stop >= 0: paragraph.substr(0, stop) else: paragraph
 
-proc section(title: string; entries: seq[JsonNode]; lines: seq[string]): string =
+proc section(title: string; entries: seq[JsonNode]; lines: seq[string];
+    bare: var seq[string]): string =
   if entries.len == 0:
     return
   result = "\n## " & title & "\n"
@@ -186,16 +198,18 @@ proc section(title: string; entries: seq[JsonNode]; lines: seq[string]): string 
     result.add "\n[Module doc comments](../src/" & title & ".nim)\n"
   for entry in entries:
     let (code, raises) = entry.signature
-    result.add "\n### `" & entry["name"].getStr.strip(chars = {'`'}) &
-      "`\n\n```nim fragment\n" & code & "\n```\n"
-    var description = entry{"description"}.getStr.plain
-    if description.len == 0:
+    let name = entry["name"].getStr.strip(chars = {'`'})
+    result.add "\n### `" & name & "`\n\n```nim fragment\n" & code & "\n```\n"
+    var comment = entry{"description"}.description
+    if comment.len == 0:
       let line = entry["line"].getInt
-      description = sourceComment(lines, line)
-      if description.len == 0:
-        description = templateComment(lines, line, code)
-    if description.len > 0:
-      result.add "\n" & description & "\n"
+      comment = sourceComment(lines, line)
+      if comment.len == 0:
+        comment = templateComment(lines, line, code)
+    if comment.len > 0:
+      result.add "\n" & comment & "\n"
+    elif "## " notin code:
+      bare.add name
     if raises.len > 0:
       result.add "\n" & raises & "\n"
 
@@ -214,14 +228,17 @@ proc jsonDoc(root, scratch, source: string; project = false): string =
   result = scratch / source.splitFile.name
   var args = @[getCurrentCompilerExe(), "jsondoc", "--docCmd:skip", "--hints:off",
     "--warnings:off", "--nimcache:" & scratch / "cache", "--outdir:" & result]
+  when RawComments: # Nim 2.2 does not recognize --raw.
+    args.add "--raw"
   if project:
     args.add "--project"
   args.add source
   let (output, code) = execCmdEx(quoteShellCommand(args), workingDir = root)
   doAssert code == 0, "nim jsondoc failed for " & source & ":\n" & output
 
-proc apiText*(root: string): string =
+proc apiText*(root: string; bare: var seq[string]): string =
   ## Generates the reference for the umbrella module at `root`.
+  ## Adds the names of undocumented declarations to `bare`.
   let src = root / "src"
   let main = src / Main.addFileExt("nim")
   let scratch = root / ".scratch" / (Main & "-apidoc-" & $getCurrentProcessId())
@@ -313,7 +330,7 @@ proc apiText*(root: string): string =
     let anchor = title.toLowerAscii.replace("/", "")
     let summary =
       if title.startsWith("std/"): "Names from Nim's standard library."
-      else: docs[sources[title]]{"moduleDescription"}.getStr.firstSentence
+      else: docs[sources[title]]{"moduleDescription"}.description.firstSentence
     result.add "- [" & title & "](#" & anchor & ")"
     if summary.len > 0:
       result.add " " & summary
@@ -322,9 +339,17 @@ proc apiText*(root: string): string =
     if title.startsWith("std/"):
       result.add nimSection(title, sections[title])
     else:
-      result.add section(title, sections[title], readFile(sources[title]).splitLines)
+      result.add section(title, sections[title], readFile(sources[title]).splitLines, bare)
+
+proc apiText*(root: string): string =
+  ## Generates the reference for the umbrella module at `root`.
+  var bare: seq[string]
+  apiText(root, bare)
 
 when isMainModule:
   let root = currentSourcePath().parentDir.parentDir
-  writeFile(root / "docs" / "api.md", apiText(root))
+  var bare: seq[string]
+  writeFile(root / "docs" / "api.md", apiText(root, bare))
   echo "docs/api.md written"
+  if bare.len > 0:
+    echo "public symbols without a doc comment: ", bare.deduplicate.join(", ")
