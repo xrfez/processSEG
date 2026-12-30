@@ -647,11 +647,35 @@ Use `fitBreakLine(meta, picks, mask)` to fit one record's first breaks in ms
 against absolute header offsets. The mask selects the traces whose picks can
 influence the fit. Exclude dead and failed rows. A doubtful pick has confidence 0
 and does not count: call `chooseByLine` first ([First breaks](#first-breaks)).
-The first fit uses picks with confidence at least 0.5. If it gives no trusted line, the fit
-retries at 0.25 and takes that line if it is trusted and keeps more than half the traces the
-mask selects. Read `trimmed.minConfidence` for the cutoff of the returned line (0.5 or 0.25).
-NaN means no trusted line. Display each pick with its original confidence and SNR. The retry
-is only in `fitBreakLine`. `chooseByLine` uses 0.5 and the two-round workflow above uses `fitShot`.
+The fit uses picks with confidence at least 0.5. `trimmed.minConfidence` is the cutoff of the
+returned line. NaN means no trusted line.
+
+The line follows the picks' place on the wavelet, not the onset. The velocity holds, but the
+intercept and every model time carry the picker's lag. On synthetic correlated sweeps the lines
+lay a median of 14 to 16 ms after the nominal start with STA/LTA, and 6 to 7 ms with the energy
+ratio.
+
+On clean correlated sweep records right picks are often unsure, because side lobes ahead of
+them count as noise, and the record gets no line. If you know that the records are clean, ask for
+a second fit with `fitBreakLine(meta, picks, mask, retryFrom = 0.25)`. Where 0.5 gives no trusted
+line, it fits the picks from 0.25 (9.5 dB with the default `FirstBreakParams`) and takes that
+line if it is trusted and keeps more than half the traces the mask selects. On 480 clean
+synthetic records, picked with two STA/LTA settings, 558 of 960 fits then gave a right line
+instead of 312.
+
+Do not ask for it where a later arrival may be stronger than the first. The second line can lie
+on that arrival, and nothing in the result says so:
+
+- On synthetic spreads of 12 to 48 traces with a reflection 2 to 4 times the first arrival, 529 of
+  the 1,565 STA/LTA fits without a line at 0.5 got one on the reflection.
+- A second look within 60 ms of the lines raised the wrong and sure picks from 7,290 to 13,724 of
+  48,384.
+- The share of traces kept does not tell: its median is 0.83 for right and for wrong lines. The
+  majority only keeps out lines through noise.
+
+A line at 0.5 can lie on such an arrival too: 163 of 1,728 fits. Check the line on the overlay.
+Display each pick with its original confidence and SNR. The second fit is only in `fitBreakLine`.
+`chooseByLine` uses 0.5 and the two-round workflow above uses `fitShot`.
 
 `trimmed.trusted` concerns the picks the fit kept. Require a finite model time at each row
 before using it. The time is NaN at offsets before the first pick the line kept, and in

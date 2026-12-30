@@ -979,14 +979,24 @@ processSEG's QC modules score this automatically (experimental for land data):
   refractor bends them smoothly, a misplaced receiver jumps); with samples, the odd ones
   out by cross-correlation with the neighbours; `fit.suspect[row]` and `asymmetryMs` (a
   misplaced source).
-- `fitBreakLine(meta, picks, mask)` (`qc/breakline`) returns the trimmed first-break
+- `fitBreakLine(meta, picks, mask, retryFrom)` (`qc/breakline`) returns the trimmed first-break
   model and its one- or two-segment fit. The mask selects which picks can influence the fit.
-  Exclude dead and failed rows. If no trusted line comes from picks at or above 0.5 confidence,
-  the fit retries at 0.25. It takes a trusted retry that keeps more than half the masked traces.
-  Show `trimmed.minConfidence` as the cutoff of the line, 0.5 or 0.25. When it is NaN there is
-  no trusted line. Keep displaying each pick's own time, SNR and confidence. A line at 0.25
-  can guide a second pick without changing how the first pick is shown. `fitShot` uses its
-  own `ShotFitParams.minConfidence`.
+  Exclude dead and failed rows. The fit uses picks at or above 0.5 confidence. Leave `retryFrom`
+  out unless the user says that the records are clean. Then pass 0.25, the measured value: where
+  0.5 gives no trusted line, a second fit from 0.25 is taken if it is trusted and keeps more than
+  half the masked traces. Do not pass it for records that may hold a later arrival stronger than
+  the first. The second line can lie on that arrival, and the share of traces it keeps does not
+  tell (median 0.83 for right and for wrong lines). The majority only keeps out lines through
+  noise. On short synthetic spreads with such an arrival, 529 of the 1,565 STA/LTA fits without
+  a line at 0.5 got one on the reflection. A second look within 60 ms of the lines then raised the
+  wrong and sure picks from 7,290 to 13,724 of 48,384. A line at 0.5 can lie there too (163 of
+  1,728 fits). So a line at 0.25 can guide a second pick only on records known to be clean.
+  A `retryFrom` that is NaN, 0 or less, or above 0.5 raises `ValueError`.
+  Show `trimmed.minConfidence` as the cutoff of the line: 0.5, or the `retryFrom` you passed. When
+  it is NaN there is no trusted line. Keep displaying each pick's own time, SNR and confidence.
+  The line follows the picks' place on the wavelet, not the onset: its times carry the picker's
+  lag ([how much](guide/qc.md#a-trimmed-model-of-the-picks)). `fitShot` uses its own
+  `ShotFitParams.minConfidence`.
   Require `trimmed.trusted` and a finite `trimmed.model[row]` before
   opening a search window or judging a pick at that row. A row before the first pick the line kept,
   or in a 500 m band where it dropped most confident picks, has no time (NaN), and a trusted record

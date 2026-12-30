@@ -24,9 +24,15 @@
 - A confident first-break pick can sit on another cycle than its neighbours: the confidence
   measures the SNR at the pick, not agreement along the line. `checkCycles` looks for such picks.
 - A right first-break pick can be unsure when the noise window includes side lobes of a
-  zero-phase wavelet. `fitBreakLine` can fit a line through unsure picks and reports the
-  confidence cutoff it used. Each pick keeps its own SNR and confidence. A trusted line
-  can still follow a coherent later arrival.
+  zero-phase wavelet. For records you know to be clean, `fitBreakLine` can be asked for a second
+  fit through unsure picks (`retryFrom = 0.25`). It reports the cutoff of its line, and each pick
+  keeps its own SNR and confidence.
+- A trusted line can lie on a later arrival stronger than the first, and nothing in the result
+  says so. In 1,728 STA/LTA fits of synthetic spreads of 12 to 48 traces with such an arrival, 163
+  lines from picks at 0.5 lay on it, and 692 when the second fit from 0.25 was asked for. With
+  the energy ratio, 278 of 864 fits gave such a line at 0.5.
+- A first-break line follows the picks' place on the wavelet, not the onset. The velocity holds,
+  but the intercept and the model times carry the picker's lag.
 - In a narrow guided window with a weak first swing about half a period before a strong one, `pmCoppens`
   can take the strong swing as the noise grows, and `pmStaLta` with a `windowMs` of 40 nearly
   always does, late by about half a period. `pmEnergyRatio` does so least in that window. Picks

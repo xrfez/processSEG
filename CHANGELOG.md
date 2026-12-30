@@ -11,6 +11,13 @@
 - `fitBreakLine` retries at 0.25 confidence when 0.5 gives no trusted line. A trusted retry
   must keep more than half the masked traces. `Trimmed.minConfidence` reports the line's
   cutoff. Pick confidence and the 0.5 cutoff in `chooseByLine` stay the same.
+- `fitBreakLine` takes an optional `retryFrom`, for records you know to be clean. With 0.25 it fits
+  once more from picks at or above that confidence where 0.5 gives no trusted line, and takes a
+  trusted line that keeps more than half the masked traces. That line can lie on a later arrival
+  stronger than the first, and nothing in the result says so (see [limits](docs/limits.md)).
+  Without `retryFrom` the lines are those of 0.28.0.
+- `Trimmed.minConfidence` gives the confidence cutoff of a line from `fitBreakLine` or
+  `chooseByLine`, NaN without a trusted line.
 - `fitLineBinning` fits an orthogonal least-squares line through trace midpoints,
   with bins, a count, and median and maximum perpendicular distances. It returns a
   reason when the midpoints do not determine a direction.
