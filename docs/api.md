@@ -5919,10 +5919,8 @@ First-motion evidence for one shot. Holds no trace data.
 ```nim fragment
 HeadingWhy = enum
   hfTooFew,                 ## Too few usable shots to judge the heading.
-  hfOneSided,               ## The shots lie to one side, where a once-round term can turn the heading.
   hfScattered,              ## The individual headings have insufficient agreement.
   hfDeadComponent,          ## At least one shot was left out for a dead or nonfinite component.
-  hfAlongLine,              ## Bearings gather along one axis, so unequal X and Y turn it unseen.
   hfMirrored,               ## The opposite handedness fits, and the requested handedness does not.
   hfPolarityMismatch,       ## The hydrophone and vertical do not reliably oppose on steep shots.
   hfAxisOnly,               ## No hydrophone sense is usable. The result is an unoriented axis.
@@ -5948,10 +5946,12 @@ HeadingFit = object
   why*: set[HeadingWhy]      ## Empty when the heading has no reservations.
   headingDeg*: float64       ## Bearing of sensor X in [0, 360), NaN on refusal.
   otherDeg*: float64         ## Opposite bearing when sense is open, NaN otherwise.
-  errorDeg*: float64         ## Standard error with a free once-round term, NaN if unresolved.
+  errorDeg*: float64 ## Standard error of the mean of the kept shot headings:
+                     ## scatter only. NaN on refusal.
   spreadDeg*: float64        ## RMS angular residual of retained shots under the requested frame.
   otherSpreadDeg*: float64   ## RMS under the opposite handedness, NaN if unavailable.
-  onceRoundDeg*: float64     ## Once-round amplitude. A tilt or wrong position raises it. Or NaN.
+  turnDeg*: float64 ## Most the stated tilt, position error and sensitivity ratio can
+                    ## turn the heading on these shots, to first order. NaN on refusal.
   spanDeg*: float64          ## Retained bearing coverage, 360° minus the largest gap, or NaN.
   used*, leftOut*: int       ## Counts kept for the reported evidence and left out of it.
   steepShots*: int           ## Kept shots strictly nearer than the water depth.
@@ -5981,7 +5981,8 @@ A nonpositive interval or a negative duration also raises `ValueError`.
 
 ```nim fragment
 proc fitHeading(shots: openArray[ShotMotion];
-                azimuthDeg, offsetM: openArray[float64]; depthM: float64;
+                azimuthDeg, offsetM: openArray[float64];
+                depthM, tiltDeg, positionM, sensitivityRatio: float64;
                 params = HeadingParams()): HeadingFit
 ```
 
@@ -5989,13 +5990,15 @@ Fits a heading from source-to-node bearings clockwise from grid north.
 
 Give one bearing and positive horizontal offset in metres per shot, in any order.
 
+State what may still be wrong: `tiltDeg`, the tilt left in the traces; `positionM`, the error of the node's position; `sensitivityRatio`, the larger horizontal sensitivity over the smaller.
+
+A tilt turns a shot's heading by its vertical over radial first motion and a position error by one over its offset, both once round the compass; unlike sensitivities turn it by up to arcsin((ratio - 1) / (ratio + 1)), twice round. `turnDeg` is their sum for these shots: shots all round cancel all three, two lines at right angles the last.
+
+It is a figure for the stated sizes, not a limit of error: larger ones turn the heading further and nothing in the scatter shows it. Noise of a tenth of the peak raised the turn by up to a fifth on synthetic nodes.
+
+Raises `ValueError` for unequal array lengths, a nonpositive or nonfinite depth, a negative or nonfinite tilt or position error, or a ratio below 1.
+
 Leaves out shots with unusable windows or geometry.
-
-Raises `ValueError` for unequal array lengths or a nonpositive or nonfinite depth in metres.
-
-`errorDeg` uses the residual scatter after fitting a free once-round term.
-
-Systematic biases such as unequal horizontal sensitivities are outside that error.
 
 The heading is NaN on refusal. When polarity is open, the caller gets both bearings.
 

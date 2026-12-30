@@ -15,6 +15,9 @@ time, from an interactive viewer or a batch job.
   Use finite `fitBreakLine` model times to guide first-break picks at supported rows.
   Use `checkCycles` to compare picks with their neighbours. Above a reach of five,
   it reports “on another cycle” when both the near and wide checks agree.
+- Estimate bottom-node headings from calibrated first arrivals. Supply the remaining tilt,
+  position error and horizontal sensitivity ratio to see how much they could turn the heading.
+  See the [node guide](docs/guide/nodes.md#estimating-the-heading-from-first-arrivals).
 - Inspect what the file's scale headers provide and which values went unused with
   `scaleReport`. See the [calibration guide](docs/guide/calibration.md#the-files-own-factors).
 - Run predictive deconvolution in a whole-trace flow, or design per trace or per gather

@@ -231,8 +231,9 @@ proc main*() =
       motions.add motionOf(x, y, z, pressure, dtMs = 2, t0Ms = 0, arrivalMs = 22)
       bearings.add bearing
       offsets.add 70
-    let fit = fitHeading(motions, bearings, offsets, depthM = 100)
-    doAssert fit.why == {} and abs(fit.headingDeg - 61) < 1e-5
+    let fit = fitHeading(motions, bearings, offsets, depthM = 100, tiltDeg = 1,
+      positionM = 2, sensitivityRatio = 1.05)
+    doAssert fit.why == {} and abs(fit.headingDeg - 61) < 1e-5 and fit.turnDeg < 1e-6
     doAssert abs(initRotation(fit.headingDeg).matrix[0][0] - cos(degToRad(61.0))) < 1e-5
 
   # "Node components": one node's three rows, rotated for one shot.

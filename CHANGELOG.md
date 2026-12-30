@@ -16,7 +16,8 @@
   Before, a loose line allowed three times its sigma. That still holds where two lines compete
   and `prefer` names one. A trace where the line has no time stays doubtful.
 - Estimate a bottom node's heading from calibrated first arrivals with `motionOf` and
-  `fitHeading`. The fit reports uncertainty, polarity and geometry evidence. See the
+  `fitHeading`. Supply the remaining tilt, position error and horizontal sensitivity ratio.
+  The fit reports their first-order effect as `turnDeg`, plus scatter and polarity. See the
   [node guide](docs/guide/nodes.md#estimating-the-heading-from-first-arrivals).
 
 ## 0.27.0

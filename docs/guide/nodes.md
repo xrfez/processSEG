@@ -132,21 +132,27 @@ So far this has been checked on synthetic data only.
 
 ## Estimating the heading from first arrivals
 
-Calibrate the X, Y and Z components and the hydrophone before estimating. For each shot, give
-`motionOf` the three motion traces, the pressure trace (or `[]`), their common start and
-sample interval, and the picked arrival time in ms. Its default window starts 12 ms before
-the arrival and ends 34 ms after it. A window outside any supplied trace, or a constant
-or nonfinite component in the window, makes the shot unusable. Keep the small `ShotMotion`
-values across chunks and pass them to `fitHeading` with matching source-to-node bearings
-clockwise from grid north, horizontal offsets and water depth in metres. The fit uses
-the horizontal principal direction and takes outward motion to oppose the recorded
-pressure swing. It drops shot headings beyond three robust sigmas. Synthetic tests
-use offsets of one to eight water depths, plus closer shots for the polarity check.
+Calibrate the X, Y and Z components and the hydrophone before estimating. Remove a known tilt
+by rotating the traces with `initRotation` at heading zero and the stated pitch and roll.
+Establish the node's position before calculating the bearings and offsets.
+
+For each shot, give `motionOf` the three motion traces, the pressure trace (or `[]`), their
+common start and sample interval, and the picked arrival time in ms. Its default window
+starts 12 ms before the arrival and ends 34 ms after it. A window outside any supplied
+trace or a constant or nonfinite component in the window makes the shot unusable. Keep
+the small `ShotMotion` values across chunks. Pass them to `fitHeading` with matching
+source-to-node bearings clockwise from grid north, horizontal offsets and water depth
+in metres. State the remaining tilt in degrees, the possible position error in metres
+and the larger horizontal sensitivity divided by the smaller. The fit uses the horizontal
+principal direction and takes outward motion to oppose the recorded pressure swing.
+It drops shot headings beyond three robust sigmas.
 
 Compare the estimated heading with the stated heading in the same grid frame. If the
-fit returns two bearings, use independent evidence such as the stated orientation or a
-tap test to choose between them. Apply the chosen bearing only when you want to rotate.
-This example uses synthetic first motions and a stated grid heading of 34°.
+difference exceeds `turnDeg` + 4 × `errorDeg`, the stated and estimated headings disagree
+for the sizes entered. If the fit returns two bearings, use independent evidence such as the
+stated orientation or a tap test to choose between them. Apply the chosen bearing only
+when you want to rotate. This example uses synthetic first motions and a stated grid heading
+of 34°.
 
 ```nim
 import std/math
@@ -169,26 +175,28 @@ for i in 0..<32:
   bearings.add bearing
   offsets.add 75.0
 
-let fit = fitHeading(shots, bearings, offsets, depthM = 100)
+let fit = fitHeading(shots, bearings, offsets, depthM = 100, tiltDeg = 1,
+  positionM = 2, sensitivityRatio = 1.05)
 doAssert fit.why == {}
 let differenceDeg = abs(floorMod(fit.headingDeg - statedDeg + 180, 360) - 180)
-doAssert differenceDeg < 0.01
+doAssert differenceDeg < 0.01 and fit.turnDeg < 0.01
 let chosenDeg = fit.headingDeg
 let turn = initRotation(chosenDeg)
 doAssert abs(turn.matrix[0][0] - cos(degToRad(statedDeg))) < 0.001
 ```
 
-- A refused fit has a NaN heading. `hfTooFew`, `hfOneSided` and `hfScattered` report too
-  few usable shots, shots too much to one side and poor agreement. `hfDeadComponent`
-  says one or more shots had a constant or nonfinite component. Check `used` and `leftOut`.
-- `onceRoundDeg` is the size of the part of the shot headings that swings once as the
-  bearing goes round. Several degrees mean a tilt or a wrong node position. On synthetic
-  nodes in 100 m of water it stayed near 2° or less with 200 shots all round, and a
-  position 20 m wrong gave about 4°. With 40 shots, scatter alone can give 5°.
-- Shots all round average that swing out. Shots on one side do not, so `hfOneSided` also
-  refuses a layout where the fitted swing or its uncertainty can turn the heading by
-  several degrees. This refuses some sound headings too: a half circle with few shots or
-  unequal horizontal sensitivities, for example. Add shots from the other side.
+- A refused fit has a NaN heading. `hfTooFew` and `hfScattered` report too few usable
+  shots and poor agreement. `hfDeadComponent` says one or more shots had a constant or
+  nonfinite component. Check `used` and `leftOut`.
+- `turnDeg` estimates how far the stated tilt, position error and sensitivity ratio could
+  turn the heading to first order. Shots spread evenly all around cancel all three terms.
+  Evenly sampled lines crossing at right angles cancel the sensitivity term. Use the
+  stated sizes as assumptions. A calibrated pair may have a ratio of 1.05, which can turn
+  a single line by up to about 1.4°. A sensitivity of 0.8 times the other gives about
+  6.4°, and 0.8 beside 1.25 gives about 12.7°. On near shots a position error of `e` in
+  water depth `D` counts like a tilt of `atan(e / D)`.
+- `errorDeg` is the kept shot headings' RMS scatter divided by the square root of their count.
+  `turnDeg` and the comparison with the stated heading have been checked on synthetic data only.
 - `hfMirrored` means the opposite handedness fits. One reversed horizontal and a
   left-handed set have the same signature. If that frame is appropriate, fit again with
   the other `HeadingParams.handed` and use the same handedness in `initRotation`.
@@ -204,10 +212,3 @@ doAssert abs(turn.matrix[0][0] - cos(degToRad(statedDeg))) < 0.001
 - Reversing both horizontals, or reversing both pressure and vertical, gives a heading
   180° wrong with apparently good evidence. A stated heading or a tap test can expose
   either reversal.
-- `errorDeg` is the standard error from scatter with a cosine and sine of bearing left
-  free. It excludes systematic bias from tilt, receiver position and sensitivity.
-- `hfAlongLine` marks a heading from bearings that gather along one axis: a two-ended
-  line, a few parallel lines, or lines crossing at a small angle. Unequal horizontal
-  sensitivities can turn it unseen, by up to 6.4° when one is 0.8 of the other, and
-  `errorDeg` does not include that. Where all bearings lie within 15° of each other along
-  the axis, `errorDeg` and `onceRoundDeg` are NaN.
