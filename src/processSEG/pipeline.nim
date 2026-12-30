@@ -199,6 +199,20 @@ type
     ## `flow[2].agc.windowMs = 300`. Accessing parameters for another kind raises
     ## `ValueError` in every build mode. Builders defer parameter validation to
     ## `compile`, except that `bandPassOp` validates its corners.
+    ##
+    ## - `factor` is the finite, unitless multiplier for `opScale`.
+    ## - `dB` is the finite gain in decibels for `opGainDb`.
+    ## - `clip` holds ordered, non-NaN amplitude limits in input sample units for `opClip`.
+    ## - `mute` holds the cutoff time by offset and a nonnegative taper in ms for either mute.
+    ## - `filter` selects the frequency response and trend removal for the zero-phase FFT filter.
+    ## - `iir` selects the Butterworth response, phase and trend removal for `opIir`.
+    ## - `agc` sets the centred window in ms and the target level for `opAgc`.
+    ## - `norm` sets the statistic, target and trace or panel scope for `opNormalize`.
+    ## - `gainCurve` sets the gain in dB over a time interval in ms for `opGainCurve`.
+    ## - `calibration` specifies the per-row conversion for `opCalibrate` and `opUncalibrate`.
+    ## - `geophone` sets the sensor table, per-trace selection, low cutoff in Hz and limit in dB.
+    ## - `decon` holds the predictive deconvolution design for `opDecon`.
+    ## - `whiten` sets the band edges in Hz, band count and AGC window in ms for `opWhiten`.
     case tag: OpKind
     of opDemean, opDetrend, opPolarity: discard
     of opScale: scaleFactor: float64
