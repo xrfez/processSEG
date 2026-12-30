@@ -10,7 +10,9 @@ type
     ## Window and search of `waveSteps`, in ms. All times and thresholds are finite.
     beforeMs*: float64 = 50      ## Window before the model time.
     afterMs*: float64 = 100      ## Window from the model time on.
-    maxStepMs*: float64 = 30     ## Largest step searched either way. An edge fit is inconclusive.
+    maxStepMs*: float64 = 30     ## Reach of the search either way, in whole samples. An edge fit is
+                                 ## inconclusive, so a step must be at least one sample smaller,
+                                 ## before the model times' fractions of a sample are added.
     places*: int = 2             ## Later live neighbours compared with each trace, in caller order.
     minLikeness*: float64 = 0.75 ## Below it the pair cannot be judged.
     margin*: float64 = 0.08      ## Required lead over the fit with the other polarity.
@@ -19,7 +21,8 @@ type
     soNone     ## No pair: line end, dead or masked row, missing model, or window off the trace.
     soStep     ## The two waves are alike and `stepMs` holds.
     soOpposite ## Alike upside down, as with reversed polarity or half a cycle.
-    soUnsure   ## Cannot judge: too little likeness, an edge fit, or ambiguous polarity.
+    soUnsure   ## Cannot judge: too little likeness, an edge fit, ambiguous polarity, or a
+               ## search that the samples end or start too close to cover.
 
   WaveStep* = object
     ## One trace's wave against a later trace in the gather. Defaults to no pair.
@@ -91,20 +94,19 @@ func modelCol(meta: ChunkMeta; row: int; modelMs: float64): float64 {.inline, ra
 
 func compareWaves[T: SampleType](a, b: openArray[T]; sa, sb, width, lag: int;
     p: WaveStepParams; other: int; roundoff, dt: float64): WaveStep {.raises: [].} =
-  let lo = max(-lag, -sb)
-  let hi = min(lag, b.len - width - sb)
-  let peaks = lagPeaks(a, b, sa, sb, width, lo, hi)
-  let opposite = peaks[1].likeness > peaks[0].likeness
-  let best = peaks[int(opposite)]
-  let next = peaks[int(not opposite)]
   result = WaveStep(other: other, outcome: soUnsure)
-  if best.lag > float64(lo) and best.lag < float64(hi) and
-      best.likeness >= p.minLikeness and best.likeness > next.likeness and
-      best.likeness - next.likeness >= p.margin:
-    result.likeness = min(1.0, best.likeness)
-    result.outcome = if opposite: soOpposite else: soStep
-    if not opposite:
-      result.stepMs = (best.lag + roundoff) * dt
+  # A cut lag range can hide the best fit, and a cycle away the wave still looks alike.
+  if sb >= lag and sb + width + lag <= b.len:
+    let peaks = lagPeaks(a, b, sa, sb, width, -lag, lag)
+    let opposite = peaks[1].likeness > peaks[0].likeness
+    let best = peaks[int(opposite)]
+    let next = peaks[int(not opposite)]
+    if abs(best.lag) < float64(lag) and best.likeness >= p.minLikeness and
+        best.likeness > next.likeness and best.likeness - next.likeness >= p.margin:
+      result.likeness = min(1.0, best.likeness)
+      result.outcome = if opposite: soOpposite else: soStep
+      if not opposite:
+        result.stepMs = (best.lag + roundoff) * dt
 
 proc waveSteps*[T: SampleType](b: RowBlock[T]; meta: ChunkMeta; modelMs: openArray[float64];
     order: openArray[int]; mask: openArray[bool]; params: WaveStepParams; dst: var seq[WaveStep]) =
@@ -118,7 +120,9 @@ proc waveSteps*[T: SampleType](b: RowBlock[T]; meta: ChunkMeta; modelMs: openArr
   ##
   ## Reuses `dst`, with `places` consecutive slots per block row. Each pair
   ## appears once, under its earlier row in `order`. The lag search uses whole
-  ## samples within `maxStepMs` and needs an interior peak.
+  ## samples within `maxStepMs` and needs an interior peak. A neighbour whose
+  ## samples do not reach `maxStepMs` past both ends of its window, as in a
+  ## block cut from a longer record, gives `soUnsure`.
   ##
   ## Raises `ValueError` for mismatched row counts, repeated or invalid rows in
   ## `order`, or invalid parameters. `places` and `afterMs` must be positive,
@@ -194,10 +198,13 @@ proc sortJumps(jumps: var openArray[StepJump]) {.raises: [].} =
 
 proc stepJumps*(picks: openArray[FirstBreakPick]; modelMs: openArray[float64];
     steps: openArray[WaveStep]; minConfidence = 0.5; minJumpMs = 12.0; dst: var seq[StepJump]) =
-  ## Lists pairs whose pick residuals step apart from the wave by at least
+  ## Lists pairs whose pick residuals step apart from the wave by more than
   ## `minJumpMs`, largest magnitude first. Both picks need at least
-  ## `minConfidence`. The pair alone cannot say which pick to move. With
-  ## adjacent pairs, a run of picks late together shows only at its two ends.
+  ## `minConfidence`. Only `soStep` pairs are listed, so a pair that cannot be
+  ## judged is absent. `modelMs` must be the array `steps` were measured about:
+  ## another model can give false jumps without an error. The pair alone cannot
+  ## say which pick to move. With adjacent pairs, a run of picks late together
+  ## shows only at its two ends.
   ## A positive jump means the second pick is later, or the first earlier,
   ## than the wave step supports.
   ##
@@ -221,6 +228,6 @@ proc stepJumps*(picks: openArray[FirstBreakPick]; modelMs: openArray[float64];
           raise newException(ValueError, "stepJumps: invalid partner row")
         if picks[r].confidence >= minConfidence and picks[q].confidence >= minConfidence:
           let jump = (picks[q].timeMs - modelMs[q]) - (picks[r].timeMs - modelMs[r]) - step.stepMs
-          if abs(jump) >= minJumpMs and abs(jump) < Inf:
+          if abs(jump) > minJumpMs and abs(jump) < Inf:
             dst.add StepJump(first: r, second: q, jumpMs: jump, likeness: step.likeness)
     sortJumps(dst)

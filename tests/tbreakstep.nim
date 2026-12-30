@@ -2,6 +2,9 @@
 ## edge, likeness or margin decisions changes the measured steps below.
 ## Bypassing argument checks, dropping residual terms or signed jumps, filtering
 ## just one pick, skipping the sort or allocating on reuse breaks the jump tests.
+## With `>=` for `>` in `stepJumps`, the 12 ms jump was listed. With the lags cut to the
+## samples at the end instead of refused, a true 20 ms step read `soOpposite` and a 24 ms one
+## -16 ms. Cut at the start, a true -20 ms step read `soOpposite`.
 
 import std/[assertions, math]
 import processSEG
@@ -102,10 +105,13 @@ proc main*() =
       WaveStep(other: 4, outcome: soStep, stepMs: 0),
       WaveStep(other: 5, outcome: soStep, stepMs: 0), WaveStep()]
     stepJumps(picks, model, pairs, dst = jumps)
-    doAssert jumps.len == 4, "inclusive confidence and jump thresholds, upright pairs only"
-    for i, expected in [-30.0, -16, 13, 12]:
+    doAssert jumps.len == 3, "inclusive confidence, jumps over 12 ms, upright pairs only"
+    for i, expected in [-30.0, -16, 13]:
       doAssert jumps[i].jumpMs == expected, "descending jump magnitude"
-    doAssert jumps[^1].likeness == 0.9
+    picks[1].timeMs = 14
+    stepJumps(picks, model, pairs, dst = jumps)
+    doAssert jumps.len == 4 and jumps[2].jumpMs == 14 and jumps[2].likeness == 0.9,
+      "14 ms is over the threshold"
     let allocated = allocsIn:
       stepJumps(picks, model, pairs, dst = jumps)
     doAssert allocated == 0, "ranking reuses output storage"
@@ -133,6 +139,30 @@ proc main*() =
     for v in rowBlock(silent.gather.data).row(1).mitems: v = 0
     silent.measure(steps)
     doAssert steps[0].outcome == soUnsure, "zero energy cannot judge"
+
+  block clippedSearch:
+    # A live end or a block start that cuts the lags hides the true step, while the wave
+    # one cycle or half a cycle away still fits within the lags that are left.
+    proc pairOutcome(col, live: int; period, stepMs, overtone: float64): WaveStep =
+      var s = scene[float32](2)
+      s.gather.numSamples[1] = FirstSample + live
+      let b = rowBlock(s.gather.data)
+      for r in 0..1:
+        let onset = float64(col) * s.dt + float64(r) * stepMs - 20
+        for v in b.row(r).mitems: v = 0
+        b.row(r).addOnset(s.dt, onset, 1000 / period, decayMs = 1000)
+        b.row(r).addOnset(s.dt, onset, 2000 / period, amp = overtone, decayMs = 1000)
+        s.model[r] = float64(col + FirstSample) * s.dt + s.gather.keys[r].t0Ms
+      s.measure(steps)
+      result = steps[0]
+    for (period, stepMs, overtone) in [(50.0, 20.0, 0.0), (40.0, 24.0, 0.5)]:
+      doAssert pairOutcome(130, Cols, period, stepMs, overtone).stepMs == stepMs
+      doAssert pairOutcome(130, 185, period, stepMs, overtone).outcome == soUnsure,
+        "lags cut at the end of the trace, true step " & $stepMs
+    doAssert pairOutcome(30, Cols, 60, -20, 0).outcome == soUnsure,
+      "lags cut at the start of the block"
+    doAssert pairOutcome(130, 195, 50, 20, 0).stepMs == 20, "the lags just fit before the end"
+    doAssert pairOutcome(40, Cols, 60, -20, 0).stepMs == -20, "the lags just fit at the start"
 
   block equalPolarityFits:
     let s = scene[float64](2)
