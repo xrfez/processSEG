@@ -194,13 +194,13 @@ proc main*() =
     discard line.readTracesInto(span, samples, failed)
     let raw = samples.clone
     let meta = chunkMeta(line, span, failed)
-    var positions = newSeq[float64](span.len)
-    for r in 0..<span.len: positions[r] = meta.keys(r).rcvX
+    var places = newSeq[float64](span.len)
+    for r in 0..<span.len: places[r] = round((meta.keys(r).rcvX - meta.keys(0).rcvX) / 2)
     let cut = fanCut(1000, 1500, 80)
     let p = initDipPlan(float32, cut, meta.dtMs, 2, samples.shape[1], span.len)
     var ws = initWorkspace()
     ws.reserve(p)
-    let ev: DipEvidence = p.filterDips(rowBlock(samples), meta, positions, span.len, ws)
+    let ev: DipEvidence = p.filterDips(rowBlock(samples), meta, places, span.len, ws)
     doAssert ev.filtered == span.len and ev.empty == 0
     doAssert maxAbsDiff(samples, raw) > 0
     line.close()

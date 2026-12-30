@@ -7,6 +7,7 @@
 ## Without the carried-pick export, CarryParams was undeclared.
 ## With the correlation kernel exposed, the lagPeaks exclusion assertion failed.
 ## Without the dip filter export, DipPlan was undeclared.
+## The old dip filter rejected the named places argument.
 
 import std/assertions
 {.warning[UnusedImport]: off.}
@@ -71,5 +72,7 @@ proc main*() =
     ws.reserve(p)
     doAssert ws.fits(p.workspaceSize) and aliasHz(300, 25) == 6
     doAssert declared(filterDips) and declared(DipEvidence)
+    doAssert compiles(p.filterDips(RowBlock[float32](), ChunkMeta(), places = [1.0],
+      gatherTraces = 1, ws = ws))
 
 when isMainModule: main()
