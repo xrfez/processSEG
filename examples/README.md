@@ -140,3 +140,14 @@ Append `--no-statics` or `--no-gain` to compare the output with that step disabl
 Use another output prefix to preserve the earlier result. A trace without a usable
 first-break pick is left without a top mute and counted. The program exits 3 for
 another kind of input, 2 for bad usage, and 1 for read or processing errors.
+
+Omitting the CSV scans the line. That scan uses the same gain, statics, mute and
+stretch as the stack, and it keeps a pick only where at least half the gathered
+traces, and at least 8, can be judged. The report says doubtful when a place has
+one pick or the highest counted semblance is below one half. Give a velocity
+file; do not treat a doubtful scan as a result. The program is for one straight
+line: it prints the largest midpoint distance from that line and stops above a
+tenth of the line's bins. A SEG-Y header that says feet, when the SPS files do
+not, is refused. The
+PNG averages the samples in each pixel and is replaced only after the whole file
+is written.

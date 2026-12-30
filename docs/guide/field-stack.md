@@ -175,21 +175,22 @@ add `import picture` to the program, and end it with
 
 Download and check the archive using the [Line 001 instructions](../proof.md#reproduce-the-run).
 Build from the checkout root, then run with the S, R and X files in that order.
-This command uses the 2,200 m/s comparison velocity for the picture. Omit the CSV
-argument to scan the line for velocities.
+The picture is the automatic scan. The scan is judged with the same gain, mute
+and stretch as the stack. If the report says doubtful, supply a velocity file
+instead of using that scan. A constant 2,200 m/s file is the comparison on the
+proof page. The picture averages the samples that fall in each pixel.
 
 ```sh
 nim c -d:release --path:src --out:bin/linestack examples/linestack.nim
 line=exampleFiles/line001
-printf 'cdp,tMs,vrms\n1,0,2200\n' > "$line/velocities.csv"
 ./bin/linestack "$line/Line_001.sgy" "$line/Line_001.SPS" "$line/Line_001.RPS" \
-  "$line/Line_001.XPS" "$line/stack" "$line/velocities.csv"
+  "$line/Line_001.XPS" "$line/stack"
 ```
 
 The first output is `stack.sgy`, the second is `stack.png`. The numbers across the
 picture are CDP bins and down the side are two-way times in milliseconds.
 
-![Line 001 at a constant RMS velocity of 2,200 m/s](../images/line001-stack.png)
+![Line 001 automatic scan](../images/line001-stack.png)
 
 See [the measured stack](../proof.md#stacking-line-001) for the header checks and
 the gain, velocity and statics comparisons.
