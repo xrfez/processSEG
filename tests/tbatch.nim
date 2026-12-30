@@ -31,8 +31,11 @@
 ## `longer_dead_trace` failed when deconvolution held dead traces to the block's length.
 ## `longer_trace_without_interval` failed without the interval check before the flow.
 ## The line stack test failed with the mean midpoint request ignored, always on,
-## or applied to grid bins.
+## or applied to grid bins. The old calls of `finishBruteStack` failed with
+## `meanMidpoints` ahead of `norm`. It did not compile with a template `s` in the
+## decode worker, because of the `var s` in utils/callervar.nim.
 
+# nimtest: separate: bruteStack must first be instantiated in utils/callervar.nim
 import std/[assertions, math, options, os, random, sequtils, strutils]
 import processSEG
 import parseSEG/io/diskio
@@ -40,7 +43,7 @@ from parseSEG/model/traceindex import mindex # the tests corrupt the index
 from parseSEG import SurveyGeometry, addReceiver, addSource, applySurvey
 import parseSEG/segy/[samples as segysamples, textheader, binheader,
   traceheader, writer as segywriter]
-import utils/[demo, synth]
+import utils/[callervar, demo, synth]
 
 proc main*() =
   const
@@ -342,8 +345,18 @@ proc main*() =
     acc.bruteStackInto(f, 0..0, bins, vel)
     acc.bruteStackInto(f, [1, 2], bins, vel)
     var forMeans = acc
+    block old_calls_still_compile:
+      var a = acc
+      var b = acc
+      var c = acc
+      var d = acc
+      discard a.finishBruteStack(bins, fnNone)
+      discard finishBruteStack(b, bins, norm = fnNone)
+      discard finishBruteStack(acc = c, binning = bins)
+      doAssert d.finishBruteStack(bins, fnNone, true).stackKeys(0).cmpX == 104
     let baseline = acc.finishBruteStack(bins)
     doAssert baseline.binTraces == @[2'i32, 0]
+    doAssert stackBesideOwnS(f, bins, vel).binTraces == baseline.binTraces
     doAssert baseline.cmpX[0] == 104 and baseline.cmpY[0] == 206
     let stackPath = dir / "line-positions-stack.sgy"
     let legacyPath = dir / "line-positions-legacy.sgy"
@@ -399,7 +412,7 @@ proc main*() =
       acc.bruteStackInto(f, list, bins, vel, opts, edits)
     else:
       acc.bruteStackInto(f, 0..<f.len, bins, vel, opts, edits)
-    result = acc.finishBruteStack(bins, opts.norm)
+    result = acc.finishBruteStack(bins, opts.norm, opts.meanMidpoints)
 
   proc sameBits(a, b: StackResult[float32]): bool =
     result = a.data.shape == b.data.shape and a.fold == b.fold and

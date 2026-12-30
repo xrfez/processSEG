@@ -127,7 +127,9 @@ type
                                ## columns, one per bin it met last (8 MiB;
                                ## 0: one column). A bin’s column is reused while
                                ## it is cached. Cache size leaves results unchanged.
-    meanMidpoints*: bool ## Use mean midpoints as the output positions of line bins.
+    meanMidpoints*: bool ## Use mean midpoints as the output positions of line
+                           ## bins. `bruteStack` reads it; `bruteStackInto` ignores
+                           ## it: pass `meanMidpoints` to `finishBruteStack`.
 
   TraceCorrection* = object
     ## One entry per selected trace. Polarity and whole-sample shift are applied
@@ -324,7 +326,7 @@ proc correctChunk[T](worker: int, samples: ptr UncheckedArray[T], rows, cols: in
   # is zeroed there, so the consumer finds no live span in it. Nothing here
   # touches the stack: the consumer adds the rows, in chunk order.
   let job = cast[ptr Job[T]](user)
-  template s: untyped = job.states[worker]
+  let s = addr job.states[worker]
   if s.failed or rows == 0 or job.samples == 0: return
   try:
     if traces.keysAt(0).intervalUs != job.intervalUs:
@@ -365,7 +367,7 @@ proc correctChunk[T](worker: int, samples: ptr UncheckedArray[T], rows, cols: in
       if job.stackable(k, bin, s.staticsMs[r]):
         var sloth: ptr UncheckedArray[float64]
         {.cast(gcsafe).}:
-          sloth = slothOf(job, s, bin)
+          sloth = slothOf(job, s[], bin)
         discard nmoSlothInto(b.row(r, meta.liveSamples(r, n)),
           meta.sampleTimeMs(r, 0), s.row, job.startMs, job.dtMs, k.offset,
           sloth.toOpenArray(0, job.samples - 1), job.nmo)
@@ -373,7 +375,7 @@ proc correctChunk[T](worker: int, samples: ptr UncheckedArray[T], rows, cols: in
       else:
         zeroMem(dst, job.samples * sizeof(T))
   except CatchableError as e:
-    job.note(s, e.msg)
+    job.note(s[], e.msg)
 
 proc stackChunk[T](acc: var StackAccumulator[T], c: PrefetchChunk[T],
     binning: Binning, dtMs: float64): bool =
@@ -611,13 +613,14 @@ proc bruteStackInto*[T](acc: var StackAccumulator[T], f: SeismicFile,
   runStack(acc, f, TraceSel(span: traces), binning, velocity, opts, corrections, progress)
 
 proc finishBruteStack*[T](acc: var StackAccumulator[T], binning: Binning,
-    meanMidpoints: bool, norm = fnFold): StackResult[T] =
+    norm = fnFold, meanMidpoints = false): StackResult[T] =
   ## Applies `norm` once across all accumulated files, allocates per-bin
   ## metadata and moves the tensors into the result. Resets `acc` for a new
   ## stack. Pass the binning used for every file. Raises `ValueError` for a
-  ## different bin count. With `meanMidpoints` enabled, `stackKeys` and
-  ## `writeStack` use the mean midpoint of the traces stacked into each line
-  ## bin as its position. The mean of an empty bin is unknown.
+  ## different bin count. Line bins use their centres as output positions; with
+  ## `meanMidpoints` enabled, `stackKeys` and `writeStack` use the mean midpoint
+  ## of the traces stacked into each line bin. The mean of an empty bin is
+  ## unknown (NaN), which `writeStack` writes as CDP X/Y 0, 0.
   if acc.bins != binning.len:
     raise newException(ValueError, "finishBruteStack: bin count differs")
   result = StackResult[T](binning: binning, dtMs: acc.dtMs, intervalUs: acc.intervalUs,
@@ -632,12 +635,6 @@ proc finishBruteStack*[T](acc: var StackAccumulator[T], binning: Binning,
     result.cmpY[bin] = acc.cmpYAt(bin)
   acc.finishInto(result.data, result.fold, norm)
   acc = default(StackAccumulator[T])
-
-proc finishBruteStack*[T](acc: var StackAccumulator[T], binning: Binning,
-    norm = fnFold): StackResult[T] =
-  ## Finishes the stack as the other overload does, using bin centres as the
-  ## output positions of line bins.
-  result = acc.finishBruteStack(binning, false, norm)
 
 proc bruteStack*(f: SeismicFile, T: typedesc[SampleType], traces: Slice[int],
     binning: Binning, velocity: VelocityField, opts = initBruteStackOptions(),
@@ -659,7 +656,7 @@ proc bruteStack*(f: SeismicFile, T: typedesc[SampleType], traces: Slice[int],
   ## and `SegCancelledError` when `progress` cancels.
   var acc: StackAccumulator[T]
   acc.bruteStackInto(f, traces, binning, velocity, opts, progress = progress)
-  result = acc.finishBruteStack(binning, opts.meanMidpoints, opts.norm)
+  result = acc.finishBruteStack(binning, opts.norm, opts.meanMidpoints)
 
 proc bruteStack*(f: SeismicFile, T: typedesc[SampleType], traces: Slice[int],
     binning: Binning, velocity: VelocityFunction,
@@ -668,7 +665,7 @@ proc bruteStack*(f: SeismicFile, T: typedesc[SampleType], traces: Slice[int],
   ## form.
   var acc: StackAccumulator[T]
   acc.bruteStackInto(f, traces, binning, velocity, opts, progress = progress)
-  result = acc.finishBruteStack(binning, opts.meanMidpoints, opts.norm)
+  result = acc.finishBruteStack(binning, opts.norm, opts.meanMidpoints)
 
 proc bruteStack*(f: SeismicFile, T: typedesc[SampleType],
     traces: openArray[int], binning: Binning, velocity: VelocityField,
@@ -679,7 +676,7 @@ proc bruteStack*(f: SeismicFile, T: typedesc[SampleType],
   ## list positions. The list is copied. Otherwise as the range form.
   var acc: StackAccumulator[T]
   acc.bruteStackInto(f, traces, binning, velocity, opts, progress = progress)
-  result = acc.finishBruteStack(binning, opts.meanMidpoints, opts.norm)
+  result = acc.finishBruteStack(binning, opts.norm, opts.meanMidpoints)
 
 proc bruteStack*(f: SeismicFile, T: typedesc[SampleType],
     traces: openArray[int], binning: Binning, velocity: VelocityFunction,
@@ -688,7 +685,7 @@ proc bruteStack*(f: SeismicFile, T: typedesc[SampleType],
   ## other list form.
   var acc: StackAccumulator[T]
   acc.bruteStackInto(f, traces, binning, velocity, opts, progress = progress)
-  result = acc.finishBruteStack(binning, opts.meanMidpoints, opts.norm)
+  result = acc.finishBruteStack(binning, opts.norm, opts.meanMidpoints)
 
 proc bruteStack*(f: SeismicFile, T: typedesc[SampleType], binning: Binning,
     velocity: VelocityField, opts = initBruteStackOptions(),

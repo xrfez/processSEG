@@ -37,6 +37,24 @@ proc main*() =
     let edge = fitLineBinning([0.0, 0.5], [0.0, 0], 1)
     doAssert edge.binning.binAt(0.5, 0) == 1
 
+  block fit_far_from_the_origin:
+    # 2 m of line with 2 cm steps and 5 mm to either side: the scatter is
+    # tiny beside coordinates of 6e6 m.
+    proc fitAt(origin: float64): LineFit =
+      var x, y: array[101, float64]
+      for i in 0..<x.len:
+        let along = 0.02 * float64(i)
+        let across = if i mod 4 in [1, 2]: 0.005 else: -0.005
+        x[i] = origin + 0.6 * along + 0.8 * across
+        y[i] = origin + 0.8 * along - 0.6 * across
+      fitLineBinning(x, y, 0.02)
+    let near0 = fitAt(0)
+    let far = fitAt(6e6)
+    doAssert near0.kind == lfFitted and far.kind == lfFitted
+    doAssert abs(far.binning.azimuthDeg - near0.binning.azimuthDeg) < 1e-4, "far azimuth"
+    doAssert abs(far.medianOffLine - near0.medianOffLine) < 1e-6, "far median"
+    doAssert abs(far.maxOffLine - near0.maxOffLine) < 1e-6, "far maximum"
+
   block fit_gentle_bend:
     var x, y: array[91, float64]
     x[0] = 650_000
