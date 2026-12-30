@@ -100,6 +100,7 @@ import std/[algorithm, math]
 import parseSEG
 import ../core/[rows, types]
 import ./firstbreak
+from ./breakstep import lagSums
 
 type
   RefractionModel* = enum
@@ -450,12 +451,7 @@ proc lagOf[T](a, b: ptr UncheckedArray[T], na, nb, sa, sb, m, maxLag: int): (flo
     let s2 = sb + lag
     if sa < 0 or s2 < 0 or sa + m > na or s2 + m > nb: continue
     var xy, xx, yy = 0.0
-    for k in 0 ..< m:
-      let x = float64(a[sa + k])
-      let y = float64(b[s2 + k])
-      xy += x * y
-      xx += x * x
-      yy += y * y
+    lagSums(a, b, sa, s2, m, xy, xx, yy, 1)
     if xx <= 0 or yy <= 0: continue
     let c = xy / sqrt(xx * yy)
     if c > best:
