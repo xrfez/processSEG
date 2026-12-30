@@ -492,74 +492,70 @@ not be judged.
 
 ### Carry one pick along the line
 
-Give `carryPicks` one pick to find that wave along the receiver line. A click supplies
-one reference window. For a drag, pass the points as given picks if you want to see each
-one alongside the carry from its neighbour. Use NaN for rows without a given pick and
-`-1` in the order at a gap. Each comparison uses the picked trace's 30 ms before and
-10 ms after the pick. The model's times (`modelMs`, one per trace) give the expected step
-from trace to trace, and the search runs within `maxStepMs` of it. Without a model (an
-empty `modelMs`), the carry projects the last carried step instead, and fewer traces get a
-time: on the public vibrator line below, the share with a time falls from 75% to 61% at
-20 places and from 64% to 45% at 50 places. For the other ten picks it falls from 69% to 61%
-and from 47% to 34%.
+`carryPicks` finds a pick's wave along the receiver line. Put NaN in `givenMs` where there is
+no pick, `-1` in `order` at a gap, and one time per trace in `modelMs` (or leave it empty:
+fewer traces then get a time, and `firstStepMs` must exceed the first step).
+
+**The window must end on the peak of the wave's first big swing or up to 10 ms after it.** A
+small swing ahead of the big one does not count. Pick on the first movement: use the defaults.
+On the peak: `afterMs: 10`. A longer wave needs more: 25 for one of 40 ms picked on its
+first movement. Wider spacing needs a larger reach, `maxStepMs`.
 
 ```nim
-import std/math
 import parseSEG, processSEG
 
-const
-  dt = 2.0
-  cols = 180
-let model = [140.0, 144.0, 148.0]
-let times = [140.0, 146.0, 148.0]
-var keys = [initTraceKeys(), initTraceKeys(), initTraceKeys()]
-var samples = zeros[float32](keys.len, cols)
-let b = rowBlock(samples)
-for row in 0..keys.high:
-  keys[row].t0Ms = 0
-  keys[row].intervalUs = dt * 1000
-  keys[row].status = tsLive
-  b.row(row).addRicker(dt, times[row], 18)
-let counts = [cols, cols, cols]
-let meta = initChunkMeta(rowsOf(keys, counts), dt)
+func carryEnd(carried: openArray[CarriedPick]; order: openArray[int]; pick, dir: int;
+    p: CarryParams): tuple[at, last: int; stopped: bool] =
+  ## For the given pick at place `pick`, towards `dir` (-1 or 1): the last place visited and
+  ## the last with a time, and whether `maxSkipped` ended the carry.
+  result = (at: pick, last: pick, stopped: false)
+  var i = pick + dir
+  while i in 0..order.high and order[i] != -1 and carried[order[i]].outcome != coNone:
+    result.at = i
+    if carried[order[i]].outcome == coCarried: result.last = i
+    i += dir
+  result.stopped = abs(result.at - result.last) > p.maxSkipped
+
+var keys: array[6, TraceKeys]
+var samples = zeros[float32](6, 180)
+for row, key in keys.mpairs:
+  key = initTraceKeys()
+  (key.t0Ms, key.intervalUs, key.status) = (0.0, 2000.0, tsLive)
+  # The wave turns upside down from the fourth trace on.
+  rowBlock(samples).row(row).addRicker(2, 140 + 4 * row.float64, 30,
+    amp = if row < 3: 1.0 else: -1.0)
+let meta = initChunkMeta(rowsOf(keys, [180, 180, 180, 180, 180, 180]), 2)
+let order = [0, 1, 2, 3, 4, 5]
 var carried: seq[CarriedPick]
 var runs: seq[CarryRun]
-carryPicks(b, meta, [NaN, 146.0, NaN], model, [0, 1, 2], [true, true, true],
-  CarryParams(), carried, runs)
-doAssert carried[1].outcome == coGiven
-doAssert carried[0].outcome == coCarried and carried[0].timeMs == 140
-doAssert carried[2].outcome == coCarried and carried[2].timeMs == 148
+let p = CarryParams(afterMs: 10, maxSkipped: 1) # the pick is on the peak
+carryPicks(rowBlock(samples), meta, [140.0, NaN, NaN, NaN, NaN, NaN],
+  [140.0, 144, 148, 152, 156, 160], order, [true, true, true, true, true, true], p,
+  carried, runs)
+let ended = carryEnd(carried, order, 0, 1, p)
+doAssert ended.stopped and ended.last == 2 # ask for the next pick at order[3]
 ```
 
-`coGiven` keeps the user's time. `coCarried` gives a time with its source row and
-likeness. `coUnlike` means the wave couldn't be judged: its likeness is below
-`minLikeness`, or an upright fit is on the search edge. `coOpposite` means the windows
-are alike upside down. It also requires `minLikeness`. A reversed fit on the edge is
-still `coOpposite` when that likeness is met; a weaker one is `coUnlike`. `coDead`
-covers dead, failed or masked traces and windows outside the usable samples or without
-energy. `coNone` means the trace was omitted or the carry never reached it.
+A carry that did not stop met the line's end, a gap or `places`. With several picks, ask for
+one where traces have no time. Where two carries meet, a trace keeps the nearer pick's time
+and shows the other in `otherMs`; the run's `disagreeMs` says how far they differ.
+`coOpposite` is alike upside down, `coDead` unusable, `coNone` not reached and `coUnlike`
+not judged: a likeness below `minLikeness` is too weak, one at or above it a fit at the
+search's edge, where a larger `maxStepMs` may help.
 
-`maxStepMs` (10 ms by default) is the search either side of the expected time, in whole
-samples. An upright fit on the edge of the search gives no time, so the largest step found
-is one sample less, counted from the expected time rounded to a sample: 8 ms at 2 ms
-sampling, but only 4 ms at 4 ms. At 4 ms use `maxStepMs: 12`. On the public line thinned to
-4 ms, that brought the share with a time at 20 places from 63% and 51% back to 73% and 69%
-(75% and 69% at 2 ms). `firstStepMs` (30 ms by default) is the reach of the first step
-from the pick when the model gives no step for it. That reach must exceed the step between
-stations: on a synthetic 67 m line at 1,800 m/s the first step is 37 ms, beyond the default,
-and no trace gets a time.
+Measured on 12 hand-timed records of one
+[public vibrator line](https://zenodo.org/records/25550039) (25 m, 2 ms, a 20 to 24 ms
+period), and thinned to 75 m. Traces with a time 10 and 20 places from the pick:
 
-If two carries meet, the row shows the nearer pick's time and the other in
-`otherMs`. For example, “these two picks differ by 22 ms along the run” reports
-`disagreeMs`. The offset stays visible at the rows where both carries reached,
-each with its own time. A run without overlap gives NaN for the disagreement.
+| Pick and window (ms before + after) | 25 m, reach 20 | 75 m, reach 10 | 75 m, reach 20 |
+|---|---|---|---|
+| First movement, 20 + 20 (defaults) | 75%, 81% | | |
+| Peak, 30 + 10 | 75%, 81% | 54%, 35% | 78%, 70% |
+| Peak, 30 + 20 | 64%, 49% | | |
 
-On one public vibrator line at 25 m spacing and 2 ms sampling, the first ten
-places from a pick gave these rates among carried times, with likeness allowed
-with `minLikeness` at 0.6. Use likeness to rank the matches. The default `minLikeness` is
-0.75: at the defaults a carry gives a time only at 0.75 and above, so of the table only the
-top half of the 0.70 row and the rows above it are in use.
-[Public line data](https://zenodo.org/records/25550039).
+Likeness ranks the matches and is no error estimate. These are the times in the first ten
+places, peak pick, 30 + 10, `maxStepMs: 10`, `minLikeness: 0.6` (the default 0.75 gives none
+below that). The top row also holds for a first-movement pick with 30 + 20 and reach 20.
 
 | Likeness | Within 6 ms of the hand time | More than 12 ms from it |
 |---|---:|---:|
@@ -568,10 +564,7 @@ top half of the 0.70 row and the rows above it are in use.
 | 0.70 to below 0.80 | 75% | 15% |
 | 0.60 to below 0.70 | 67% | 21% |
 
-A pick on the next peak can slide back to the first peak on some traces.
-
-The defaults were chosen on that one line only: 25 m spacing, a 20 to 24 ms period and 2 ms
-sampling. They may not fit a wide node line.
+Known weakness: a pick on the next peak can slide back to the first peak on some traces.
 
 ## A refraction fit per shot
 

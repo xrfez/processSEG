@@ -9,7 +9,10 @@
   traces. Line stacks use bin centres by default.
 - `carryPicks` finds the wave at a user's pick along a caller-ordered gather and gives
   its likeness, source and carried time where the samples support one. It keeps the
-  given times and shows both carries and their disagreement where two picks meet.
+  given times and shows both carries and their disagreement where two picks meet. Its defaults suit
+  a pick on the first movement; use `afterMs: 10` for one on the peak. An unjudged
+  (`coUnlike`) trace carries its likeness: at or above `minLikeness` the fit lay at the
+  search's edge.
 - `filterDips` removes ground roll and other slow arrivals from one whole shot gather by
   their velocity (`fanCut`, `initDipPlan`). Give each trace's station or channel number and
   the metres one step of that number means. Numbers that step by two or more are refused,
