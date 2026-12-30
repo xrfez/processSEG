@@ -9,7 +9,8 @@ for the viewer's side.
 
 In a flow, AGC and normalization set the level, so `plan.amplitudeUnits` reports
 `paRelative` for either normalization scope and with or without calibration. Whitening
-also sets the level. Any change to calibrated amplitudes gives `paRelative`.
+also sets the level. A scale, gain, clip, gain curve or deconvolution of calibrated
+amplitudes gives `paRelative` too.
 
 ## Fixed gain, normalization and AGC
 

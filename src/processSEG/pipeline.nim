@@ -130,10 +130,12 @@ type
   PlanAmplitude* = enum
     ## What a plan's output amplitudes are (`amplitudeUnits`), for input in
     ## recorded values.
-    paRecorded = "recorded" ## In recorded units, with no calibration in effect or level-setting op.
+    paRecorded = "recorded" ## No calibration in effect and no op that sets the level. A scale,
+                              ## gain, clip, gain curve or deconvolution may have changed the values.
     paCalibrated = "calibrated" ## In the per-row units of the calibration (`resolveInto`).
-    paRelative = "relative" ## After an op that sets the level (AGC, normalization,
-                              ## whitening) or a change to calibrated amplitudes.
+    paRelative = "relative" ## After an op that sets the level (AGC, normalization, whitening), or
+                              ## a scale, gain, clip, gain curve or deconvolution of calibrated
+                              ## amplitudes.
 
   ClipParams* = object
     ## The limits of an `opClip`.
@@ -710,10 +712,12 @@ func dtMs*[T](plan: PipelinePlan[T]): float64 {.inline, raises: [].} =
   plan.dtMs
 
 func amplitudeUnits*[T](plan: PipelinePlan[T]): PlanAmplitude {.inline, raises: [].} =
-  ## Returns `paRelative` after an op that sets the level (AGC, normalization,
-  ## whitening) or any change to calibrated amplitudes. Otherwise returns
-  ## `paCalibrated` while a calibration is in effect (label each row with
-  ## `resolveInto`'s unit) and `paRecorded` for recorded units.
+  ## What the output amplitudes are for input in recorded values. Returns
+  ## `paRelative` after an op that sets the level (AGC, normalization,
+  ## whitening) or a scale, gain, clip, gain curve or deconvolution of
+  ## calibrated amplitudes. Otherwise returns `paCalibrated` while a
+  ## calibration is in effect (label each row with `resolveInto`'s unit), and
+  ## `paRecorded` without one.
   plan.units
 
 func samples*[T](plan: PipelinePlan[T]): int {.inline, raises: [].} =

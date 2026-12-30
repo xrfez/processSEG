@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- `amplitudeUnits` now gives `paRelative` for flows with AGC or normalization,
-  including flows without calibration. Viewers that use it for the amplitude axis
+- `amplitudeUnits` now also gives `paRelative` for AGC or normalization without a
+  calibration in effect. Viewers that use it for the amplitude axis
   show "relative" for those flows. Flow results are unchanged.
 
 ## 0.27.0

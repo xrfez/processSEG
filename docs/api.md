@@ -6017,10 +6017,12 @@ The kind of an `Op`.
 
 ```nim fragment
 PlanAmplitude = enum
-  paRecorded = "recorded",  ## In recorded units, with no calibration in effect or level-setting op.
+  paRecorded = "recorded", ## No calibration in effect and no op that sets the level. A scale,
+                            ## gain, clip, gain curve or deconvolution may have changed the values.
   paCalibrated = "calibrated", ## In the per-row units of the calibration (`resolveInto`).
-  paRelative = "relative" ## After an op that sets the level (AGC, normalization,
-                          ## whitening) or a change to calibrated amplitudes.
+  paRelative = "relative" ## After an op that sets the level (AGC, normalization, whitening), or
+                          ## a scale, gain, clip, gain curve or deconvolution of calibrated
+                          ## amplitudes.
 ```
 
 What a plan's output amplitudes are (`amplitudeUnits`), for input in recorded values.
@@ -6821,7 +6823,7 @@ Raises nothing.
 func amplitudeUnits[T](plan: PipelinePlan[T]): PlanAmplitude
 ```
 
-Returns `paRelative` after an op that sets the level (AGC, normalization, whitening) or any change to calibrated amplitudes. Otherwise returns `paCalibrated` while a calibration is in effect (label each row with `resolveInto`'s unit) and `paRecorded` for recorded units.
+What the output amplitudes are for input in recorded values. Returns `paRelative` after an op that sets the level (AGC, normalization, whitening) or a scale, gain, clip, gain curve or deconvolution of calibrated amplitudes. Otherwise returns `paCalibrated` while a calibration is in effect (label each row with `resolveInto`'s unit), and `paRecorded` without one.
 
 Raises nothing.
 

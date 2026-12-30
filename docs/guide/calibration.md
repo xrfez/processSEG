@@ -19,8 +19,9 @@ hydrophone and three geophones, so the factor differs by component within a unit
 them is a pressure sensor ([the worked example](#rules-which-rows-get-which-factor)). Most
 files need none of this.
 
-The `scales` argument is optional. For a pipeline without calibration ops, the presence
-of a file-scale column has no effect on the processing steps or sample values.
+Nothing changes for code that does not calibrate. The `scales` argument of `initChunkMeta`
+is optional. For a pipeline without calibration ops, the presence of a file-scale column has
+no effect on the processing steps or sample values.
 
 Calibrate before anything that changes amplitudes: gain, AGC, normalization, statistics and
 QC then see physical values ([pipelines](#in-a-pipeline) below).
@@ -260,8 +261,8 @@ doAssert spread.rows == 1
 `calibrateOp(cal)` converts in a flow; `compile` refuses it after any op that changes
 amplitudes (scale, gain, clip, AGC, normalization, gain curve, deconvolution, whitening), so
 everything after it sees physical values. For the output label, `plan.amplitudeUnits`
-gives `paRelative` if AGC, normalization or whitening sets the level, or if an op
-changes calibrated amplitudes. Otherwise it gives `paCalibrated` (the per-row units
+gives `paRelative` if AGC, normalization or whitening sets the level, or if a scale,
+gain, clip, gain curve or deconvolution follows the calibration. Otherwise it gives `paCalibrated` (the per-row units
 of `resolveInto`) when a calibration is in effect and `paRecorded` for recorded units.
 
 ```nim
