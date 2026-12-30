@@ -200,7 +200,8 @@ band-passed, with or without a search window.
 
 **Choosing by the record's line.** `chooseByLine(meta, picks, earlier, mask, params)` fits a
 line with the doubtful traces on their later times and one with them on their earlier times,
-and gives each its time on the line it takes ([the rule](../api.md#choosebyline)). Call it on
+and gives each its time on the line it takes, if that lies within 12 ms of it
+([the rule](../api.md#choosebyline)). A trace where the line has no time stays doubtful. Call it on
 one record, after each `pickInto` with `earlier` and before `fitBreakLine`. Its `verdict` is
 one of four:
 
@@ -229,7 +230,7 @@ in %, and the line's median error at the far trace:
 It can be wrong, with confidence, when the noise lines up and only its line is good. In these
 records, whose breaks lie on a perfect line, at 1, 2 and 4 ms, band-passed and not, it added
 wrong picks only band-passed at 1 ms, up to 20 points. With breaks that scatter by 6 ms (sigma)
-and noise lined up on half the traces, it also did band-passed at 2 and 4 ms, by about 10
+and noise lined up on half the traces, it also did band-passed at 2 and 4 ms, by 11 and 5
 points. It can also be wrong when the user prefers the noise's line, and with a first arrival
 near the noise (a tenth of it: up to 35 % wrong with a burst on all). A second call may judge
 traces the first left; where lines compete the result can depend on the order of the rows.
@@ -446,12 +447,18 @@ against absolute header offsets. The mask selects the traces whose picks can
 influence the fit. Exclude dead and failed rows. A doubtful pick has confidence 0
 and does not count: call `chooseByLine` first ([First breaks](#first-breaks)).
 The result gives the trimmed picks and the fitted line. Use `trimmed.trusted` to check for a usable
-model, and require a finite model time at each row before using it.
+model, and require a finite model time at each row before using it. The time is NaN at offsets
+before the first pick the line kept, and in 500 m bands where it dropped most confident picks: a
+slow layer near the shot whose picks the line does not hold gets no time, not a guess. Search a row
+without a time as if there were no line, without the window beside it. Between and beyond the picks
+kept, the times are the line's.
 A single segment has `v2 = NaN` and `crossover = Inf`.
 
 `trimmedModel` starts from the closer half of the confident picks to a robust
 straight line and keeps picks within `max(12 ms, 3 σ)` of the fit, for up to
-five rounds. A start that drops the first segment can be retried. The fitted
+five rounds. When that drops most confident picks within 500 m, it starts once
+more from all confident picks, and takes that trim if it holds more of the
+spread. Else a start that dropped the first segment can be retried. The fitted
 bend needs at least fifteen retained picks past the crossover. To keep the
 bend, either the robust residual sigma drops below 0.9 of the straight line's
 by at least 0.5 ms, or at least fifteen more confident picks fall within the

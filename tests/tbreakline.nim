@@ -18,10 +18,15 @@
 ## preference, the trust in the later line, the trim's cut and the confidence
 ## above 0 of the time taken. With the competing verdict
 ## removed, noise lined up on a part of the traces is chosen.
-
-## Seen fail: dropping the near picks while publishing the extrapolated line
-## made `three_velocities_near_the_shot` miss the first break.
 ##
+## Seen fail: dropping the near picks while publishing the extrapolated line
+## made `three_velocities_near_the_shot` miss the first break, and a second start
+## that never won left its near rows without a time. Near picks that weigh
+## less than far ones, or no restart after a second start that lost, left
+## `short_spread_with_wild_picks` without a line. Times before the first pick kept
+## were a guess up to 125 m long in `no_time_without_a_near_pick`. An untrusted fit
+## without a time per row raised in `untrusted_fit_goes_to_noise_qc`. A cutoff that
+## follows sigma, or samples, failed `automatic_choice_has_one_cutoff`.
 import std/[assertions, math, random]
 import parseSEG, processSEG
 import utils/[allocs, synth]
@@ -98,6 +103,9 @@ proc reference(meta: ChunkMeta; picks: seq[FirstBreakPick]; mask: seq[bool]): Re
   result.trimmed = trimmedModel(offs, pm, cf, fn)
   result.fit = last
   result.fit.modelMs = result.trimmed.model
+  if not result.trimmed.trusted:
+    result.fit.modelMs = @[]
+    for i in 0..<n: result.fit.modelMs.add NaN
   result.masks = masks
   result.models = models
 
@@ -134,6 +142,10 @@ func sameBits(a, b: seq[float64]): bool =
   if result:
     for i in 0..<a.len:
       result = result and sameBits(a[i], b[i])
+
+func allNan(xs: seq[float64]; count: int): bool =
+  result = xs.len == count
+  for x in xs: result = result and x.isNaN
 
 proc fitFromWorker(meta: ChunkMeta; picks: openArray[FirstBreakPick];
     mask: openArray[bool]): Trimmed {.gcsafe.} =
@@ -298,7 +310,7 @@ proc main*() =
       let (tr, fit) = check(meta, d.picks, d.mask, "trace count " & $n)
       doAssert tr.kept.len == n and tr.used == n
       if n < MinTrimmedPicks:
-        doAssert not tr.trusted and fit.modelMs.len == 0
+        doAssert not tr.trusted and allNan(fit.modelMs, n)
       else:
         doAssert tr.trusted and fit.v2.isNaN and fit.crossover == Inf
         doAssert abs(fit.v1 - 1500) < 1e-5
@@ -366,7 +378,7 @@ proc main*() =
     let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2, failed = failed)
     for p in d.picks.mitems: p.confidence = 0.25
     let (tr, fit) = check(meta, d.picks, d.mask, "no confident pick")
-    doAssert not tr.trusted and tr.used == 0 and fit.modelMs.len == 0
+    doAssert not tr.trusted and tr.used == 0 and allNan(fit.modelMs, 40)
     for p in d.picks.mitems: p.confidence = 1.0
     d.keys[0].offset = NaN
     d.picks[1].timeMs = NaN
@@ -375,7 +387,8 @@ proc main*() =
     d.picks[4].confidence = ConfidentPick - 0.01
     let (holes, line) = check(meta, d.picks, d.mask, "missing data and mask")
     doAssert holes.trusted and holes.used == 35
-    doAssert line.modelMs[0].isNaN and not line.modelMs[1].isNaN and line.modelMs[5].isNaN
+    doAssert line.modelMs[0].isNaN and line.modelMs[5].isNaN and not line.modelMs[4].isNaN
+    doAssert line.modelMs[1].isNaN, "a time was given before the first pick the line kept"
     doAssert holes.kept[3] and not holes.kept[4]
     doAssert not holes.kept[0] and not holes.kept[1] and not holes.kept[2]
     doAssert d.picks[2].confidence == 1.0
@@ -385,10 +398,10 @@ proc main*() =
     let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2)
     for p in d.picks.mitems: p.timeMs = 400 - p.timeMs
     let (down, downFit) = check(meta, d.picks, d.mask, "falling line")
-    doAssert not down.trusted and downFit.modelMs.len == 0
+    doAssert not down.trusted and allNan(downFit.modelMs, 40)
     for k in d.keys.mitems: k.offset = 10
     let (equal, equalFit) = check(meta, d.picks, d.mask, "equal offsets")
-    doAssert not equal.trusted and equalFit.modelMs.len == 0
+    doAssert not equal.trusted and allNan(equalFit.modelMs, 40)
 
   block unsuccessful_fits:
     for seed in [7, 12]:
@@ -442,7 +455,9 @@ proc main*() =
         discard check(meta, d.picks, d.mask, "seeded noise " & $noise & " trial " & $trial)
 
   block three_velocities_near_the_shot:
-    # The straight-line start alone misses the short branch on the split spread.
+    # The straight-line start alone misses the short branch. The start from all
+    # picks finds it where the slowest branch ends at 250 m, and on one of the
+    # longer spreads. The other seven records have no time near the shot.
     for n in [48, 282, 1000]:
       let (first, second) = if n == 48: (250.0, 475.0) else: (475.0, 1475.0)
       for split in [true, false]:
@@ -461,16 +476,95 @@ proc main*() =
           let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2)
           let (trim, _) = fitBreakLine(meta, d.picks, d.mask)
           doAssert trim.trusted, "the usable part of the line was refused"
+          var near = 0
           var errors: seq[float64] = @[]
           for i, k in d.keys:
-            if abs(k.offset) < 500 and not trim.model[i].isNaN:
-              errors.add abs(trim.model[i] - truth[i])
+            if abs(k.offset) < 500:
+              inc near
+              if not trim.model[i].isNaN: errors.add abs(trim.model[i] - truth[i])
+          let label = $n & "/" & $split & "/" & $wild
+          if n == 48 or (n == 282 and split and wild):
+            doAssert 2 * errors.len >= near, "the near branch was not found: " & label
           doAssert errors.len == 0 or median(errors) <= 25,
-            "a usable line missed the first break near the shot: " & $n & "/" & $split & "/" & $wild
+            "a usable line missed the first break near the shot: " & label
           if wild:
             for i in 0..<n:
               if i mod 10 == 3:
                 doAssert not trim.kept[i], "a wild pick was kept: " & $n & "/" & $split & "/" & $i
+
+  block short_spread_with_wild_picks:
+    # All picks lie within 500 m: near picks that weigh nothing, or no restart
+    # after a second start that lost, leave records without a line.
+    for seed in 0..<20:
+      var rng = initRand(1000 + seed)
+      var d = firstBreakRecord(96, step = 5)
+      var truth = newSeq[float64](96)
+      for i in 0..<96:
+        let off = d.keys[i].offset
+        truth[i] = 35 + min(off, 240) / 0.5 + max(0.0, off - 240) / 2
+        d.picks[i].timeMs = truth[i] + rng.gauss(0, 3)
+        if rng.rand(1.0) < 0.1: d.picks[i].timeMs = truth[i] + 40 + rng.rand(800.0)
+      let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2)
+      let (trim, _) = fitBreakLine(meta, d.picks, d.mask)
+      doAssert trim.trusted, "a short spread lost its line: seed " & $seed
+      var errors: seq[float64] = @[]
+      for i in 0..<96:
+        if not trim.model[i].isNaN: errors.add abs(trim.model[i] - truth[i])
+      doAssert errors.len >= 45 and median(errors) <= 5,
+        "seed " & $seed & ": " & $errors.len & " rows with a time, " & $median(errors) & " ms off"
+
+  block no_time_without_a_near_pick:
+    # A slow branch near the shot that the line does not hold: its picks are
+    # doubtful (`doubtful` m), or too few to keep. Every row before the first pick
+    # kept has no time, every later one has a right time.
+    for (n, step, bend, doubtful, refractor) in [(141, 25.0, 250.0, 250.0, 2.6),
+        (240, 10.0, 100.0, 0.0, 2.0), (120, 5.0, 60.0, 0.0, 2.0)]:
+      var d = firstBreakRecord(n, step)
+      let label = $n & " traces"
+      var truth = newSeq[float64](n)
+      for i in 0..<n:
+        let off = d.keys[i].offset
+        truth[i] = 35 + min(off, bend) / 0.5 + max(0.0, off - bend) / refractor
+        d.picks[i].timeMs = truth[i] + float64(i * 11 mod 13 - 6) / 2
+        d.counts[i] = 6000
+        if off <= doubtful: d.picks[i].confidence = 0
+      let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2)
+      let (trim, _) = check(meta, d.picks, d.mask, label)
+      doAssert trim.trusted, label
+      let first = trim.kept.find(true)
+      doAssert first > 3 and d.keys[first].offset <= bend + step, label & ": first kept " & $first
+      for i in 0..<n:
+        doAssert trim.model[i].isNaN == (i < first), label & ", row " & $i & ": " & $trim.model[i]
+        if i >= first: doAssert abs(trim.model[i] - truth[i]) <= 25, label & ", row " & $i
+      # A doubtful trace there whose later time lies where the line would reach.
+      var (picks, earlier) = (d.picks, newSeq[FirstBreakPick](n))
+      for e in earlier.mitems: e = noPick()
+      let lost = truth[first + 5] - (d.keys[first + 5].offset - step) / refractor
+      picks[0] = pickAt(lost, 10, 0)
+      earlier[0] = pickAt(lost - 60, 10, 0.4)
+      let before = picks[0]
+      let got = chooseByLine(meta, picks, earlier, d.mask, FirstBreakParams())
+      doAssert got.laterLine.trusted and got.laterLine.model[0].isNaN and got.chosen == 0 and
+        sameBits(picks[0], before), label & ": a choice was made where the line has no time"
+
+  block untrusted_fit_goes_to_noise_qc:
+    # The last fit succeeded, but the record has no line: `noiseQc` takes the fit
+    # as one without a model.
+    var rng = initRand(7)
+    var d = firstBreakRecord(28, step = 2)
+    for i in 0..<28: d.picks[i].timeMs = 40 - d.keys[i].offset * 0.02 + rand(rng, 3.0)
+    let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2)
+    let (trim, fit) = fitBreakLine(meta, d.picks, d.mask)
+    doAssert not trim.trusted and fit.used > 0 and fit.v1 > 0 and allNan(fit.modelMs, 28)
+    var amps = newSeq[TraceAmplitude](28)
+    var roles = newSeq[TraceRole](28)
+    meta.traceRolesInto(gdCommonSource, [], roles)
+    var ws = initWorkspace()
+    ws.reserve(noiseWorkspace(28))
+    var res: NoiseResult
+    noiseQc(meta, amps, d.picks, fit, roles, AmplitudeParams(), ExclusionParams(), gdCommonSource,
+      res, ws)
+    doAssert res.rule notin {arModel, arFixedTime}, $res.rule
 
   block coherent_slow_event:
     # Bypassing the support mask exposes the extrapolated line to both consumers.
@@ -721,35 +815,30 @@ proc main*() =
         doAssert sameBits(d, before, i), "row " & $i & " must stay as it was"
       else: doAssert d.picks[i].timeMs == lineMs(i), "row " & $i
 
-  block rows_left_without_local_support:
-    # An unopposed automatic choice requires agreement within one sample.
-    var d = soundPicks(80)
-    for i in 0..<31:
-      d.doubt(i, lineMs(i) + (if i mod 2 == 0: 4 else: -4),
-        lineMs(i) + 300 + float64(i mod 7 * 35))
-    d.doubt(50, lineMs(50), lineMs(50) + 6)
-    let before = d
-    let got = d.choose()
-    doAssert got.verdict == lvEarlier and got.earlierLine.trusted and got.laterLine.trusted
-    var withheld = 0
-    for i in 0..<31:
-      if got.laterLine.model[i].isNaN and
-          abs(before.earlier[i].timeMs - got.earlierLine.model[i]) > 2:
-        inc withheld
-        doAssert sameBits(d, before, i),
-          "an automatic choice used loose timing where the other line has no support"
-    doAssert withheld > 0 and d.picks[50].confidence > 0,
-      "the supported part of the record should still choose"
-
-  block automatic_choice_requires_close_timing:
-    # The trim cutoff alone promotes a doubtful time outside sampling precision.
+  block automatic_choice_has_one_cutoff:
+    # `TrimFloorMs` on an exact line and on a loose one, whatever the sample
+    # interval: 10 ms off is chosen, 14 ms off is not. Under `lvCompeting` with a
+    # preference the cut grows with the line's sigma.
+    func scattered(i: int): float64 = 2.5 * float64(i * 11 mod 13 - 6)
+    for loose in [false, true]:
+      for (off, taken) in [(10.0, true), (14.0, false)]:
+        var d = soundPicks(60)
+        if loose:
+          for i in 0..<60: d.picks[i].timeMs += scattered(i)
+        d.doubt(29, lineMs(29) - 80, lineMs(29) + off, earlierDb = 10, laterDb = 10)
+        let before = d
+        let got = d.choose()
+        let label = "loose " & $loose & ", " & $off & " ms off"
+        doAssert got.verdict == lvEarlier and (got.earlierLine.sigmaMs > 8) == loose,
+          label & ": " & $got.verdict & ", sigma " & $got.earlierLine.sigmaMs
+        doAssert got.chosen == int(taken), label & ": " & $got.chosen
+        if not taken: doAssert sameBits(d, before), label
     var d = soundPicks(60)
-    d.doubt(5, lineMs(5) - 10, lineMs(5) + 10, earlierDb = 10, laterDb = 10)
-    d.doubt(9, lineMs(9) + 2, lineMs(9) + 60, earlierDb = 10)
-    let before = d
-    let got = d.choose()
-    doAssert got.chosen == 1 and sameBits(d, before, 5) and d.picks[9].confidence > 0,
-      "the automatic choice must confirm close timing within sampling precision"
+    for i in 0..<60:
+      if i != 29: d.doubt(i, lineMs(i) - 150 + scattered(i), lineMs(i) + scattered(i))
+    d.doubt(29, lineMs(29) - 80, lineMs(29) + 20, laterDb = 10)
+    let got = d.choose(prefer = plLater)
+    doAssert got.verdict == lvCompeting and got.chosen == 60, $got.verdict & " " & $got.chosen
 
   block choice_of_unequal_lengths:
     let d = soundPicks(16)
@@ -863,8 +952,8 @@ proc main*() =
           " wrong before, " & $wrong & " after"
 
   block loose_lines_band_passed_at_1ms:
-    # Removing the automatic timing cap makes more than 110 rows confidently
-    # wrong. Both fits are loose, so limit promotion even when one is tighter.
+    # Both lines are loose (38 and 91 ms) and the tighter one is taken. A cutoff
+    # that grows with its sigma makes 120 of 120 rows confidently wrong.
     var ws = initWorkspace()
     let plan = initFirstBreakPlan(float32, FirstBreakParams(lowCutHz: 8, highCutHz: 60), 1,
       int(RecordMs))
@@ -879,7 +968,7 @@ proc main*() =
     doAssert got.verdict == lvEarlier and got.earlierLine.sigmaMs > 30 and
       got.laterLine.sigmaMs > 60,
       $got.verdict & " " & $got.earlierLine.sigmaMs & " " & $got.laterLine.sigmaMs
-    doAssert before == 68 and after <= 85, $before & " wrong before, " & $after & " after"
+    doAssert before < 80 and after < 95, $before & " wrong before, " & $after & " after"
 
   block no_brackets:
     let empty = fillGaps(times = [])
