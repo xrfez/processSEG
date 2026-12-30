@@ -77,8 +77,7 @@ doAssert ev.filtered == traces and after < before - 10
   by the step. On a 5 m line, a step of 2 gives 10 m and a step of 5 gives 25 m.
 - The filter uses a trace's numbered place. At ±20% and ±40% of the spacing,
   measured receiver scatter cost about 0.3 and 0.6 dB on average out of 17 dB
-  of roll attenuation in a synthetic test. A whole-place mistake beside a hole cost
-  2.8 dB locally across the 12 neighbouring traces.
+  of roll attenuation in a synthetic test.
 
 Fans are most useful at 1–10 m spacing. `aliasHz(velocityMps, spacing)` is where
 spatial aliasing starts for an arrival at that velocity. On a 25 m line,
@@ -92,41 +91,33 @@ with `bandPassOp` in the [processing flow](pipelines.md#build-compile-apply).
 
 ## Run it on whole shots
 
-Apply the fan before gain and NMO. `bruteStack` runs on chunks that can split
-a gather. For a shot line and one component, filter whole gathers before
-[stacking by hand](velocity-and-stack.md#nmo-and-stacking-by-hand). Use a plan
-that covers the station span and matches the sample count, sample interval and
-station spacing of each gather. This procedure assumes station numbers on a
-regular grid. Size the `places` and `bins` buffers for the largest gather and
-supply the compiled gain flow, NMO settings and stack accumulator.
+A gather is every trace of one record number, wherever it lies in the file, of one component
+and one receiver line. The call refuses usable traces that state two trace identification
+codes or two receiver lines, but it cannot see a trace it was not given. Filter before gain
+and NMO. processSEG writes no filtered prestack file.
+
+## Filter one shot in a viewer
+
+Run this on a job with the whole in-memory gather, then take the display window from
+the filtered samples. Supply the whole-numbered stations or channels and their span.
+The call overwrites `data`. A refused gather raises `ValueError` with the reason in its
+message and leaves `data` as it was.
 
 ```nim
 import parseSEG, processSEG
 
-proc stackShots(f: SeismicFile; plan: DipPlan[float32]; dtMs: float64;
-    flow: PipelinePlan[float32]; velocity: VelocityField; binning: Binning;
-    nmo: NmoParams; acc: var StackAccumulator[float32]; ws: var Workspace;
-    places: var openArray[float64]; bins: var openArray[int]) =
-  for shot in gathers(f):
-    let samples = f.readTraces(shot.traces)
-    let meta = initChunkMeta(rowsOf(f, shot.traces), dtMs)
-    let b = rowBlock(samples)
-    for r in 0..<meta.len: places[r] = meta.keys(r).rcvPoint
-    ws.reserve(plan)
-    discard plan.filterDips(b, meta, places.toOpenArray(0, meta.len - 1), shot.traces.len, ws)
-    ws.reserve(flow)
-    flow.apply(b, meta, ws)
-    ws.reserve(nmoWorkspace(float32, b.cols))
-    applyNmo(b, meta, velocity, binning, nmo, ws)
-    meta.binsInto(binning, bins.toOpenArray(0, meta.len - 1))
-    for r in 0..<meta.len:
-      if meta.isLive(r) and bins[r] >= 0:
-        discard acc.addLive(bins[r], b.row(r))
+proc filterShot(data: var openArray[float32]; keys: openArray[TraceKeys];
+    lengths: openArray[int]; places: openArray[float64]; samples, span: int;
+    dtMs, spacing: float64): DipEvidence =
+  let cut = fanCut(900, 1400, maxHz = 22)
+  let plan = initDipPlan(float32, cut, dtMs, spacing, samples, span)
+  let meta = initChunkMeta(rowsOf(keys, lengths), dtMs)
+  var ws = initWorkspace()
+  ws.reserve(plan)
+  result = plan.filterDips(rowBlock(data, keys.len, samples), meta, places, keys.len, ws)
 ```
 
 One 282 × 1,501 shot of float32 samples takes about 9 ms on one core on a
 loaded machine ([benchmark](../../bench/README.md#bfft-serial-dip-fan)).
-To filter the shot on screen, run `plan.filterDips` on a job and take the
-display window from the filtered gather. In a batch, give each worker its own
-shot and workspace, and share one plan across shots with matching dimensions
-and spacing.
+For a batch, give each worker its own shot and workspace. A plan can be shared
+across shots with matching sample interval, dimensions and spacing.

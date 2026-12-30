@@ -3435,7 +3435,7 @@ It is for spacings of 1 to 10 m: at 25 m slow ground roll folds and a low cut do
 
 Usable rows are balanced by RMS and restored to their own scale. Dead, auxiliary, failed, zero and nonfinite rows keep their bits and their place numbers are ignored. Padding past trace ends also keeps its bits. The padded 0 Hz bin stays unchanged, but cutting off the padding can change a trace's mean.
 
-Raises `ValueError` before writing samples for a partial gather, a trace window, multiple records, missing or fractional places, a span beyond the plan, a common step greater than one, duplicate places, more than half the places empty, fewer than 12 usable traces, or incompatible plan and input. Reserve `p.workspaceSize` in `ws`.
+Raises `ValueError` before writing samples for a partial gather, a trace window, multiple records, usable rows that state two trace identification codes (`traceCode`) or two receiver lines (`rcvLine`), missing or fractional places, a span beyond the plan, a common step greater than one, duplicate places, more than half the places empty, fewer than 12 usable traces, or incompatible plan and input. An unknown code (0) or line (NaN) agrees with any. Reserve `p.workspaceSize` in `ws`.
 
 A true `stop` before writeback returns `Stopped` in `filtered` and leaves every sample unchanged. The check is called between transform batches and once before writeback. A valid, reserved call does not allocate.
 

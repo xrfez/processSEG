@@ -33,6 +33,8 @@
   to use for the new interval. A trace off its place is filtered as if it stood
   there; nothing is resampled. It is for spacings of 1 to 10 m: at 25 m slow ground roll
   folds and a low cut does nearly as well. Dead and auxiliary traces keep their samples.
+  Usable traces that state two trace identification codes or two receiver lines are refused
+  with both values named: filter one component and one receiver line at a time.
 
 ## 0.28.0
 
