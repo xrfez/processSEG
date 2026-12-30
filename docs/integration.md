@@ -958,6 +958,14 @@ processSEG's QC modules score this automatically (experimental for land data):
   listed. For a positive `jumpMs`, offer the second pick
   earlier or the first later by that amount. Reuse both output sequences across calls.
   See [wave steps and pick jumps](guide/qc.md#where-two-neighbours-picks-jump-and-the-wave-does-not).
+- `carryPicks(rowBlock(samples), meta, givenMs, modelMs, order, mask, params, carried, runs)`
+  (`qc/breakcarry`) previews how the wave at a user's pick carries along the gather. Put the
+  user's time in `givenMs[row]` and use NaN at rows without a given pick. Each mouse move can
+  call it afresh with the current time. The viewer needs no saved state between moves and can
+  reuse both output buffers. Show the source row and likeness with `coCarried`, and display
+  `otherMs` and the run's signed `disagreeMs` when two carries meet. A carried time becomes a
+  pick only when the user accepts it.
+  See [carry one pick along the line](guide/qc.md#carry-one-pick-along-the-line).
 - `fitShot([samples,] meta, picks, params, fit)` (`qc/shotfit`), per shot (a `meta.sub`
   of its rows): a two-segment (crossover) L1 fit or an offset-binned one on the confident
   picks; residuals minus the neighbours' median along the spread (a laterally varying

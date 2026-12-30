@@ -4,6 +4,8 @@
 ## Without the whitening export, WhitenPlan was undeclared.
 ## Without the heading export, ShotMotion was undeclared.
 ## Without the wave-step export, WaveStepParams was undeclared.
+## Without the carried-pick export, CarryParams was undeclared.
+## With the correlation kernel exposed, the lagPeaks exclusion assertion failed.
 
 import std/assertions
 {.warning[UnusedImport]: off.}
@@ -51,5 +53,10 @@ proc main*() =
     doAssert WaveStepParams().places == 2
     doAssert declared(waveSteps) and declared(stepJumps)
     doAssert not declared(lagSums), "correlation sums stay in the QC modules"
+
+  block carried_picks:
+    doAssert CarryParams().places == 50
+    doAssert declared(carryPicks) and declared(CarriedPick) and declared(CarryRun)
+    doAssert not declared(lagPeaks), "the correlation kernel stays in the QC modules"
 
 when isMainModule: main()

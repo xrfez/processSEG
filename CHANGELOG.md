@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `carryPicks` finds the wave at a user's pick along a caller-ordered gather and gives
+  its likeness, source and carried time where the samples support one. It keeps the
+  given times and shows both carries and their disagreement where two picks meet.
+
 ## 0.28.0
 
 - Built and tested with Nim 2.4.4 and against parseSEG 0.33.0, as 0.27.0 was. `requires`

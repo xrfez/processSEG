@@ -63,6 +63,7 @@
 ##   and interpolation of missing times (`fillGaps`);
 ## - `processSEG/qc/breakcycle`: cycle agreement among neighbouring picks (`checkCycles`);
 ## - `processSEG/qc/breakstep`: model-relative wave steps and pick jumps (`waveSteps`, `stepJumps`);
+## - `processSEG/qc/breakcarry`: find the picked trace's wave along an order (`carryPicks`);
 ## - `processSEG/qc/breakrule`: per-trace first-break verdicts and model checks (`applyRule`);
 ## - `processSEG/qc/stationfit`: receiver position from gather first breaks (`fitStation`);
 ## - `processSEG/pipeline`: `Op`, `Pipeline`, `compile` → `PipelinePlan`, `apply`;
@@ -134,7 +135,7 @@ export places, semblance
 import processSEG/statics/[elevation, weathering]
 import processSEG/stack/[nmo, binning, stack]
 import processSEG/qc/[geometry, firstbreak, snr, shotfit, breakfit, breakrule, stationfit, fold, record]
-import processSEG/qc/[amplitude, breakline, breakcycle, breakstep, exclusion, signalend]
+import processSEG/qc/[amplitude, breakline, breakcycle, breakstep, breakcarry, exclusion, signalend]
 import processSEG/vibroseis/[taper, sweep, pilot, correlate, vstack, sweeptrack, sweepedge]
 import processSEG/vibroseis/[crosscorrelate, matchpeak, sweepmatch, vibqc, recfilter, sweepshape]
 import processSEG/continuous/slice
@@ -155,4 +156,5 @@ export taper, sweep, pilot, correlate, vstack, slice, measuregrid, patch, fold, 
     exclusion, signalend, leaptime, sweepshape
 export midpoints, geophone, predictive, whiten
 export frame, heading, rotate
-export breakstep except lagSums
+export breakstep except lagSums, lagPeaks
+export breakcarry

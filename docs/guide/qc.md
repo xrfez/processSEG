@@ -445,6 +445,8 @@ peaks at the search edge, so a step must be at least one sample smaller than
 `maxStepMs`. It also covers a later trace whose samples do not reach `maxStepMs`
 past both ends of its window. Pass whole traces, not the samples of a zoomed view.
 Similar noise can also give a step.
+Steps are for neighbours. On the measured line, adding them up along a run ended
+after a median of four places and the sums departed from the hand-set times.
 
 Pass the results to `stepJumps`, with the same `modelMs`, for a list sorted by
 decreasing jump magnitude. After a new model fit, measure the steps again first. Both
@@ -487,6 +489,68 @@ picks agree with the waves. On one public vibrator line (12 records with hand-se
 23 to 32% of the jumps between sure picks were listed, and 51 to 78% of the listed pairs
 were jumps, over three ways of picking. Of the neighbours with sure picks, 19 to 26% could
 not be judged.
+
+### Carry one pick along the line
+
+Give `carryPicks` one pick to find that wave along the receiver line. A click supplies
+one reference window. For a drag, pass the points as given picks if you want to see each
+one alongside the carry from its neighbour. Use NaN for rows without a given pick and
+`-1` in the order at a gap. Each comparison uses the picked trace's 30 ms before and
+10 ms after the pick. The model supplies an expected step. Pass an empty model to use
+the last carried step.
+
+```nim
+import std/math
+import parseSEG, processSEG
+
+const
+  dt = 2.0
+  cols = 180
+let model = [140.0, 144.0, 148.0]
+let times = [140.0, 146.0, 148.0]
+var keys = [initTraceKeys(), initTraceKeys(), initTraceKeys()]
+var samples = zeros[float32](keys.len, cols)
+let b = rowBlock(samples)
+for row in 0..keys.high:
+  keys[row].t0Ms = 0
+  keys[row].intervalUs = dt * 1000
+  keys[row].status = tsLive
+  b.row(row).addRicker(dt, times[row], 18)
+let counts = [cols, cols, cols]
+let meta = initChunkMeta(rowsOf(keys, counts), dt)
+var carried: seq[CarriedPick]
+var runs: seq[CarryRun]
+carryPicks(b, meta, [NaN, 146.0, NaN], model, [0, 1, 2], [true, true, true],
+  CarryParams(), carried, runs)
+doAssert carried[1].outcome == coGiven
+doAssert carried[0].outcome == coCarried and carried[0].timeMs == 140
+doAssert carried[2].outcome == coCarried and carried[2].timeMs == 148
+```
+
+`coGiven` keeps the user's time. `coCarried` gives a time with its source row and
+likeness. `coUnlike` means the wave couldn't be judged because of weak likeness
+or an edge fit. `coOpposite` means the windows are alike upside down. `coDead` covers dead, failed
+or masked traces and windows outside the usable samples or without energy.
+`coNone` means the trace was omitted or the carry never reached it.
+
+If two carries meet, the row shows the nearer pick's time and the other in
+`otherMs`. For example, “these two picks differ by 22 ms along the run” reports
+`disagreeMs`. The offset stays visible at the rows where both carries reached,
+each with its own time. A run without overlap gives NaN for the disagreement.
+
+On one public vibrator line at 25 m spacing and 2 ms sampling, the first ten
+places from a pick gave these rates among carried times, with likeness allowed
+down to 0.6. Use likeness to rank the matches.
+[Public line data](https://zenodo.org/records/25550039).
+
+| Likeness | Within 6 ms of the hand time | More than 12 ms from it |
+|---|---:|---:|
+| 0.90 and above | 95–97% | 1% |
+| 0.80 to below 0.90 | 89% | 6% |
+| 0.70 to below 0.80 | 75% | 15% |
+| 0.60 to below 0.70 | 67% | 21% |
+
+A pick on the next peak can slide back to the first peak on some traces.
 
 ## A refraction fit per shot
 

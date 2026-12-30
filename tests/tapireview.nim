@@ -3,6 +3,7 @@
 ## Without the whitening export, initWhitenPlan was undeclared.
 ## Without the heading export, the node example failed with undeclared ShotMotion.
 ## Without the wave-step export, WaveStep was undeclared.
+## Without the carried-pick export, CarriedPick was undeclared.
 
 import std/[assertions, math, os, strutils]
 import parseSEG, processSEG
@@ -321,5 +322,12 @@ proc main*() =
     picks[jumps[0].second].timeMs -= jumps[0].jumpMs
     stepJumps(picks, model, steps, dst = jumps)
     doAssert jumps.len == 0
+
+    var carried: seq[CarriedPick]
+    var runs: seq[CarryRun]
+    carryPicks(b, meta, [NaN, 156.0], model, [1, 0], [true, true], CarryParams(), carried, runs)
+    doAssert carried[1].outcome == coGiven and carried[1].timeMs == 156
+    doAssert carried[0].outcome == coCarried and carried[0].timeMs == 140 and carried[0].source == 1
+    doAssert runs.len == 0
 
 when isMainModule: main()
