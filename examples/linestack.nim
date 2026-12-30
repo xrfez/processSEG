@@ -1,40 +1,26 @@
-## Stacks one straight 2-D land line: correlated shots in one SEG-Y, with S, R and X in metres.
-## Requires contiguous, uniquely numbered shots on a common zero-start sample axis.
-import std/[algorithm, math, monotimes, os, sequtils, sets, strformat, strutils, times]
+## Stacks one 2-D land line with the user's velocities: correlated shots in one SEG-Y, with S, R
+## and X in metres. Requires uniquely numbered shots on a common zero-start sample axis.
+import std/[algorithm, math, os, parseutils, sequtils, sets, strformat, strutils]
 import parseSEG, processSEG
 import picture
 when isMainModule: import std/cmdline
 const
-  Replacement = 2000.0 # m/s
-  MutePad = 80.0       # ms after the pick, including the taper
-  MuteTaper = 32.0     # ms
-  GainWindow = 500.0   # ms
+  MutePad = 80.0      # ms after the pick, including the taper
+  MuteTaper = 32.0    # ms
+  GainWindow = 500.0  # ms
   Stretch = 0.3
-  StretchTaper = 20.0  # ms
-  ScanRows = 128
-const FoldShare = 2; const NeighbourBins = 2; const MinLive = 8
-# Half the gathered fold, at least 8, plus two bins each side: fewer are the near-offset remnant.
+  StretchTaper = 20.0 # ms
+  PanelWindow = 24.0  # ms
 type
   OtherInput = object of ValueError
   Edits = tuple[bad, noPick, failed: int]
-when defined(linux):
-  import std/posix
-  proc peakKiB(): uint64 =
-    var usage: Rusage
-    if getrusage(RUSAGE_SELF, addr usage) == 0: result = uint64(usage.ru_maxrss)
-elif defined(windows):
-  type MemoryCounters {.importc: "PROCESS_MEMORY_COUNTERS",
-      header: "<windows.h>\n#include <psapi.h>".} = object
-    peak {.importc: "PeakWorkingSetSize".}: csize_t
-  proc getCurrentProcess(): pointer {.importc: "GetCurrentProcess", header: "<windows.h>".}
-  proc getMemoryInfo(process: pointer; counters: var MemoryCounters; bytes: uint32): cint {.
-    importc: "K32GetProcessMemoryInfo", header: "<psapi.h>".}
-  proc peakKiB(): uint64 =
-    var counters: MemoryCounters
-    if getMemoryInfo(getCurrentProcess(), counters, uint32(sizeof(counters))) != 0:
-      result = uint64(counters.peak) div 1024
-else:
-  func peakKiB(): uint64 = 0
+  Options = object
+    noStatics, noGain: bool
+    offLine, datum, replacement = NaN # as the user gave them; NaN: not given
+  Place = object ## A bin with the prepared live traces of it and of two bins each side.
+    bin: int
+    keys: seq[TraceKeys]
+    samples: seq[float32]
 func live(k: TraceKeys): bool = k.status in {tsLive, tsUnknown}
 proc checkShots(f: SeismicFile; shots: seq[Gather]; ns: int; us: float64) =
   var seen: HashSet[float64]
@@ -50,7 +36,7 @@ proc checkShots(f: SeismicFile; shots: seq[Gather]; ns: int; us: float64) =
       if us <= 0 or k.intervalUs != us or k.t0Ms != 0 or
           int(f.index.entries[i].numSamples) != ns:
         raise newException(OtherInput, &"Trace {i + 1} lacks the common zero-start sample axis.")
-proc joinLine(f: SeismicFile; survey: SurveyGeometry; bins: Binning; needElevations: bool;
+proc joinLine(f: SeismicFile; survey: SurveyGeometry; needElevations: bool;
     output: File): seq[TraceKeys] =
   result = f.traceKeys(0..<f.len)
   var auxiliary, unjoined, disputed, missingCount = 0
@@ -67,7 +53,7 @@ proc joinLine(f: SeismicFile; survey: SurveyGeometry; bins: Binning; needElevati
       let matched = k.joinStations(survey)
       discard k.applySurvey(survey, overwrite = true)
       let hasZ = abs(k.srcZ) < Inf and abs(k.rcvZ) < Inf
-      if matched != jmRecord or bins.binOf(k) < 0 or not (abs(k.offset) < Inf):
+      if matched != jmRecord or not (abs(k.offset) < Inf):
         inc unjoined; k.status = tsDead
       elif needElevations and not hasZ:
         if missingCount == 0: missing = &"source {k.srcPoint:g}, receiver {k.rcvPoint:g}"
@@ -81,13 +67,115 @@ proc joinLine(f: SeismicFile; survey: SurveyGeometry; bins: Binning; needElevati
     &"survey geometry, {disputed} traces with different source point numbers")
   if missingCount > 0:
     raise newException(ValueError, &"Missing SPS elevations ({missing}; {missingCount} traces).")
-iterator prepared(f: SeismicFile; shots: seq[Gather]; joined: seq[TraceKeys]; ns: int;
-    dt: float64; datum: DatumStatics; useStatics, useGain: bool; edits: var Edits):
-    tuple[keys: seq[TraceKeys]; data: Tensor[float32]] =
+proc fitLine(joined: seq[TraceKeys]; shots: seq[Gather]; binSize, limit: float64;
+    output: File): Binning =
+  ## The least-squares line through the live midpoints, CDP 1 at the end nearest the first trace.
+  ## Prints how far they lie from it and raises above `limit` metres; NaN is no limit.
+  var x, y: seq[float64]
+  for shot in shots:
+    for i in shot.traces:
+      if joined[i].live: x.add joined[i].cmpX; y.add joined[i].cmpY
+  let fit = fitLineBinning(x, y, binSize)
+  case fit.kind
+  of lfTooFew:
+    raise newException(OtherInput, "All midpoints lie at one place, which gives no line.")
+  of lfNoDirection:
+    raise newException(OtherInput, "The midpoints lie as wide as long, which gives no line.")
+  of lfFitted:
+    let (median, largest) = (fit.medianOffLine, fit.maxOffLine)
+    let said = &"Midpoints lie a median {median:.1f} m ({median / binSize:.2f} bins) and at " &
+      &"most {largest:.1f} m ({largest / binSize:.2f} bins) from the line through them"
+    if largest > limit: raise newException(OtherInput, &"{said}: above --off-line={limit:g}.")
+    output.writeLine(said & "; the stack mixes the ground over that width.")
+    result = fit.binning
+proc datumFor(joined: seq[TraceKeys]; o: Options; output: File): DatumStatics =
+  ## The user's datum and replacement velocity; without them assumptions, printed as such.
+  var (z, v) = (o.datum, o.replacement)
+  if z.isNaN:
+    var heights = newSeq[float64]()
+    for k in joined:
+      if k.live and abs(k.srcZ) < Inf and abs(k.rcvZ) < Inf: heights.add((k.srcZ + k.rcvZ) / 2)
+    heights.sort()
+    z = if heights.len == 0: 0.0 else: heights[heights.len div 2]
+    output.writeLine(&"Assumed datum: {z:g} m, the median over the live traces of the mean of " &
+      "source and receiver elevation; set --datum=<m>.")
+  if v.isNaN:
+    v = 2000
+    output.writeLine("Assumed replacement velocity: 2000 m/s; set --replacement=<m/s>.")
+  datumStatics(z, v)
+proc userVelocities(given: string; bins: Binning; dt, tMaxMs: float64;
+    output: File): VelocityField =
+  ## The user's velocities: one with its unit (`2200m/s`) or a `cdp,tMs,vrms` file. Prints them
+  ## in the file's form, to save, edit and give back.
+  var v: float64
+  let picks = parseVelocityCsv(
+    if given.endsWith("m/s") and parseFloat(given, v) == given.len - 3: &"1,0,{v}"
+    else: readFile(given))
+  if picks.len == 0: raise newException(ValueError, &"{given} holds no velocity.")
+  for p in picks:
+    if p.cdp < 1 or p.cdp > float64(bins.len) or p.cdp != trunc(p.cdp):
+      raise newException(OtherInput, &"Velocity CDP {p.cdp:g} is outside CDPs 1..{bins.len}.")
+  result = initVelocityField(picks, dt, tMaxMs)
+  result.checkSuits(bins)
+  output.writeLine("cdp,tMs,vrms")
+  for p in picks:
+    for k in p.velocity.knots: output.writeLine(&"{p.cdp:g},{k.tMs:.6f},{k.vrms:.6f}")
+func fullestBins(joined: seq[TraceKeys]; bins: Binning): seq[Place] =
+  ## The bin with the most live traces in each third of the line, the first of equals.
+  var folds = newSeq[int](bins.len)
+  for k in joined:
+    if k.live: inc folds[bins.binOf(k)]
+  let parts = min(3, bins.len)
+  for part in 0..<parts:
+    var best = part * bins.len div parts
+    for i in best..<((part + 1) * bins.len div parts):
+      if folds[i] > folds[best]: best = i
+    result.add Place(bin: best)
+proc whereToLook(places: seq[Place]; ns: int; dt: float64; nmo: NmoParams; path: string;
+    output: File) =
+  ## Draws each place's semblance over the whole record to `path` and prints its largest value
+  ## per 200 ms. A person reads velocities off them; the program takes none.
+  let step = max(1, int(10 / dt)) # 10 ms or just under: 200 ms is whole rows at 1, 2 and 4 ms
+  let axis = SemblanceAxis(intervalMs: step.float64 * dt, count: max(1, (ns - 1) div step))
+  let velocities = toSeq(countup(1200, 4200, 50)).mapIt(it.float64)
+  let cdps = places.mapIt(it.bin + 1)
   var ws = initWorkspace()
-  let first = initFirstBreakPlan(float32, FirstBreakParams(pickMethod: pmStaLta), dt, ns)
+  var panels = newSeqWith(places.len, newSeq[float32](velocities.len * axis.count))
+  for i, p in places:
+    let counts = newSeqWith(p.keys.len, ns)
+    let meta = initChunkMeta(rowsOf(p.keys, counts), dt)
+    ws.reserve(semblanceWorkspace(float32, meta.len, dt, axis, PanelWindow))
+    discard semblanceInto(rowBlock(p.samples, meta.len, ns), meta, velocities, axis, PanelWindow,
+      nmo, panels[i], ws)
+  let black = writeSemblancePicture(path, panels, cdps, velocities, axis)
+  output.writeLine(&"Semblance of the {places.mapIt($it.keys.len).join(\", \")} live traces at " &
+    &"CDP {cdps.join(\", \")} and two bins each side: every {axis.intervalMs:g} ms of the " &
+    &"record in {PanelWindow:g} ms windows, {velocities[0]:g} to {velocities[^1]:g} m/s every " &
+    &"{velocities[1] - velocities[0]:g} m/s, judged where " &
+    &"{DefaultSemblanceMinTraces} traces or more have samples. In {path} black is {black:.3f}.")
+  output.writeLine("Largest semblance per 200 ms: where to look, not picks.")
+  output.writeLine("from ms  " & cdps.mapIt(alignLeft(&"CDP {it}", 14)).join.strip)
+  let perRow = max(1, int(round(200 / axis.intervalMs)))
+  for first in countup(0, axis.count - 1, perRow):
+    var line = alignLeft(&"{first.float64 * axis.intervalMs:g}", 9)
+    for panel in panels:
+      var (best, at) = (-1'f32, 0)
+      for i in 0..<velocities.len:
+        for k in first..<min(axis.count, first + perRow):
+          if panel[i * axis.count + k] > best: (best, at) = (panel[i * axis.count + k], i)
+      line.add alignLeft(if best < 0: "not judged" else: &"{velocities[at]:g} {best:.3f}", 14)
+    output.writeLine(line.strip(leading = false))
+iterator prepared(f: SeismicFile; shots: seq[Gather]; joined: seq[TraceKeys]; ns: int;
+    dt: float64; datum: DatumStatics; o: Options; edits: var Edits):
+    tuple[keys: seq[TraceKeys]; data: Tensor[float32]] =
+  ## Each shot edited, muted after its first breaks, gained and moved to the datum.
+  var ws = initWorkspace()
+  let first = initFirstBreakPlan(float32, FirstBreakParams(), dt, ns)
+  let second = initFirstBreakPlan(float32,
+    FirstBreakParams(searchStartMs: -60, searchEndMs: 60), dt, ns)
   let gain = initAgcPlan(max(GainWindow, 3 * dt), dt, ns)
-  ws.reserve(max(first.workspaceSize, max(gain.workspaceSize, traceAmplitudeWorkspace(ns))))
+  ws.reserve(max(max(first.workspaceSize, second.workspaceSize),
+    max(gain.workspaceSize, traceAmplitudeWorkspace(ns))))
   for shot in shots:
     var keys = joined[shot.traces]
     var samples = newTraceTensor[float32](keys.len, ns)
@@ -106,88 +194,22 @@ iterator prepared(f: SeismicFile; shots: seq[Gather]; joined: seq[TraceKeys]; ns
     first.pickInto(b, meta, picks, ws)
     var fit: ShotFit
     fitShot(meta, picks, ShotFitParams(), fit)
+    if fit.v1 < Inf: # fitShot returns a positive velocity or NaN.
+      for i, modelMs in fit.modelMs:
+        let t0Ms = meta.sampleTimeMs(i, 0) - modelMs
+        if abs(t0Ms) < Inf:
+          picks[i] = second.pick(b.row(i, meta.liveSamples(i, b.cols)), ws, t0Ms = t0Ms)
+          picks[i].timeMs += modelMs
     for i in 0..<keys.len:
       if meta.isLive(i):
-        let t = fit.modelMs[i]
-        if abs(t) < Inf:
-          let guided = initFirstBreakPlan(float32, FirstBreakParams(pickMethod: pmEnergyRatio,
-            searchStartMs: t - 60, searchEndMs: t + 60), dt, ns)
-          picks[i] = guided.pick(b.row(i), ws)
         if picks[i].confidence > 0:
           muteTop(b.row(i), (picks[i].timeMs + MutePad) / dt, MuteTaper / dt)
         else: inc edits.noPick
-        if useGain: gain.agc(b.row(i), ws)
-    if useStatics: samples.applyStatics(meta, datum, siCubic)
+        if not o.noGain: gain.agc(b.row(i), ws)
+    if not o.noStatics: samples.applyStatics(meta, datum, siCubic)
     yield (keys, samples)
-proc scan(f: SeismicFile; shots: seq[Gather]; joined: seq[TraceKeys]; bins: Binning;
-    ns: int; dt: float64; datum: DatumStatics; useStatics, useGain: bool; nmo: NmoParams;
-    output: File): seq[VelocityPick] =
-  var folds = newSeq[int](bins.len)
-  for k in joined:
-    if k.live and bins.binOf(k) >= 0: inc folds[bins.binOf(k)]
-  var nodes: seq[int]
-  let parts = min(3, bins.len)
-  for part in 0..<parts:
-    let span = (part * bins.len div parts)..<((part + 1) * bins.len div parts)
-    var best = span.a
-    for i in span:
-      if folds[i] > folds[best]: best = i
-    nodes.add best
-  var keys = newSeq[seq[TraceKeys]](nodes.len)
-  let panels = newSeqWith(nodes.len, newTraceTensor[float32](ScanRows, ns))
-  var edits: Edits
-  for (shotKeys, data) in prepared(f, shots, joined, ns, dt, datum, useStatics, useGain, edits):
-    let b = rowBlock(data)
-    for r, k in shotKeys:
-      let at = bins.binOf(k)
-      if k.live and at >= 0:
-        for n, node in nodes:
-          if abs(at - node) <= NeighbourBins and keys[n].len < ScanRows:
-            let row = keys[n].len
-            keys[n].add k
-            copyMem(addr rowBlock(panels[n]).row(row)[0], addr b.row(r)[0], ns * sizeof(float32))
-  let step = max(1, int(round(8 / dt)))
-  let axis = SemblanceAxis(startMs: (ns div 6).float64 * dt,
-    intervalMs: step.float64 * dt, count: max(1, (ns * 3 div 4) div step))
-  let velocities = toSeq(countup(1200, 4200, 100)).mapIt(it.float64)
-  var ws = initWorkspace()
-  for i, bin in nodes:
-    let cdp = float64(bin + 1)
-    let traces = keys[i].len
-    let need = max(MinLive, traces div FoldShare)
-    var knots: seq[VelocityKnot]
-    var best = 0.0
-    if traces >= need:
-      let counts = newSeqWith(traces, ns)
-      let meta = initChunkMeta(rowsOf(keys[i], counts), dt)
-      ws.reserve(semblanceWorkspace(float32, meta.len, dt, axis, 24))
-      var panel = newSeq[float32](velocities.len * axis.count)
-      discard semblanceInto(rowBlock(panels[i]).sub(0..<meta.len), meta, velocities,
-        axis, 24, nmo, panel, ws, minTraces = need)
-      # Two peaks at one time: the stronger, already first, is kept.
-      # A later knot stays only when V²·t rises: a fall needs a negative interval velocity.
-      template vt(k: VelocityKnot): float64 = k.vrms * k.vrms * k.tMs
-      for p in semblancePeaks(panel, velocities, axis, 0.12, 0, panel.len).peaks:
-        var place = knots.len
-        while place > 0 and knots[place - 1].tMs > p.timeMs: dec place
-        let w = p.velocity * p.velocity * p.timeMs
-        let earlier = if place == 0: 0.0 else: vt(knots[place - 1])
-        let later = if place == knots.len: Inf else: vt(knots[place])
-        if (place == knots.len or knots[place].tMs != p.timeMs) and w > earlier and w < later:
-          knots.insert(VelocityKnot(tMs: p.timeMs, vrms: p.velocity), place)
-          if p.value > best: best = p.value
-          output.writeLine(&"CDP {cdp:g}: {p.timeMs:.1f} {p.velocity:.0f} semblance {p.value:.3f}")
-    let note = if knots.len == 0: " No velocity was found here. Give a velocity file."
-      elif knots.len == 1: " Doubtful: only one velocity was found here. Give a velocity file."
-      elif best > 0 and best < 0.5: &" Doubtful: the highest semblance counted was {best:.3f}."
-      else: ""
-    output.writeLine(&"CDP {cdp:g}: {traces} traces, {knots.len} picks" &
-      (if best > 0: &", semblance {best:.3f}" else: "") & note)
-    if knots.len > 0:
-      result.add VelocityPick(cdp: cdp, inline: NaN, crossline: NaN, velocity: rmsVelocity(knots))
-proc stackLine(args: openArray[string]; output: File) =
-  let (started, prefix) = (getMonoTime(), args[4])
-  let (useStatics, useGain) = ("--no-statics" notin args, "--no-gain" notin args)
+proc stackLine(args: openArray[string]; o: Options; output: File) =
+  let prefix = args[4]
   block:
     let input = open(args[0])
     defer: input.close()
@@ -198,12 +220,13 @@ proc stackLine(args: openArray[string]; output: File) =
   var f = openSeismic(args[0], keys = true, opts = OpenOptions(kind: skSegy, access: faUnmapped))
   defer: f.close()
   if f.len == 0 or f.log.hasErrors: raise newException(IOError, $f.log)
-  let (shots, ns, us) = (f.gathers, int(f.index.entries[0].numSamples), f.traceKeys(0).intervalUs)
-  f.checkShots(shots, ns, us)
-  var inputs = @[args[0], args[1], args[2], args[3]]
-  if args.len > 5 and not args[5].startsWith("--"): inputs.add args[5]
-  for inn in inputs:
-    for outp in [prefix & ".sgy", prefix & ".png"]:
+  let (ns, us) = (int(f.index.entries[0].numSamples), f.traceKeys(0).intervalUs)
+  f.checkShots(f.gathers, ns, us)
+  # In record order, so that the line, its CDP numbers and every sum are those of the survey
+  # whatever the order of the shots in the file.
+  let shots = f.gathers.sortedByIt(f.traceKeys(it.traces.a).record)
+  for inn in [args[0], args[1], args[2], args[3], args[5]]:
+    for outp in [prefix & ".sgy", prefix & ".png", prefix & "-velocity.png"]:
       var same = inn.absolutePath == outp.absolutePath
       if not same and fileExists(inn) and fileExists(outp): same = sameFile(inn, outp)
       if same: raise newException(ValueError, "The output would overwrite an input file.")
@@ -221,79 +244,73 @@ proc stackLine(args: openArray[string]; output: File) =
     raise newException(OtherInput, "The SEG-Y header says feet and the SPS files do not.")
   if survey.sourceCount < 2:
     raise newException(OtherInput, "A stack needs at least two shot positions.")
-  output.writeLine("Stacking one straight 2-D land line.")
+  output.writeLine("Stacking one 2-D land line with the velocities given.")
   for d in survey.log: output.writeLine(d)
-  let grid = surveyGrid(survey)
-  let origin = grid.location(grid.inlines div 2 * grid.crosslines)
-  let spacing = grid.crosslineSpacing
-  let bins = lineBinning(origin.x, origin.y, grid.azimuthDeg, spacing, grid.crosslines)
-  let joined = f.joinLine(survey, bins, useStatics, output)
-  let (ux, uy) = (sin(degToRad(grid.azimuthDeg)), cos(degToRad(grid.azimuthDeg)))
-  var furthest = 0.0; var heights = newSeq[float64]()
-  for k in joined:
-    if k.live:
-      if abs(k.cmpX) < Inf and abs(k.cmpY) < Inf:
-        let cross = abs((k.cmpX - origin.x) * uy - (k.cmpY - origin.y) * ux)
-        if cross > furthest: furthest = cross
-      if abs(k.srcZ) < Inf and abs(k.rcvZ) < Inf: heights.add((k.srcZ + k.rcvZ) / 2)
+  let spacing = surveyGrid(survey).crosslineSpacing
+  let joined = f.joinLine(survey, not o.noStatics, output)
   if not joined.anyIt(it.live):
     raise newException(ValueError, "No live traces joined to the SPS survey.")
-  let binsOff = furthest / spacing
-  output.writeLine(&"Straight line; largest off-line {furthest:.1f} m, {binsOff:.2f} bins.")
-  # A tenth of this line: a few bins on a short one, under the wander a long one may have.
-  if binsOff > bins.len.float64 / 10:
-    raise newException(OtherInput, &"Midpoint {binsOff:.1f} bins off the straight line.")
-  heights.sort()
-  let datumZ = if heights.len == 0: 0.0 else: heights[heights.len div 2]
-  let (dt, datum) = (us / 1000, datumStatics(datumZ, Replacement))
+  let bins = fitLine(joined, shots, spacing, o.offLine, output)
+  var datum: DatumStatics
+  if not o.noStatics: datum = datumFor(joined, o, output)
+  let dt = us / 1000
   let nmo = initNmoParams(siCubic, maxStretch = Stretch, taperMs = StretchTaper)
   output.writeLine(&"{shots.len} shots, {f.len} traces, {ns} samples at {dt:g} ms; shot chunks")
-  output.writeLine(&"{bins.len} CDPs at {spacing:.3f} m, azimuth {grid.azimuthDeg:.3f}°; " &
+  output.writeLine(&"{bins.len} CDPs at {spacing:.3f} m, azimuth {bins.azimuthDeg:.3f}°; " &
     (if survey.gridUnit.known: "metres" else: "SPS units unstated, assuming metres"))
-  output.writeLine(&"Mute {MutePad:g}+{MuteTaper:g} ms; AGC {useGain}; statics {useStatics} " &
-    &"({datumZ:g} m, {Replacement:g} m/s); NMO stretch {Stretch:g}; mean fold")
-  let picks = if args.len > 5 and not args[5].startsWith("--"):
-      parseVelocityCsv(readFile(args[5]))
-    else: scan(f, shots, joined, bins, ns, dt, datum, useStatics, useGain, nmo, output)
-  if picks.len == 0: raise newException(ValueError, "No semblance picks; supply a velocity CSV.")
-  for p in picks:
-    if p.cdp < 1 or p.cdp > float64(bins.len) or p.cdp != trunc(p.cdp):
-      raise newException(OtherInput, &"Velocity CDP {p.cdp:g} is outside CDPs 1..{bins.len}.")
-  let field = initVelocityField(picks, dt, (ns - 1).float64 * dt)
-  field.checkSuits(bins)
-  output.writeLine("cdp,tMs,vrms")
-  for p in picks:
-    for k in p.velocity.knots: output.writeLine(&"{p.cdp:g},{k.tMs:.6f},{k.vrms:.6f}")
+  output.writeLine(&"Mute {MutePad:g}+{MuteTaper:g} ms; AGC {not o.noGain}; statics " &
+    &"{not o.noStatics}; NMO stretch {Stretch:g}; mean fold")
+  let field = userVelocities(args[5], bins, dt, (ns - 1).float64 * dt, output)
   var columns = newSeqWith(bins.len, newSeq[float64](ns))
   for i, v in columns.mpairs: field.vrmsInto(float64(i + 1), 0, dt, v)
+  var places = fullestBins(joined, bins)
   var (acc, corrected) = (initStackAccumulator[float32](bins.len, ns, dt), newSeq[float32](ns))
   var edits: Edits; var stretched = 0
-  for (keys, samples) in prepared(f, shots, joined, ns, dt, datum, useStatics, useGain, edits):
+  for (keys, samples) in prepared(f, shots, joined, ns, dt, datum, o, edits):
     let b = rowBlock(samples)
     for r, k in keys:
       if k.live:
-        let had = liveSpan(b.row(r)).b >= 0
-        let first = nmoInto(b.row(r), 0, corrected, 0, dt, k.offset, columns[bins.binOf(k)], nmo)
+        let (bin, had) = (bins.binOf(k), liveSpan(b.row(r)).b >= 0)
+        for p in places.mitems: # as prepared, before NMO: the panels try every velocity
+          if abs(bin - p.bin) <= 2: p.keys.add k; p.samples.add b.row(r)
+        let first = nmoInto(b.row(r), 0, corrected, 0, dt, k.offset, columns[bin], nmo)
         if had and (first == ns or liveSpan(corrected).b < 0): inc stretched
-        discard acc.addLive(bins.binOf(k), corrected)
-  var section = finishBruteStack(acc, bins)
+        discard acc.addLive(bin, corrected)
+        acc.addMidpoint(bin, k.cmpX, k.cmpY)
+  var section = finishBruteStack(acc, bins, meanMidpoints = true)
   section.intervalUs = us
   for d in writeStack(prefix & ".sgy", section, SegyOutputOptions(measurementSystem: 1)):
     output.writeLine(d)
   output.writeLine(&"Stacked {section.stacked} traces; stretch mute removed {stretched}; " &
     &"{edits.bad} bad amplitudes, {edits.failed} decode failures, {edits.noPick} no mute pick")
   output.writeLine("PNG display clip ±", writePicture(prefix & ".png", section))
-  output.writeLine(&"Elapsed {(getMonoTime() - started).inMilliseconds} ms; peak {peakKiB()} KiB")
+  whereToLook(places, ns, dt, nmo, prefix & "-velocity.png", output)
+func number(arg, name: string; value: var float64): bool =
+  ## Whether `arg` is `name` and one finite number, which it leaves in `value`.
+  arg.len > name.len and arg.startsWith(name) and
+    parseFloat(arg, value, name.len) == arg.len - name.len and abs(value) < Inf
 proc run*(args: openArray[string]; output = stdout; errors = stderr): int =
   ## Returns 1 for processing errors, 2 for bad usage and 3 for another input kind.
-  let firstOption = if args.len > 5 and not args[5].startsWith("--"): 6 else: 5
-  if args.len < 5 or args[firstOption..^1].anyIt(it notin ["--no-statics", "--no-gain"]):
-    errors.writeLine("Usage: linestack input.sgy input.sps input.rps input.xps output-prefix " &
-      "[velocities.csv] [--no-statics] [--no-gain]")
+  const usage = "Usage: linestack input.sgy input.sps input.rps input.xps output-prefix " &
+    "velocities.csv|<v>m/s [--off-line=<m>] [--datum=<m>] [--replacement=<m/s>] " &
+    "[--no-statics] [--no-gain]"
+  var (o, bare) = (Options(), 0.0)
+  if args.len < 6 or args[5].startsWith("--"):
+    errors.writeLine(usage & "\nGive one velocity with its unit, such as 2200m/s, for a first " &
+      "section; read better ones off output-prefix-velocity.png and give them as a file.")
     result = 2
+  elif parseFloat(args[5], bare) == args[5].len:
+    errors.writeLine(&"Velocity {args[5]} has no unit: write {args[5]}m/s."); result = 2
   else:
-    try: stackLine(args, output)
-    except CatchableError as e:
-      errors.writeLine(e.msg)
-      result = if e of OtherInput: 3 else: 1
+    for i in 6..<args.len:
+      if args[i] == "--no-statics": o.noStatics = true
+      elif args[i] == "--no-gain": o.noGain = true
+      elif not (args[i].number("--off-line=", o.offLine) or args[i].number("--datum=", o.datum) or
+          args[i].number("--replacement=", o.replacement)): result = 2
+    if result == 2: errors.writeLine(usage)
+    else:
+      try: stackLine(args, o, output)
+      except CatchableError as e:
+        errors.writeLine(e.msg)
+        result = if e of OtherInput: 3 else: 1
 when isMainModule: quit(run(commandLineParams()))

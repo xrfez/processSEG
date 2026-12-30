@@ -7,13 +7,21 @@
 ## Removing file-kind, axis, repeated record, overwrite or option checks changes their refusals.
 ## Skipping the live-row check adds a trace that was edited out.
 ## Bypassing the SPS and velocity checks changes the errors or admits unusable geometry.
-## Removing scan gain or the trace minimum admits a planted false velocity.
 ## Removing the top mute or the stretch limit fills a sample the stack leaves quiet.
+## Skipping the second pick round leaves the fooled trace unmuted, and counted.
 ## Inverting the grey scale makes the planted peak light.
-## Removing the off-line limit lets the right-angle line pass.
-## Removing the V²·t rise check keeps the planted late slow peak.
-## Removing the empty-scan sentence leaves a 0-pick line with no way to a velocity file.
-import std/[assertions, math, os, strutils, tempfiles]
+## Accepting a run without a velocity, or a number without its unit, changes exit 2 and its
+## sentence.
+## Reading the options past their number, or ignoring them, changes the usage refusal, the moved
+## reflection and the printed assumptions.
+## Dropping the test for an empty velocity file changes its sentence to the library's.
+## Removing the `--off-line` comparison lets the bent line pass its limit; dropping either other
+## outcome of the line fit changes its sentence.
+## Stacking in file order renumbers the CDPs of the reversed file.
+## Bin centres as positions, or no midpoints added, move the written CDP X/Y on the bent line.
+## Gathering one bin each side, or judging from two traces, changes the counts and "not judged".
+## Feeding the largest semblance to the stack flattens the 2600 m/s event the 2000 m/s run leaves.
+import std/[assertions, math, os, sequtils, strformat, strutils, tempfiles]
 import parseSEG, processSEG
 import ../examples/linestack
 import utils/synth
@@ -24,14 +32,38 @@ const
   Shots = 15
   Channels = 19
 
+type Shape = enum shStraight, shBent, shOnePlace, shSquare
+
 func elevation(station: int): float64 =
   if station in 5..8: 132.0 else: 100.0
 
 func dip(midpoint: float64): float64 = 950 + 0.1 * (midpoint - 1000)
 
+func station(shape: Shape; n: int; source: bool): (float64, float64) =
+  ## Easting and northing of source or receiver station `n`.
+  case shape
+  of shStraight: (1000.0 + 100 * n.float64, 500.0)
+  of shBent: # a right angle after station 8
+    if n > 8: (1800.0, 500.0 + 100 * (n - 8).float64) else: (1000.0 + 100 * n.float64, 500.0)
+  of shOnePlace: # two shots of one channel, each at the other's receiver: one midpoint
+    if source: (1000.0 + 200 * n.float64, 500.0) else: (1200.0 - 200 * n.float64, 500.0)
+  of shSquare: # two shots of two channels whose four midpoints are the corners of a square
+    if source: (1000.0, 500.0 + 200 * n.float64) else: (1000.0 + 200 * float64(n == 0), 500.0)
+
+proc midpoints(shape: Shape; shotCount = Shots; channels = Channels): tuple[x, y: seq[float64]] =
+  ## The planted midpoints in record order, the constant trace left out.
+  for s in 0..<shotCount:
+    for ch in 0..<channels:
+      let r = s + ch - channels div 2
+      if not (s == 7 and r == 7):
+        let (a, b) = (shape.station(s, true), shape.station(r, false))
+        result.x.add (a[0] + b[0]) / 2
+        result.y.add (a[1] + b[1]) / 2
+
 proc fixture(args: seq[string]; repeated = false; delayed = false; units = "Metres";
-    missing = false; twoSources = false; measure = 1; bend = false; shotCount = Shots;
-    blankElev = false; contrast = false; lateSlow = false; channels = Channels) =
+    missing = false; twoSources = false; measure = 1; shape = shStraight; shotCount = Shots;
+    blankElev = false; channels = Channels; reversed = false; noiseAlone = false;
+    fooled = false) =
   let half = channels div 2
   var sources, receivers, relations: SpsFile
   if units.len > 0:
@@ -41,17 +73,15 @@ proc fixture(args: seq[string]; repeated = false; delayed = false; units = "Metr
   for r in -half..shotCount + channels - half - 2:
     var k = initSpsPoint(pkReceiver)
     (k.line, k.point) = (1.0, float64(r + 20))
-    var (east, north) = (1000.0 + 100 * r.float64, 500.0)
-    if bend and r > 8: (east, north) = (1800.0, 500.0 + 100 * (r - 8).float64)
+    let (east, north) = shape.station(r, false)
     (k.easting, k.northing, k.elevation) = (east, north, elevation(r))
     receivers.points.add k
   for s in 0..<shotCount:
     var k = initSpsPoint(pkSource)
     (k.line, k.point) = (1.0, s.float64 + 1)
-    var srcZ = if blankElev and s == 0: NaN else: elevation(s)
-    var (east, north) = (1000.0 + 100 * s.float64, 500.0)
-    if bend and s > 8: (east, north) = (1800.0, 500.0 + 100 * (s - 8).float64)
-    (k.easting, k.northing, k.elevation) = (east, north, srcZ)
+    let (east, north) = shape.station(s, true)
+    (k.easting, k.northing, k.elevation) =
+      (east, north, if blankElev and s == 0: NaN else: elevation(s))
     sources.points.add k
     var rel = initSpsRelation()
     (rel.fieldRecord, rel.srcLine, rel.srcPoint) = (int64(101 + s), k.line, k.point)
@@ -62,6 +92,8 @@ proc fixture(args: seq[string]; repeated = false; delayed = false; units = "Metr
     if twoSources and s == 1:
       rel.fieldRecord = 101
       relations.relations.add rel
+  for n in 0..<shotCount:
+    let s = if reversed: shotCount - 1 - n else: n # only the order in the file changes
     for ch in 0..<channels:
       let r = s + ch - half
       let offset = 100.0 * abs(r - s).float64
@@ -72,20 +104,15 @@ proc fixture(args: seq[string]; repeated = false; delayed = false; units = "Metr
         trace.addDc(500)
       else:
         trace.addNoise(0.003, seed = 1 + ch + s * Channels)
-        trace.addOnset(Dt, 70 + offset / 3.2 + late, 10, amp = 2.0, decayMs = 45)
-        let early = int(round(nmoTime(offset, 2000, 80) / Dt))
-        if not lateSlow and early in 0..<Samples: trace.addSpike(early, 8.0)
-        trace.addRicker(Dt, nmoTime(offset, 2000, 500) + late, 28)
-        if not lateSlow:
+        if not noiseAlone:
+          trace.addOnset(Dt, 70 + offset / 3.2 + late, 10, amp = 2.0, decayMs = 45)
+          let early = int(round(nmoTime(offset, 2000, 80) / Dt))
+          if early in 0..<Samples: trace.addSpike(early, 8.0)
+          trace.addRicker(Dt, nmoTime(offset, 2000, 500) + late, 28)
           trace.addRicker(Dt, nmoTime(offset, 2600, dip(midpoint)) + late, 28, amp = 0.7)
           if offset >= 700: trace.addRicker(Dt, nmoTime(offset, 2000, 300), 28, amp = 6.0)
-        if lateSlow and abs(r - s) <= 6:
-          trace.addRicker(Dt, nmoTime(offset, 1200, 1000), 28, amp = 4.0)
-        if contrast and abs(r - s) <= 2:
-          trace.addRicker(Dt, nmoTime(offset, 1300, 280), 28, amp = 4.0)
-        if contrast and s == 7 and abs(r - s) <= 1:
-          for j in 0..<trace.len: trace[j] *= 40
-          trace.addRicker(Dt, nmoTime(offset, 1400, 500), 28, amp = 80)
+          # A burst before the first break of one near trace: the first round finds no pick.
+          if fooled and s == 3 and r == 4: trace.addOnset(Dt, 12, 80, amp = 10.0, decayMs = 2)
       var header = initTraceKeys()
       (header.record, header.channel) = (101.0 + s.float64, 1.0 + ch.float64)
       (header.srcPoint, header.t0Ms, header.intervalUs, header.status) =
@@ -109,21 +136,15 @@ proc runExample(args: seq[string]; dir: string): tuple[code: int; log: string; e
     result.code = linestack.run(args, output, errors)
   (result.log, result.errors) = (readFile(outPath), readFile(errPath).strip)
 
-proc peakLines(log: string): seq[seq[string]] =
-  for line in log.splitLines:
-    if line.startsWith("CDP") and "semblance" in line and "traces" notin line:
-      let parts = line.split
-      if parts.len >= 6: result.add parts
-
-proc strongVelocities(log: string): seq[float64] =
-  for parts in peakLines(log):
-    if parseFloat(parts[5]) >= 0.5: result.add parseFloat(parts[3])
+proc lookTable(log: string): seq[seq[string]] =
+  ## The rows of the where-to-look table split at blanks: the time, then two words per place.
+  let start = log.find("\nfrom ms")
+  doAssert start > 0 and
+    "Largest semblance per 200 ms: where to look, not picks.\nfrom ms" in log, log
+  for line in log.substr(start + 1).splitLines[1..^1]:
+    if line.len > 0: result.add line.splitWhitespace
 
 proc near(v, target: float64): bool = abs(v - target) / target <= 0.05
-
-proc hasNear(vs: seq[float64]; target: float64): bool =
-  for v in vs:
-    if near(v, target): result = true
 
 proc pngGrey(png: string): seq[char] =
   let idat = png.find("IDAT")
@@ -172,71 +193,161 @@ proc checkSection(path: string; useStatics = true; useGain = true; expectedFold 
       doAssert abs(traces[i, 40]) < 0.12, "top mute left " & $traces[i, 40]
       doAssert abs(traces[i, 150]) < 0.15, "stretch mute left " & $traces[i, 150]
 
+proc eventMs(path: string; bin: int; nearMs: float64): tuple[ms: float64; amp: float32] =
+  ## The time and size of the largest sample within 60 ms of `nearMs` on the stacked trace `bin`.
+  var f = openSeismic(path, keys = true)
+  defer: f.close()
+  var traces = newTraceTensor[float32](f.len, Samples)
+  var failed: seq[int]
+  doAssert f.readTracesInto(0..<f.len, traces, failed) == 0
+  let at = int(round(nearMs / Dt))
+  var peak = at - 30
+  for j in (at - 30)..(at + 30):
+    if traces[bin, j] > traces[bin, peak]: peak = j
+  (peak.float64 * Dt, traces[bin, peak])
+
 proc main*() =
   let scratch = currentSourcePath().parentDir.parentDir / ".scratch"
   createDir(scratch)
   let dir = createTempDir("fieldstack_", "", scratch)
   defer: removeDir(dir)
-  let args = @[dir / "test.sgy", dir / "test.sps", dir / "test.rps", dir / "test.xps", dir / "auto"]
+  let args = @[dir / "test.sgy", dir / "test.sps", dir / "test.rps", dir / "test.xps",
+    dir / "first"]
+  proc to(args: seq[string]; prefix: string): seq[string] =
+    result = args
+    result[4] = dir / prefix
   fixture(args)
-  let auto = runExample(args, dir)
-  doAssert auto.code == 0, auto.errors & "\n" & auto.log
-  doAssert "semblance" in auto.log and "cdp,tMs,vrms" in auto.log, auto.log
-  doAssert "1 bad amplitudes" in auto.log and "0 without usable survey geometry" in auto.log,
-    auto.log
-  doAssert auto.log.count("Source point example:") == 1 and
-    "285 traces with different source point numbers" in auto.log, auto.log
-  checkSection(args[4] & ".sgy")
+
+  # A first run with one number: a section, the user's velocity printed as a file, the table.
+  let first = runExample(args & @["2000m/s"], dir)
+  doAssert first.code == 0, first.errors & "\n" & first.log
+  doAssert first.log.startsWith("Stacking one 2-D land line with the velocities given."), first.log
+  doAssert "cdp,tMs,vrms\n1,0.000000,2000.000000\n" in first.log, first.log
+  doAssert "1 bad amplitudes" in first.log and "0 without usable survey geometry" in first.log,
+    first.log
+  doAssert first.log.count("Source point example:") == 1 and
+    "285 traces with different source point numbers" in first.log, first.log
+  doAssert "stretch mute removed" in first.log and "no mute pick" in first.log, first.log
+  doAssert "median 0.0 m (0.00 bins) and at most 0.0 m (0.00 bins) from the line through them; " &
+    "the stack mixes the ground over that width." in first.log, first.log
+  doAssert "Assumed datum: 100 m, the median" in first.log and
+    "Assumed replacement velocity: 2000 m/s" in first.log, first.log
+
+  # Where to look: every live trace of the fullest bin of each third and of two bins each side.
+  var folds = newSeq[int](47)
+  for s in 0..<Shots:
+    for ch in 0..<Channels: inc folds[2 * s + ch]
+  var cdps, counts: seq[string]
+  for part in 0..<3:
+    var best = part * 47 div 3
+    for i in best..<((part + 1) * 47 div 3):
+      if folds[i] > folds[best]: best = i
+    cdps.add $(best + 1)
+    # less the constant trace, which is in bin 23
+    counts.add $(sum(folds[best - 2..best + 2]) - int(abs(best - 23) <= 2))
+  doAssert &"Semblance of the {counts.join(\", \")} live traces at CDP {cdps.join(\", \")} and " &
+    "two bins each side: every 10 ms of the record in 24 ms windows, 1200 to 4200 m/s every " &
+    "50 m/s, judged where 8 traces or more have samples." in first.log, first.log
+  let table = lookTable(first.log)
+  doAssert table.len == 7 and table.allIt(it.len == 7), $table
+  doAssert table.mapIt(it[0]) == @["0", "200", "400", "600", "800", "1000", "1200"], $table
+  doAssert near(parseFloat(table[2][3]), 2000) and parseFloat(table[2][4]) > 0.5, $table[2]
+  doAssert near(parseFloat(table[5][3]), 2600) and parseFloat(table[5][4]) > 0.4, $table[5]
+  for word in ["straight", "doubtful", "found"]:
+    doAssert word notin first.log.toLowerAscii, first.log
+  let panels = readFile(args[4] & "-velocity.png")
+  doAssert panels.startsWith("\x89PNG\r\n\x1a\n") and panels.len in 200_000..300_000
+  let look = pngGrey(panels)
+  # The middle panel, 500 ms: dark at 2000 m/s, light at 4000 m/s.
+  doAssert int(look[146 * 705 + 1 + 315]) + 60 < int(look[146 * 705 + 1 + 447]),
+    $int(look[146 * 705 + 1 + 315]) & " against " & $int(look[146 * 705 + 1 + 447])
+
+  # A second run with a file, as a viewer brings one. Nothing of the table entered the first
+  # stack: the 2600 m/s event it shows is flat only with the file.
   let csv = dir / "vel.csv"
   writeFile(csv, "cdp,tMs,vrms\n24,500,2000\n24,1020,2600\n")
-  var typed = args
-  typed[4] = dir / "manual"
-  let manual = runExample(typed & @[csv, "--no-gain"], dir)
-  doAssert manual.code == 0 and "24,500.000000,2000.000000" in manual.log, manual.errors
-  checkSection(typed[4] & ".sgy", useGain = false)
-  let png = readFile(args[4] & ".png")
+  let typed = runExample(args.to("typed") & @[csv], dir)
+  doAssert typed.code == 0 and "24,500.000000,2000.000000" in typed.log, typed.errors
+  checkSection(dir / "typed.sgy")
+  doAssert lookTable(typed.log) == table, typed.log
+  let given = eventMs(dir / "typed.sgy", 23, 1020).amp
+  let constant = eventMs(args[4] & ".sgy", 23, 1020).amp
+  doAssert given > 1.3 * constant, $given & " against " & $constant
+  let manual = runExample(args.to("manual") & @[csv, "--no-gain"], dir)
+  doAssert manual.code == 0, manual.errors
+  checkSection(dir / "manual.sgy", useGain = false)
+  let png = readFile(dir / "typed.png")
   doAssert png.startsWith("\x89PNG\r\n\x1a\n") and png.len in 200_000..300_000
   let grey = pngGrey(png)
   let peakPx = int(grey[145 * 705 + 1 + 362])
   doAssert peakPx < 80, "positive peak is not dark: " & $peakPx
   doAssert int(grey[148 * 705 + 1 + 362]) > 140, "Ricker side lobe is not light"
 
-  typed[4] = dir / "no-statics"
-  let unstatic = runExample(typed & @[csv, "--no-statics"], dir)
-  doAssert unstatic.code == 0, unstatic.errors
-  checkSection(typed[4] & ".sgy", useStatics = false)
+  let unstatic = runExample(args.to("no-statics") & @[csv, "--no-statics"], dir)
+  doAssert unstatic.code == 0 and "Assumed" notin unstatic.log, unstatic.errors & unstatic.log
+  checkSection(dir / "no-statics.sgy", useStatics = false)
 
-  var other = args
-  other[0] = args[4] & ".sgy"
+  # The assumptions are what the options give when they are typed; other values move the section.
+  let stated = runExample(args.to("stated") & @[csv, "--datum=100", "--replacement=2000"], dir)
+  doAssert stated.code == 0 and "Assumed" notin stated.log, stated.errors & stated.log
+  doAssert readFile(dir / "stated.sgy") == readFile(dir / "typed.sgy")
+  let raised = runExample(args.to("raised") & @[csv, "--datum=120"], dir)
+  doAssert raised.code == 0 and "Assumed datum" notin raised.log and
+    "Assumed replacement velocity: 2000 m/s" in raised.log, raised.errors & raised.log
+  let later = eventMs(dir / "raised.sgy", 15, 500).ms
+  doAssert abs(later - 520) <= 4, $later
+  let slow = runExample(args.to("slow") & @[csv, "--replacement=1000"], dir)
+  doAssert slow.code == 0 and "Assumed datum: 100 m" in slow.log and
+    "Assumed replacement" notin slow.log, slow.errors & slow.log
+  # Half the traces of CDP 24 have an end on the hill: its correction doubled, they stack apart.
+  let apart = eventMs(dir / "slow.sgy", 23, 500).amp
+  let flat = eventMs(dir / "typed.sgy", 23, 500).amp
+  doAssert apart < 0.8 * flat, $apart & " against " & $flat
+
+  # No velocity, a number without its unit, an option the program does not have.
+  const hint = "Give one velocity with its unit, such as 2200m/s"
+  for missing in [args, args & @["--no-gain"]]:
+    let none = runExample(missing, dir)
+    doAssert none.code == 2 and none.errors.startsWith("Usage: linestack") and
+      hint in none.errors and none.log.len == 0, $none
+  let bare = runExample(args & @["2000"], dir)
+  doAssert bare.code == 2 and bare.errors == "Velocity 2000 has no unit: write 2000m/s.", $bare
+  for options in [@["--unrecognized"], @["--datum=high"], @["--off-line="],
+      @["--replacement=2000m/s"], @["--datum=100", "--datum="]]:
+    let usage = runExample(args & @["2000m/s"] & options, dir)
+    doAssert usage.code == 2 and usage.errors.startsWith("Usage: linestack") and
+      hint notin usage.errors, $usage
+
+  var other = args.to("refused")
+  other[0] = dir / "typed.sgy"
   other[1] = dir / "missing.sps"
-  other[4] = dir / "refused"
-  let refused = runExample(other, dir)
+  let refused = runExample(other & @[csv], dir)
   doAssert refused.code == 3 and refused.log.len == 0 and
     refused.errors == "The input contains stack or multi-source gathers.",
     $refused
 
   other[0] = dir / "other.dat"
   writeFile(other[0], "unknown field format")
-  let unknown = runExample(other, dir)
+  let unknown = runExample(other & @[csv], dir)
   doAssert unknown.code == 3 and
     unknown.errors == "The input is not a SEG-Y file of shot records.", $unknown
 
   var malformed = @[dir / "wrong-input.sgy", dir / "wrong.sps", dir / "wrong.rps",
     dir / "wrong.xps", dir / "wrong"]
   fixture(malformed, repeated = true)
-  let duplicate = runExample(malformed, dir)
+  let duplicate = runExample(malformed & @[csv], dir)
   doAssert duplicate.code == 3 and "Missing or repeated shot record number" in duplicate.errors,
     $duplicate
   fixture(malformed, delayed = true)
-  let delay = runExample(malformed, dir)
+  let delay = runExample(malformed & @[csv], dir)
   doAssert delay.code == 3 and "lacks the common zero-start sample axis" in delay.errors,
     $delay
 
   fixture(malformed, twoSources = true)
-  let two = runExample(malformed, dir)
+  let two = runExample(malformed & @[csv], dir)
   doAssert two.code == 3 and "SPS record 101 lists more than one source." in two.errors, $two
   fixture(malformed, units = "Feet")
-  let feet = runExample(malformed, dir)
+  let feet = runExample(malformed & @[csv], dir)
   doAssert feet.code == 3 and feet.log.len == 0 and
     feet.errors == "The input survey coordinates are not in metres.", $feet
   fixture(malformed, missing = true)
@@ -247,89 +358,121 @@ proc main*() =
   checkSection(malformed[4] & ".sgy", expectedFold = 7)
 
   writeFile(malformed[3], "")
-  let emptySps = runExample(malformed, dir)
+  let emptySps = runExample(malformed & @[csv], dir)
   doAssert emptySps.code == 1 and "Incomplete SPS survey" in emptySps.errors, $emptySps
 
   let emptyCsv = dir / "empty.csv"
   writeFile(emptyCsv, "cdp,tMs,vrms\n")
   let noVelocity = runExample(args & @[emptyCsv], dir)
-  doAssert noVelocity.code == 1 and "No semblance picks; supply a velocity CSV." in
-      noVelocity.errors,
+  doAssert noVelocity.code == 1 and noVelocity.errors == emptyCsv & " holds no velocity.",
     $noVelocity
 
-  let usage = runExample(args & @["--unrecognized"], dir)
-  doAssert usage.code == 2 and usage.errors.startsWith("Usage: linestack"), $usage
   var same = args
   same[4] = changeFileExt(args[0], "")
-  let overwrite = runExample(same, dir)
+  let overwrite = runExample(same & @[csv], dir)
   doAssert overwrite.code == 1 and "would overwrite an input file" in overwrite.errors,
     $overwrite
-  doAssert auto.log.startsWith("Stacking one straight 2-D land line."), auto.log
-  doAssert "Straight" in auto.log and "largest off-line" in auto.log, auto.log
-  doAssert "stretch mute removed" in auto.log, auto.log
-  let picked = strongVelocities(auto.log)
-  doAssert hasNear(picked, 2000) and hasNear(picked, 2600), $picked
-  for line in auto.log.splitLines:
-    if " 1 picks" in line: doAssert "only one velocity was found here" in line, line
-    if " 0 picks" in line: doAssert "No velocity was found here" in line, line
-  var thin = args
-  thin[4] = dir / "thin"
-  fixture(thin, shotCount = 2, channels = 3)
-  let thinRun = runExample(thin, dir)
-  var sawEmpty = false
-  for line in thinRun.log.splitLines:
-    if " 0 picks" in line:
-      sawEmpty = true
-      doAssert "No velocity was found here" in line, line
-  doAssert sawEmpty, thinRun.log
+  copyFile(csv, dir / "kept-velocity.png") # a velocity file where the panels would be written
+  let kept = runExample(args.to("kept") & @[dir / "kept-velocity.png"], dir)
+  doAssert kept.code == 1 and "would overwrite an input file" in kept.errors and
+    readFile(dir / "kept-velocity.png") == readFile(csv), $kept
 
-  var contrastArgs = args
-  contrastArgs[4] = dir / "contrast"
-  fixture(contrastArgs, contrast = true)
-  let contrast = runExample(contrastArgs, dir)
-  doAssert contrast.code == 0, contrast.errors & "\n" & contrast.log
-  let falsePick = strongVelocities(contrast.log)
-  doAssert hasNear(falsePick, 2000) and hasNear(falsePick, 2600), $falsePick
-  for v in falsePick:
-    doAssert not near(v, 1400) and not near(v, 1300), "false velocity " & $v
-  var lateArgs = args
-  lateArgs[4] = dir / "late"
-  fixture(lateArgs, lateSlow = true)
-  let late = runExample(lateArgs, dir)
-  doAssert late.code == 0, late.errors & "\n" & late.log
-  doAssert hasNear(strongVelocities(late.log), 2000), late.log
-  var keptSlow = false
-  for parts in peakLines(late.log):
-    if parseFloat(parts[2]) > 800 and parseFloat(parts[3]) < 1500: keptSlow = true
-  doAssert not keptSlow, late.log
+  # A burst before the first break of one near trace leaves the first round without a pick
+  # there; the second round, beside the shot's fitted line, finds the break and mutes it.
+  fixture(args.to("fooled"), fooled = true)
+  let fooled = runExample(args.to("fooled") & @[csv, "--no-gain"], dir)
+  doAssert fooled.code == 0 and "0 no mute pick" in fooled.log, fooled.errors & fooled.log
+  let leftover = eventMs(dir / "fooled.sgy", 16, 80).amp
+  doAssert leftover < 0.12, "the fooled trace kept its first break: " & $leftover
 
-  var feetHeader = args
-  feetHeader[4] = dir / "feet-header"
+  # Too few traces to judge: every cell says so, and the section is still written.
+  fixture(args.to("thin"), shotCount = 2, channels = 3)
+  let thin = runExample(args.to("thin") & @["2000m/s"], dir)
+  doAssert thin.code == 0, thin.errors & "\n" & thin.log
+  let unjudged = lookTable(thin.log)
+  doAssert unjudged.len == 7 and
+    unjudged.allIt(it[1..^1] == @["not", "judged", "not", "judged", "not", "judged"]), thin.log
+
+  # Noise alone: the table prints what it measured and names nothing.
+  fixture(args.to("noise"), noiseAlone = true)
+  let noise = runExample(args.to("noise") & @["2000m/s"], dir)
+  doAssert noise.code == 0, noise.errors & "\n" & noise.log
+  for row in lookTable(noise.log):
+    for cell in countup(1, 5, 2):
+      doAssert parseFloat(row[cell]) in 1200.0..4200.0 and parseFloat(row[cell + 1]) < 0.3, $row
+  for word in ["straight", "doubtful", "found", "reflect"]:
+    doAssert word notin noise.log.toLowerAscii, noise.log
+
+  # Shots in reverse order in the file: the same line, table and section.
+  fixture(args.to("reversed"), reversed = true)
+  let reversed = runExample(args.to("reversed") & @[csv], dir)
+  doAssert reversed.code == 0, reversed.errors & "\n" & reversed.log
+  doAssert lookTable(reversed.log) == table, reversed.log
+  doAssert readFile(dir / "reversed.sgy") == readFile(dir / "typed.sgy")
+  fixture(args)
+
+  var feetHeader = args.to("feet-header")
   fixture(feetHeader, units = "", measure = 2)
-  let headerFeet = runExample(feetHeader, dir)
+  let headerFeet = runExample(feetHeader & @[csv], dir)
   doAssert headerFeet.code == 3 and "feet" in headerFeet.errors and headerFeet.log.len == 0,
     $headerFeet
 
-  var bent = args
-  bent[4] = dir / "bent"
-  fixture(bent, bend = true)
-  let crooked = runExample(bent, dir)
-  doAssert crooked.code == 3 and "off the straight line" in crooked.errors, $crooked
-  doAssert "Straight" in crooked.log and "largest off-line" in crooked.log, crooked.log
+  # A bent line: the measured distances, no verdict; the user's limit stops it with both numbers.
+  let bent = args.to("bent")
+  fixture(bent, shape = shBent)
+  let (bx, by) = midpoints(shBent)
+  var (allX, allY) = (bx, by) # the fit is made before the constant trace is edited out
+  allX.insert(1700, 7 * Channels + 9 - 2)
+  allY.insert(500, 7 * Channels + 9 - 2)
+  let fit = fitLineBinning(allX, allY, 50)
+  doAssert fit.kind == lfFitted and fit.maxOffLine > 250
+  let (median, largest) = (fit.medianOffLine, fit.maxOffLine)
+  let measured = &"Midpoints lie a median {median:.1f} m ({median / 50:.2f} bins) and at most " &
+    &"{largest:.1f} m ({largest / 50:.2f} bins) from the line through them"
+  let crooked = runExample(bent & @["2000m/s"], dir)
+  doAssert crooked.code == 0 and measured & "; the stack mixes the ground" in crooked.log and
+    "straight" notin crooked.log.toLowerAscii, $crooked
+  let wide = runExample(bent & @["2000m/s", "--off-line=5000"], dir)
+  doAssert wide.code == 0 and measured in wide.log, $wide
+  let limited = runExample(bent & @["2000m/s", "--off-line=250"], dir)
+  doAssert limited.code == 3 and limited.errors == measured & ": above --off-line=250.", $limited
+  # The positions written are the mean midpoints of the traces stacked, not the bin centres.
+  var (sumX, sumY, n) = (newSeq[float64](fit.binning.len), newSeq[float64](fit.binning.len),
+    newSeq[int](fit.binning.len))
+  for i in 0..<bx.len:
+    let bin = fit.binning.binAt(bx[i], by[i])
+    sumX[bin] += bx[i]; sumY[bin] += by[i]; inc n[bin]
+  var written = openSeismic(dir / "bent.sgy", keys = true)
+  defer: written.close()
+  doAssert written.len == fit.binning.len
+  var offCentre = 0
+  for bin in 0..<written.len:
+    let (key, centre) = (written.traceKeys(bin), fit.binning.location(bin))
+    if n[bin] > 0:
+      doAssert abs(key.cmpX - sumX[bin] / n[bin].float64) < 0.01 and
+        abs(key.cmpY - sumY[bin] / n[bin].float64) < 0.01, "CDP " & $(bin + 1) & ": " & $key.cmpX
+      if hypot(key.cmpX - centre.x, key.cmpY - centre.y) > 10: inc offCentre
+  doAssert offCentre > 5, $offCentre
 
-  var one = args
-  one[4] = dir / "one-shot"
-  fixture(one, shotCount = 1)
-  let single = runExample(one, dir)
+  # The line fit's two other outcomes.
+  fixture(args.to("one-place"), shape = shOnePlace, shotCount = 2, channels = 1)
+  let onePlace = runExample(args.to("one-place") & @["2000m/s"], dir)
+  doAssert onePlace.code == 3 and
+    onePlace.errors == "All midpoints lie at one place, which gives no line.", $onePlace
+  fixture(args.to("square"), shape = shSquare, shotCount = 2, channels = 2)
+  let square = runExample(args.to("square") & @["2000m/s"], dir)
+  doAssert square.code == 3 and
+    square.errors == "The midpoints lie as wide as long, which gives no line.", $square
+
+  fixture(args.to("one-shot"), shotCount = 1)
+  let single = runExample(args.to("one-shot") & @["2000m/s"], dir)
   doAssert single.code == 3 and "at least two shot positions" in single.errors, $single
 
-  var bare = args
-  bare[4] = dir / "no-elev"
-  fixture(bare, blankElev = true)
-  let noElev = runExample(bare, dir)
+  fixture(args.to("no-elev"), blankElev = true)
+  let noElev = runExample(args.to("no-elev") & @[csv], dir)
   doAssert noElev.code == 1 and "source" in noElev.errors and "receiver" in noElev.errors,
     $noElev
-  let noElevStatic = runExample(bare & @[csv, "--no-statics"], dir)
+  let noElevStatic = runExample(args.to("no-elev") & @[csv, "--no-statics"], dir)
   doAssert noElevStatic.code == 0, noElevStatic.errors
 
   fixture(args)
