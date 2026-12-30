@@ -22,6 +22,7 @@ type
     inferredAux, positioned, pointsCompared, firstConfident, confident: int
     joins: array[JoinMatch, int]
     flags: array[AmplitudeFlag, int]
+    noise: array[NoiseState, int]
 
 func num(x: float64): string = ($x).dup(removeSuffix(".0"))
 func recordCount(n: int): string = $n & (if n == 1: " record" else: " records")
@@ -103,8 +104,7 @@ proc traceQc(samples: Tensor[float32]; meta: ChunkMeta; keys: var openArray[Trac
   let first = picks.countIt(it.confidence >= 0.5)
   var fit: ShotFit
   fitShot(meta, picks, ShotFitParams(), fit)
-  let usable = fit.v1 < Inf # fitShot returns a positive velocity or NaN.
-  if usable:
+  if fit.v1 < Inf: # fitShot returns a positive velocity or NaN.
     let second = initFirstBreakPlan(float32,
       FirstBreakParams(searchStartMs: -60, searchEndMs: 60), meta.dtMs, b.cols)
     r.ws.reserve(second)
@@ -117,6 +117,7 @@ proc traceQc(samples: Tensor[float32]; meta: ChunkMeta; keys: var openArray[Trac
   var noise: NoiseResult
   meta.traceRolesInto(gdCommonSource, [], roles)
   noiseQc(meta, amps, picks, fit, roles, amp, ExclusionParams(), gdCommonSource, noise, r.ws)
+  for state in noise.state: inc r.noise[state]
   for i, a in amps:
     let k = meta.keys(i)
     for flag in a.flags: inc r.flags[flag]
@@ -131,12 +132,10 @@ proc traceQc(samples: Tensor[float32]; meta: ChunkMeta; keys: var openArray[Trac
   let (snr, ffid) = (unitSnrDb(w, used), meta.keys(0).record)
   if abs(snr) < Inf: r.ranking.add (snr, ffid)
   else: r.unranked.add num(ffid)
-  let confident = picks.countIt(it.confidence >= 0.5)
+  let final = picks.countIt(it.confidence >= 0.5)
   r.firstConfident += first
-  r.confident += confident
-  output.writeLine(&"  first breaks confident={first}->{confident} line=",
-    (if usable: "usable" else: "unavailable"), &" SNR={snr:.2f} dB rows={used.len}")
-
+  r.confident += final
+  output.writeLine(&"  first breaks confident={first}->{final} SNR={snr:.2f} dB rows={used.len}")
 proc fold(g: SurveyGeometry; actual: FoldMap; output: File) =
   let (grid, origin) = (actual.binning, actual.binning.location(0))
   let planned = preplotFold(g, grid, maxBins = MaxBins)
@@ -174,6 +173,7 @@ proc summarizeReport(g: SurveyGeometry; traces: int; r: Report; output: File) =
   output.writeLine(&"First breaks confident={r.firstConfident}->{r.confident}")
   output.writeLine("  Local SNR sets confidence. A later arrival can score high. Check the overlay.")
   for flag in AmplitudeFlag: output.writeLine(flag, " traces=", r.flags[flag])
+  for state in NoiseState: output.writeLine("  ", state, ": ", r.noise[state], " traces")
   output.writeLine("Header positions: ", if r.positioned == 0: "none"
     else: &"not checked: lineqc does not compare them ({r.positioned} traces carry one; " &
       "docs/guide/qc.md, Comparing station positions)")

@@ -11,15 +11,21 @@
 ## Fail-first: the old gather source count rejects varying positions and unknown indices.
 ## The old report rounds large record numbers, uses the plural for one record,
 ## calls a loud near-source trace noisy, and has no second pass beside a shot fit.
+## Each of these alone fails its block: leaving out the second round, adding no model time back
+## to its picks, dropping the check for a finite velocity or for a finite trace time, letting
+## doubtful picks into the SNR, and counting every trace as judged for noise.
+## Arrivals, trace levels and record SNRs differ on purpose. Where they were equal, rounding
+## chose the fit, the noisy trace or the ranking, and release builds gave another report.
 
-import std/[assertions, os, parseutils, sequtils, strutils, tempfiles]
+import std/[assertions, math, os, parseutils, sequtils, strutils, tempfiles]
 import parseSEG, processSEG
-import ../examples/lineqc
+import ../examples/lineqc {.all.} # traceQc: a SEG-Y header always gives a time and an offset.
 import utils/synth
 
 const
   Channels = 6
   MetresPerFoot = 0.3048
+  SlownessMsPerM = 0.32 ## Four samples between stations, so every onset is on a sample.
 
 type
   Survey = object
@@ -78,8 +84,12 @@ proc writeRecords(path: string; survey: Survey; measurementSystem: int16; statio
       (k.srcLine, k.srcPoint) = (1.0, survey.firstPoint + record.float64)
       (k.rcvLine, k.rcvPoint) = (1.0, 1.0 + i.float64)
       var x = newSeq[float32](200)
-      for j in 0..<x.len: x[j] = if j mod 2 == 0: 0.01'f32 else: -0.01'f32
-      x.addOnset(2, 80, 30)
+      # The background falls 0.2 dB a record: equal SNRs would be ranked by rounding alone.
+      let background = float32(0.01 * pow(10, -0.01 * record.float64))
+      for j in 0..<x.len: x[j] = if j mod 2 == 0: background else: -background
+      x.addOnset(2, 80 + SlownessMsPerM * abs(k.offset), 30)
+      # Between equal levels, rounding alone would decide which trace is noisy.
+      for sample in x.mitems: sample *= float32(1 + 0.01 * i.float64)
       change(k, x)
       writer.writeTrace(k, x)
   doAssert not writer.close().hasErrors
@@ -99,13 +109,13 @@ warning unsupportedRevision [<input>/test.sps]: no SPS revision in H00; read as 
 warning unsupportedRevision [<input>/test.rps]: no SPS revision in H00; read as 2.1 from the column layout (set SpsOptions.revision to choose)
 warning unsupportedRevision [<input>/test.xps]: no SPS revision in H00; read as 2.1 from the column layout (set SpsOptions.revision to choose)
 XPS 10 (by FFID 10, traces by channel): 6 expected, 6 present (6 live), 0 missing in 0 ranges, 0 unlisted, 0 duplicated; traces 6: 6 live, 0 dead, 0 aux, 0 failed
-  first breaks confident=6->6 line=unavailable SNR=31.67 dB rows=6
+  first breaks confident=6->6 SNR=31.67 dB rows=6
 XPS 11 (by FFID 11, traces by channel): 6 expected, 6 present (6 live), 0 missing in 0 ranges, 0 unlisted, 0 duplicated; traces 6: 6 live, 0 dead, 0 aux, 0 failed
-  first breaks confident=6->6 line=unavailable SNR=31.67 dB rows=6
+  first breaks confident=6->6 SNR=31.87 dB rows=6
 XPS 12 (by FFID 12, traces by channel): 6 expected, 6 present (6 live), 0 missing in 0 ranges, 0 unlisted, 0 duplicated; traces 6: 6 live, 0 dead, 0 aux, 0 failed
-  first breaks confident=6->6 line=unavailable SNR=31.67 dB rows=6
+  first breaks confident=6->6 SNR=32.07 dB rows=6
 XPS 13 (by FFID 13, traces by channel): 6 expected, 6 present (6 live), 0 missing in 0 ranges, 0 unlisted, 0 duplicated; traces 6: 6 live, 0 dead, 0 aux, 0 failed
-  first breaks confident=6->6 line=unavailable SNR=31.67 dB rows=6
+  first breaks confident=6->6 SNR=32.27 dB rows=6
 Records=4 matched=4 traces=24 present=24 expected-in-matched=24 unknown negative-channel auxiliary=0
 Missing records: 0 of 4
 Header source points unlike the survey's, joined by record and channel: 0 of 4 records
@@ -126,19 +136,24 @@ spiky traces=0
 dc offset traces=0
 weak traces=0
 noisy traces=0
+  judged: 24 traces
+  not judged: inside the exclusion area: 0 traces
+  not judged: no usable samples: 0 traces
+  not judged: node incomplete: 0 traces
+  not judged: sensor or station unknown: 0 traces
 """ & HeaderPositions & """
 
 Fold planned=24 live=24 differing bins=0 outside=0/0 no position=0/0 grid=1x12 along/across=12.500000000000/25.000000000000 azimuth=90.000000000000 origin=(1012.500000000000, 1000.000000000000) Metres
 Worst records by measurable SNR
   record 10 SNR=31.67 dB
-  record 11 SNR=31.67 dB
-  record 12 SNR=31.67 dB
-  record 13 SNR=31.67 dB
+  record 11 SNR=31.87 dB
+  record 12 SNR=32.07 dB
+  record 13 SNR=32.27 dB
 """
   PlantedReport = """
 XPS 10 (by FFID 10, traces by station): 6 expected, 6 present (6 live), 0 missing in 0 ranges, 0 unlisted, 0 duplicated; traces 7: 6 live, 0 dead, 1 aux, 0 failed
   record 10 channel 2 {dead}
-  first breaks confident=5->5 line=unavailable SNR=31.67 dB rows=5
+  first breaks confident=5->5 SNR=31.67 dB rows=5
 Records=1 matched=1 traces=7 present=6 expected-in-matched=6 unknown negative-channel auxiliary=1
 Header source points unlike the survey's, joined by record and channel: 1 of 1 record
   source differs: record 10: header 77, X file 1/100
@@ -159,6 +174,11 @@ spiky traces=0
 dc offset traces=0
 weak traces=0
 noisy traces=0
+  judged: 5 traces
+  not judged: inside the exclusion area: 0 traces
+  not judged: no usable samples: 2 traces
+  not judged: node incomplete: 0 traces
+  not judged: sensor or station unknown: 0 traces
 Worst records by measurable SNR
   record 10 SNR=31.67 dB
 """
@@ -236,11 +256,12 @@ proc main*() =
   const
     RecordSummary = "Records=4 matched=4 traces=24 present=24 expected-in-matched=24"
     PointSummary = "Header source points unlike the survey's, joined by record and channel: "
-    Pick = "  first breaks confident=6->6 line=unavailable SNR=31.67 dB rows=6\n"
+    Pick = "  first breaks confident=6->6 SNR=31.67 dB rows=6\n"
+    Pick11 = "  first breaks confident=6->6 SNR=31.87 dB rows=6\n"
+    Pick13 = "  first breaks confident=6->6 SNR=32.27 dB rows=6\n"
     RecordCounts = ": 6 expected, 6 present (6 live), 0 missing in 0 ranges, 0 unlisted, " &
       "0 duplicated; traces 6: 6 live, 0 dead, 0 aux, 0 failed\n"
     FoldCounts = "Fold planned=24 live=24 differing bins=0 outside=0/0 no position=0/0"
-    UnchangedSnr = " SNR=31.67 dB\n"
     One = Survey(numbers: @[10])
     ByStation = "traces by station"
 
@@ -277,15 +298,53 @@ proc main*() =
         for sample in x.mitems: sample *= 50
     let spread = Survey(numbers: @[10], channels: 30)
     let text = reportOf(spread, spread, loud, name = "near-source level")
-    doAssert "noisy traces=1\n" in text and "  record 10 channel 25 {noisy}\n" in text, text
+    doAssert "noisy traces=1\n  judged: 26 traces\n  not judged: inside the exclusion area: " &
+      "4 traces\n" in text and "  record 10 channel 25 {noisy}\n" in text, text
+
+  proc arrive(x: var seq[float32]; onsetMs: float64) =
+    for j in 0..<x.len: x[j] = if j mod 2 == 0: 0.01'f32 else: -0.01'f32
+    x.addOnset(2, onsetMs, 30)
+
+  proc checkPicks(text, expected, name: string) =
+    checkReport(text.splitLines.filterIt(it.startsWith("  first breaks ")).join("\n"),
+      "  first breaks " & expected, name)
 
   block fit_guides_second_round:
-    proc moveout(k: var TraceKeys; x: var seq[float32]) =
-      for j in 0..<x.len: x[j] = if j mod 2 == 0: 0.01'f32 else: -0.01'f32
-      let delay = if k.channel == 6: 130.0 else: 0.0
-      x.addOnset(2, 80 + 0.5 * k.offset + delay, 30)
-    let text = reportOf(One, One, moveout, name = "second round")
-    doAssert "first breaks confident=6->5 line=usable" in text, text
+    # Channel 6 breaks 130 ms behind the line. Its second pick is doubtful, so SNR leaves it out.
+    proc late(k: var TraceKeys; x: var seq[float32]) =
+      if k.channel == 6: x.arrive(80 + SlownessMsPerM * k.offset + 130)
+    checkPicks(reportOf(One, One, late), "confident=6->5 SNR=31.67 dB rows=5", "late trace")
+
+  block doubtful_pick_is_not_in_snr:
+    # A background 25 times stronger on channel 6 leaves its pick a time but little confidence.
+    proc faint(k: var TraceKeys; x: var seq[float32]) =
+      if k.channel == 6:
+        for j in 0..<x.len: x[j] += (if j mod 2 == 0: 0.25'f32 else: -0.25'f32)
+    checkPicks(reportOf(One, One, faint), "confident=5->5 SNR=31.67 dB rows=5", "doubtful pick")
+
+  block no_model_time_keeps_first_pick:
+    # Without the time of its first sample, channel 7 has a pick but no model time.
+    var keys = newSeq[TraceKeys](7)
+    var samples = newTraceTensor[float32](keys.len, 200)
+    for i, k in keys.mpairs:
+      k = initTraceKeys()
+      (k.channel, k.offset, k.status) = (1.0 + i.float64, 25.0 * (1 + i).float64, tsLive)
+      k.t0Ms = if i == 6: NaN else: 0.0
+      var x = newSeq[float32](200)
+      x.arrive(80 + SlownessMsPerM * k.offset)
+      for j, sample in x: samples[i, j] = sample
+    let meta = initChunkMeta(rowsOf(keys, newSeqWith(keys.len, 200)), 2.0)
+    var r: Report
+    let output = open(report, fmWrite)
+    traceQc(samples, meta, keys, r, output)
+    output.close()
+    checkPicks(readFile(report), "confident=7->7 SNR=31.67 dB rows=6", "trace without a time")
+
+  block falling_line_keeps_first_picks:
+    # Times fall with offset, so the fit has model times but no velocity.
+    proc falling(k: var TraceKeys; x: var seq[float32]) =
+      x.arrive(200 - SlownessMsPerM * k.offset + (if k.channel == 6: 130.0 else: 0.0))
+    checkPicks(reportOf(One, One, falling), "confident=6->6 SNR=31.67 dB rows=6", "falling line")
 
   block clean_survey:
     checkReport(reportOf(), CleanReport, "clean_survey")
@@ -293,12 +352,13 @@ proc main*() =
   block each_fault_alone:
     block missing_record:
       let expected = CleanReport.multiReplace([
-        ("XPS 13 (by FFID 13, traces by channel)" & RecordCounts & Pick, ""),
+        ("XPS 13 (by FFID 13, traces by channel)" & RecordCounts & Pick13, ""),
         (RecordSummary, "Records=3 matched=3 traces=18 present=18 expected-in-matched=18"),
         ("Missing records: 0 of 4\n", "Missing records: 1 of 4\n  13\n"),
         (PointSummary & "0 of 4", PointSummary & "0 of 3"),
         ("Station joins by record number=24", "Station joins by record number=18"),
         ("First breaks confident=24->24", "First breaks confident=18->18"),
+        ("judged: 24 traces", "judged: 18 traces"),
         (HeaderPositions, HeaderPositions.replace("24 traces", "18 traces")),
         (FoldCounts, """Bin 1/7 planned=3 live=2 delta=1
 Bin 1/8 planned=3 live=2 delta=1
@@ -307,7 +367,7 @@ Bin 1/10 planned=2 live=1 delta=1
 Bin 1/11 planned=1 live=0 delta=1
 Bin 1/12 planned=1 live=0 delta=1
 Fold planned=24 live=18 differing bins=6 outside=0/0 no position=0/0"""),
-        ("  record 13" & UnchangedSnr, "")])
+        ("  record 13 SNR=32.27 dB\n", "")])
       checkReport(reportOf(recorded = Survey(numbers: @[10, 11, 12])), expected, "missing_record")
 
     block dead_trace:
@@ -315,10 +375,12 @@ Fold planned=24 live=18 differing bins=6 outside=0/0 no position=0/0"""),
         if k.record == 11 and k.channel == 2: x = newSeq[float32](x.len)
       let record = "XPS 11 (by FFID 11, traces by channel)" & RecordCounts
       let expected = CleanReport.multiReplace([
-        (record & Pick, record & "  record 11 channel 2 {dead}\n" &
-          Pick.multiReplace([("confident=6->6", "confident=5->5"), ("rows=6", "rows=5")])),
+        (record & Pick11, record & "  record 11 channel 2 {dead}\n" &
+          Pick11.multiReplace([("confident=6->6", "confident=5->5"), ("rows=6", "rows=5")])),
         ("First breaks confident=24->24", "First breaks confident=23->23"),
         ("dead traces=0", "dead traces=1"),
+        ("judged: 24 traces", "judged: 23 traces"),
+        ("usable samples: 0 traces", "usable samples: 1 traces"),
         (FoldCounts, "Bin 1/4 planned=2 live=1 delta=1\n" &
           "Fold planned=24 live=23 differing bins=1 outside=0/0 no position=0/0")])
       checkReport(reportOf(change = dead), expected, "dead_trace")
@@ -363,7 +425,8 @@ Fold planned=24 live=18 differing bins=6 outside=0/0 no position=0/0"""),
         (record, record.replace("traces 6: 6 live, 0 dead, 0 aux",
             "traces 7: 6 live, 0 dead, 1 aux")),
         ("traces=24 present=24", "traces=25 present=24"),
-        ("negative-channel auxiliary=0", "negative-channel auxiliary=1")])
+        ("negative-channel auxiliary=0", "negative-channel auxiliary=1"),
+        ("usable samples: 0 traces", "usable samples: 1 traces")])
       checkReport(reportOf(auxRecord = 0), expected, "auxiliary_without_code")
 
     block unlisted_record:
@@ -391,9 +454,7 @@ Bin 1/6 planned=3 live=2 delta=1
 Bin 1/7 planned=3 live=2 delta=1
 Bin 1/8 planned=3 live=2 delta=1
 Fold planned=24 live=18 differing bins=6 outside=0/0 no position=0/6"""),
-        ("  record 11" & UnchangedSnr, ""),
-        ("  record 13" & UnchangedSnr, "  record 13" & UnchangedSnr & "  record 21" &
-            UnchangedSnr)])
+        ("  record 11 SNR=", "  record 21 SNR=")])
       checkReport(reportOf(change = renumbered), expected, "unlisted_record without station")
       let byStation = reportOf(change = renumbered, stations = true)
       doAssert "XPS 11 (by source 1/101, traces by station); FFID 21 differs" in byStation and

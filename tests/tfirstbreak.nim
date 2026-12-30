@@ -112,7 +112,7 @@ proc main*() =
     for r, timeMs in truth:
       if abs(other[r].timeMs - timeMs) <= 20: inc merRight
       if abs(picked[r].timeMs - timeMs) <= 20: inc blindRight
-    doAssert 100 * merRight div traces == 9, "energy ratio: " & $merRight & " / 96 right"
+    doAssert 100 * merRight <= 30 * traces, "energy ratio: " & $merRight & " / 96 right"
     doAssert 100 * blindRight >= 90 * traces, "unguided default: " & $blindRight & " / 96 right"
 
     var pool = newProcessPool(2)

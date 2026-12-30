@@ -79,13 +79,16 @@ The bracket is the library's reason; an option it names is `surveyGrid`'s. lineq
 
 **First breaks.** STA/LTA picks the record, `fitShot` fits the confident picks,
 and STA/LTA picks again within 60 ms of the line. The report gives the number
-of picks with confidence at least 0.5 in each round. A line is usable as a search
-guide when the fit has a finite positive velocity. Otherwise the first picks stand.
+of picks with confidence at least 0.5 in each round. The first picks stand when the
+fit has no finite positive velocity, and on a trace without a model time.
 Confidence measures the local SNR. A later arrival can score high. Check the arrival times
 and line by eye.
 
 The amplitude flags use the samples in their recorded units. `noiseQc` uses the
-shot's fit and picks to judge high RMS outside the source's exclusion area.
+shot's fit and picks to judge high RMS outside the source's exclusion area. Under the
+noisy count, the report gives the number of traces judged and the number left out for
+each reason. Traces inside the exclusion area are loud because the source is near, so
+they get no noisy verdict: look at those yourself.
 SNR compares the summed window powers around picks with confidence at least 0.5.
 NaN means the record had no usable window-power estimate. Such records are listed
 after the five worst. See the
