@@ -529,16 +529,20 @@ for p in found.peaks:
 
 ## A brute stack of a file
 
-`bruteStack` does all of this over a file: it reads through parseSEG's prefetcher
-(`uniform = true`) and, on each decode worker while a chunk with the stack's sample
-interval is in cache, applies optional statics, the pre-stack flow (`opts.flow`, a `Pipeline`)
-and NMO onto the stack's time axis. The calling thread takes the corrected chunks in file
-order and stacks each trace into its bin. Velocities come from a function or from a field read
+`bruteStack` reads samples through parseSEG's prefetcher and applies optional statics,
+the pre-stack flow (`opts.flow`, a `Pipeline`) and NMO on chunks with the stack's sample
+interval. With stored keys the decode workers process those chunks. The calling thread
+stacks each trace into its bin in selection order. Velocities come from a function or from a field read
 at each bin's location. `writeStack` saves the result as SEG-Y, one
 trace per bin, whatever the input standard. To write it your own way (other options,
 extra header overrides, some bins only), give parseSEG's `writeTrace(w, keys, samples,
 overrides)` each bin's `stackKeys(res, bin)` and `stackOverrides(res, bin)`: processSEG
 describes its results and parseSEG writes them.
+
+For a very large file, open without stored keys to keep the index at 24 bytes per trace
+instead of 208 bytes. The calling thread reads keys from the headers into reusable buffers
+and processes uniform chunks while the workers decode samples. If the headers supply no
+binning geometry, open with `keys = true` and join the survey with `applySurvey`.
 
 ```nim
 import std/math
@@ -566,7 +570,7 @@ block write:                            # 20 CMPs of 12 offsets, events at 600 a
       w.writeTrace(k, x)
   discard w.close()
 
-var f = openSeismic("cmps.sgy", keys = true)
+var f = openSeismic("cmps.sgy")
 let velocity = rmsVelocity([VelocityKnot(tMs: 600, vrms: 2000),
                             VelocityKnot(tMs: 1400, vrms: 2400)])
 var opts = initBruteStackOptions(
@@ -584,8 +588,12 @@ doAssert res.binTraces[5] == 12         # traces per bin: a fold map
 doAssert res.data[5, 300] > 0.8 and res.data[5, 700] > 0.8 and calls > 0
 
 var near: seq[int]                      # a list of traces: the near offsets only
-for t in 0 ..< f.len:
-  if f.traceKeys(t).offset < 500: near.add t
+var keys: array[256, TraceKeys]
+for first in countup(0, f.len - 1, keys.len):
+  let count = min(keys.len, f.len - first)
+  f.traceKeysInto(first ..< first + count, keys.toOpenArray(0, count - 1))
+  for row in 0 ..< count:
+    if keys[row].offset < 500: near.add first + row
 let nearStack = bruteStack(f, float32, near, cdpBinning(firstCdp = 1, count = 20),
   velocity, opts)
 doAssert nearStack.stacked == near.len and nearStack.fold[5, 700] == 3

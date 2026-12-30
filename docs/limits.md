@@ -63,6 +63,17 @@
   See [cycle agreement](guide/qc.md#cycle-agreement-along-a-receiver-line).
 - Keep synthetic traces in memory with `synth`; use parseSEG to save them.
 
+## Brute stacks of large files
+
+Open with `openSeismic(path)` to read header keys in chunks. The parseSEG index takes
+24 bytes per trace, or 208 bytes with `keys = true`. For a 400 GB survey of 94 million
+traces, that is about 2.3 GB or 19.6 GB respectively, before stack buffers and parseSEG's
+64 MiB read cache per unmapped file. `bruteStackMemory` estimates the stack and its
+working buffers, including scratch for chunked header reads.
+
+An address-space limit such as `ulimit -v` must allow the file's full size, even with
+unmapped reads. Allow additional address space for the index, stack and other buffers.
+
 ## What an error or status means
 
 | Error or status | What happened | What to do |
@@ -71,7 +82,7 @@
 | `ValueError` applying a block operation | The tensor rank, layout, row count, sample count or interval does not meet the operation's contract. Some block forms also reject a short workspace or a mismatched side column. | Use a rank-2 C-contiguous tensor and metadata from the same read. Size buffers from the plan's queries and reserve its scratch before applying. |
 | `AssertionDefect` or `IndexDefect` | A caller supplied invalid options, buffers or indices to an operation whose checks are assertions or bounds checks, or gave a workspace not reserved for the plan. The workspace check runs in every build mode; `-d:danger` turns bounds checks off. | Fix the call. Reserve the workspace for the plan. Check output lengths and index ranges in the declaration. |
 | `ValueError` from a velocity parser | A pick or record is malformed. The message includes the line number. | Correct the line in the VELF, HANDVEL or CSV text and retry. |
-| `ValueError` from brute stack | The inputs have no common interval or stored trace keys, an option is invalid, the velocity does not cover the stack, or the inputs or accumulator disagree. | Open the files with keys, select traces on one interval, and match the velocity, grid and accumulator to the output axis. |
+| `ValueError` from brute stack | The inputs have no common interval, no selected header keys fit the binning in a file opened without stored keys, an option is invalid, the velocity does not cover the stack, or the inputs or accumulator disagree. | Select traces on one interval and match the velocity, grid and accumulator to the output axis. If geometry is missing from the headers, open with `keys = true` and use `applySurvey`. |
 | `IOError` | A velocity file could not be read, or seismic output could not be created, written or moved into place. `writeStack` raises it when the finished file cannot be renamed to the output path. | Check the path, permissions and free space before retrying. |
 | `SegFormatError` from `writeStack` | The selected SEG-Y format cannot represent a sample or output value. | Choose appropriate SEG-Y options or bring the values into the format's range. |
 | `SegCancelledError` from brute stack | The progress callback requested a stop. | Discard a partially filled accumulator, or retry from a copy taken before the call. |

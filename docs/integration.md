@@ -577,8 +577,8 @@ For the viewer:
   counted), never a row of counts among rows in m/s; panel statistics, spectra and stacks
   leave NaN rows out. Auxiliary rows go to volts when their descale is known; failed rows
   are untouched.
-- **Batch jobs** (`bruteStack`) build their metas from prefetch chunks without a column: a
-  calibration op in `opts.flow` uses the table alone.
+- **Batch jobs** (`bruteStack`) build their metas without a `FileScale` column. A
+  calibration op in `opts.flow` uses the table, including channel set rules.
 - One sensitivity holds in the sensor's flat band, above its natural frequency; no response
   correction is made below it.
 
@@ -1096,15 +1096,15 @@ echo res.rule, " ", res.reasons, " ", res.excluded, " not judged"
 ## Batch results: brute stack
 
 `bruteStack(f, T, [traces,] binning, velocity, opts, progress)` (`processSEG/batch`) reads
-the file through parseSEG's prefetcher (`uniform = true`); `traces` is a range or a list
-of trace indices (a map selection, one component, one channel set), the whole file when
-left out. On chunks with the stack's sample interval, the prefetcher's `transform` hook runs
+the file through parseSEG's prefetcher. Pass a range or a list of trace indices (a map
+selection, one component, one channel set), or omit `traces` for the whole file. On
+uniform chunks with the stack's sample interval, the stack runs
 optional `bruteStackInto` polarity and whole-sample corrections on the decoded samples,
 then optional statics (the corrections' `staticMs` and the datum statics of
 `opts.statics = some(datumStatics(datumZ, vReplacement))`, as one shift), the pre-stack flow
 (`opts.flow`, a `Pipeline` of mutes, filters and gain), and NMO with a stretch mute
 (`opts.nmo = initNmoParams(interp, maxStretch, taperMs)`) onto the stack's time axis. The
-calling thread takes the corrected chunks in file order and adds each live trace to its
+calling thread takes the corrected chunks in selection order and adds each live trace to its
 bin. Stacking is linear and needs no sort; the fold is counted per sample, between each
 trace's first and last non-zero samples, so muted zeros do not count.
 
@@ -1119,9 +1119,13 @@ trace's first and last non-zero samples, so muted zeros do not count.
   (`binning.location(bin)`). The field must reach the stack's last sample
   (`field.tMaxMs`; a `ValueError` otherwise, since past its end a field's velocities
   stay constant).
-- **Threads:** `opts.workers` prefetch workers, each with its own `Workspace`, correct
-  the traces; the calling thread owns the one `StackAccumulator` and adds the chunks in
-  order. Everything is allocated on the calling thread before the workers start.
+- **Threads:** `opts.workers` prefetch workers decode samples. With stored keys, each
+  worker also corrects traces with its own `Workspace`. Without stored keys, the calling
+  thread reads keys into reusable buffers and corrects uniform chunks. The calling thread
+  owns the one `StackAccumulator` and adds chunks in selection order.
+- **Geometry:** Open without stored keys to stack from header geometry. If no selected trace
+  falls in the binning and the headers lack geometry, open with `keys = true` and join the
+  survey with `applySurvey`.
 - **Progress and cancel:** `progress(done, total)` (parseSEG's `Progress`) after every
   chunk, on the calling thread; returning false stops the workers and raises
   `SegCancelledError`.
@@ -1160,7 +1164,9 @@ trace's first and last non-zero samples, so muted zeros do not count.
   as `listedTraces` and set `withCorrections` if the list has corrections. The estimate
   then includes one copy of the list and, with corrections, its trace-to-correction
   lookup table. The caller owns the corrections. For a range, use `listedTraces = 0`.
-  A float32 3D stack of 100 000 bins × 2001 samples is 1.6 GB.
+  The estimate includes the scratch for reading and regrouping chunks without stored keys.
+  Add 24 bytes per trace for the file index (208 with stored keys) and 64 MiB per unmapped
+  file for the read cache. A float32 3D stack of 100 000 bins × 2001 samples is 1.6 GB.
 
 For **several files**, start with `var acc: StackAccumulator[float32]` or use
 `initStackAccumulator` to choose the axis up front. Call
