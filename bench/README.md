@@ -102,6 +102,20 @@ each):
 - A 60 s record at 1 ms (65536) costs about 56 µs per trace forward in the lanes, so a
   1000-trace spectrum average takes about 60 ms on one thread.
 
+### bfft: serial dip fan
+
+Run `nim c -d:release --opt:speed -o:.scratch/bfft bench/bfft.nim`, then
+`.scratch/bfft --dip`. The benchmark uses float32 traces at 2 ms and 5 m,
+with a 1500–2250 m/s fan. It reports median CPU time over 15 whole gathers
+per size after three warm-ups. Input restoration is outside the timed call.
+
+2026-12-30, AMD Ryzen 9 3950X, Linux x86-64-v3, Nim 2.4.4, GCC 12.2.0,
+one-minute load average 95.61 to 92.44.
+
+| Call | 282 × 1501 | 4000 × 3001 |
+|---|---:|---:|
+| `filterDips`, serial | 7.28 ms, 2.36 MB workspace | 216.52 ms, 56.43 MB workspace |
+
 ## Filters
 
 `nim bench` (bench/bfilter.nim), same machine and flags as above. A panel is 2000 traces ×
