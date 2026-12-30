@@ -262,6 +262,18 @@ proc stackLine(args: openArray[string]; o: Options; output: File) =
     (if survey.gridUnit.known: "metres" else: "SPS units unstated, assuming metres"))
   output.writeLine(&"Mute {MutePad:g}+{MuteTaper:g} ms; AGC {not o.noGain}; statics " &
     &"{not o.noStatics}; NMO stretch {Stretch:g}")
+  let revision =
+    if us == floor(us) and us <= float64(high(uint16)) and ns <= int(high(uint16)):
+      output.writeLine("Output SEG-Y Rev 1.")
+      SegyRevision(major: 1)
+    else:
+      output.writeLine("Output SEG-Y Rev 2.1. Rev 1 needs a whole number of microseconds " &
+        "up to 65,535 and at most 65,535 samples per trace. " &
+        &"This stack has {us:g} µs and {ns} samples per trace.")
+      output.writeLine("Programs that read only Rev 0 or 1 will not open it.")
+      SegyRevision(major: 2, minor: 1)
+  output.writeLine("Positions are in CDP X/Y (bytes 181-188), with scalar in bytes 71-72. " &
+    "The source and receiver fields are empty.")
   let field = userVelocities(args[5], bins, dt, (ns - 1).float64 * dt, output)
   var columns = newSeqWith(bins.len, newSeq[float64](ns))
   for i, v in columns.mpairs: field.vrmsInto(float64(i + 1), 0, dt, v)
@@ -281,7 +293,8 @@ proc stackLine(args: openArray[string]; o: Options; output: File) =
         acc.addMidpoint(bin, k.cmpX, k.cmpY)
   var section = finishBruteStack(acc, bins, meanMidpoints = true)
   section.intervalUs = us
-  for d in writeStack(prefix & ".sgy", section, SegyOutputOptions(measurementSystem: 1)):
+  for d in writeStack(prefix & ".sgy", section, SegyOutputOptions(revision: revision,
+    measurementSystem: 1)):
     output.writeLine(d)
   output.writeLine(&"Stacked {section.stacked} traces; stretch mute removed {stretched}; " &
     &"{edits.bad} bad amplitudes, {edits.failed} decode failures, {edits.noPick} no mute pick")

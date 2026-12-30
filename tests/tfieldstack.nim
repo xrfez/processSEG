@@ -28,6 +28,8 @@
 ## Dropping the guard on a shot without a positive velocity gives it a second round: the count of
 ## traces with no mute pick changes from 2.
 ## Counting shot positions by SPS sources instead of joined records lets one shot stack.
+## Omitting the output revision changes the Rev 1 file size. Forcing Rev 1 instead of checking
+## whether the interval and sample count fit makes the shallow or long stack fail to write.
 import std/[assertions, math, os, sequtils, strformat, strutils, tempfiles]
 import parseSEG, processSEG
 import ../examples/linestack
@@ -70,7 +72,8 @@ proc midpoints(shape: Shape; shotCount = Shots; channels = Channels): tuple[x, y
 proc fixture(args: seq[string]; repeated = false; delayed = false; units = "Metres";
     missing = false; twoSources = false; measure = 1; shape = shStraight; shotCount = Shots;
     blankElev = false; channels = Channels; reversed = false; noiseAlone = false;
-    fooled = false; spareSource = false; inverted = false) =
+    fooled = false; spareSource = false; inverted = false; intervalUs = Dt * 1000;
+    samples = Samples) =
   let half = channels div 2
   var sources, receivers, relations: SpsFile
   if units.len > 0:
@@ -106,7 +109,7 @@ proc fixture(args: seq[string]; repeated = false; delayed = false; units = "Metr
       let offset = 100.0 * abs(r - s).float64
       let midpoint = 1000 + 50.0 * (s + r).float64
       let late = (elevation(s) + elevation(r) - 200) / 2           # 2000 m/s
-      var trace = zeroSignal[float32](Samples)
+      var trace = zeroSignal[float32](samples)
       if s == 7 and r == 7:
         trace.addDc(500)
       else:
@@ -125,7 +128,7 @@ proc fixture(args: seq[string]; repeated = false; delayed = false; units = "Metr
       var header = initTraceKeys()
       (header.record, header.channel) = (101.0 + s.float64, 1.0 + ch.float64)
       (header.srcPoint, header.t0Ms, header.intervalUs, header.status) =
-        (300.0 + s.float64, 0.0, 2000.0, tsLive)
+        (300.0 + s.float64, 0.0, intervalUs, tsLive)
       if repeated and s == Shots - 1: header.record = 101
       if delayed and s == 1 and ch == 0: header.t0Ms = 8
       if missing and s == 6 and r == 8: header.channel = 999
@@ -168,6 +171,42 @@ proc pngGrey(png: string): seq[char] =
     result.add png[i..<i + count]
     i += count
     if last == 1: break
+
+func bigEndian(bytes: string; start, count: int): uint32 =
+  result = 0
+  for i in start..<start + count:
+    result = (result shl 8) or uint32(ord(bytes[i]))
+
+proc checkRev1(path: string) =
+  let bytes = readFile(path)
+  const TraceBytes = 240 + 4 * Samples
+  # A shot at each end, one zero-offset trace per shot, and an empty bin in the middle.
+  let positions = [(1000'i32, 500'i32), (0'i32, 0'i32), (1100'i32, 500'i32)]
+  doAssert bytes.len == 3600 + positions.len * TraceBytes,
+    "Rev 1 stack must have only a 3,600-byte file header and 240 bytes per trace header"
+  doAssert bytes[3500..3501] == "\x01\x00", "expected a Rev 1 stack"
+  doAssert bigEndian(bytes, 3504, 2) == 0, "Rev 1 stack has no extended text"
+  doAssert bigEndian(bytes, 3224, 2) == 5, "expected IEEE float32 samples"
+  doAssert bigEndian(bytes, 3228, 2) == 4, "expected CDP stack sorting"
+  for i, (x, y) in positions:
+    let base = 3600 + i * TraceBytes
+    let scalar = cast[int16](uint16(bigEndian(bytes, base + 70, 2)))
+    let cdpX = cast[int32](bigEndian(bytes, base + 180, 4))
+    let cdpY = cast[int32](bigEndian(bytes, base + 184, 4))
+    doAssert bigEndian(bytes, base + 20, 4) == uint32(i + 1), "wrong CDP number"
+    doAssert bigEndian(bytes, base + 32, 2) == uint32(i != 1), "wrong fold at CDP " & $(i + 1)
+    doAssert scalar == -1000, "expected millimetre coordinate precision"
+    doAssert (cdpX, cdpY) == (x * -scalar.int32, y * -scalar.int32),
+      "wrong midpoint at CDP " & $(i + 1)
+    doAssert bytes[base + 72..base + 87] == repeat('\0', 16), "expected empty source and receiver"
+    doAssert bigEndian(bytes, base + 114, 2) == Samples.uint32, "wrong sample count"
+    doAssert bigEndian(bytes, base + 116, 2) == 2000, "wrong interval in microseconds"
+    var expected = zeroSignal[float32](Samples)
+    if i != 1: expected.addNoise(0.003, seed = 1 + (i div 2) * Channels)
+    for j in 0..<Samples:
+      let sample = cast[float32](bigEndian(bytes, base + 240 + 4 * j, 4))
+      doAssert cast[uint32](sample) == cast[uint32](expected[j]),
+        &"wrong sample {j} at CDP {i + 1}"
 
 proc checkSection(path: string; useStatics = true; useGain = true; expectedFold = 8) =
   var f = openSeismic(path, keys = true)
@@ -225,6 +264,29 @@ proc main*() =
   proc to(args: seq[string]; prefix: string): seq[string] =
     result = args
     result[4] = dir / prefix
+
+  # With zero offsets and no corrections, the two live bins keep their synthetic input samples.
+  let legacy = args.to("legacy")
+  fixture(legacy, shotCount = 2, channels = 1, noiseAlone = true)
+  let compatible = runExample(legacy & @["2000m/s", "--no-statics", "--no-gain"], dir)
+  doAssert compatible.code == 0 and "2 no mute pick" in compatible.log,
+    compatible.errors & "\n" & compatible.log
+  checkRev1(legacy[4] & ".sgy")
+
+  for (name, us, ns) in [("shallow", 31.25, Samples), ("wide interval", 65_536.0, 32),
+      ("long", 32.0, 65_536)]:
+    let fallback = args.to(name)
+    fixture(fallback, shotCount = 2, channels = 1, noiseAlone = true, intervalUs = us,
+      samples = ns)
+    let run = runExample(fallback & @["2000m/s", "--no-statics", "--no-gain"], dir)
+    doAssert run.code == 0 and run.errors.len == 0,
+      name & " stack must write as Rev 2.1: " & run.errors
+    let bytes = readFile(fallback[4] & ".sgy")
+    doAssert bytes[3500..3501] == "\x02\x01", name & " stack must be Rev 2.1"
+    doAssert "Output SEG-Y Rev 2.1." in run.log and
+      &"This stack has {us:g} µs and {ns} samples" in run.log, run.log
+    doAssert "Programs that read only Rev 0 or 1 will not open it." in run.log, run.log
+
   fixture(args)
 
   # A first run with one number: a section, the user's velocity printed as a file, the table.

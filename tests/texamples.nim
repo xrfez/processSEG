@@ -18,10 +18,12 @@
 ## chose the fit, the noisy trace or the ranking, and release builds gave another report.
 ## A constant background is zero noise power, not a missing window. Dropping that split
 ## fails zero_noise_power or the dead-record check, each on its own message.
+## The stack example's output lacked the revision and which header fields carry positions.
 
 import std/[assertions, math, os, parseutils, sequtils, strutils, tempfiles]
 import parseSEG, processSEG
 import ../examples/lineqc {.all.} # traceQc: a SEG-Y header always gives a time and an offset.
+import ../examples/linestack
 import utils/synth
 
 const
@@ -227,6 +229,30 @@ proc main*() =
     result = lineqc.run(args, output, err)
 
   proc noChange(k: var TraceKeys; x: var seq[float32]) = discard
+
+  block stack_report:
+    let survey = Survey()
+    writeSurvey(paths, survey)
+    for (intervalUs, revision) in [(2000.0, "1"), (31.25, "2.1")]:
+      let us = intervalUs
+      writeRecords(paths[0], survey, 1, false, proc (k: var TraceKeys; x: var seq[float32]) =
+        k.intervalUs = us)
+      block:
+        let output = open(report, fmWrite)
+        defer: output.close()
+        let err = open(errors, fmWrite)
+        defer: err.close()
+        doAssert linestack.run(@paths & @[dir / "stack", "2000m/s", "--no-statics"],
+          output, err) == 0
+      let log = readFile(report)
+      doAssert "Output SEG-Y Rev " & revision & "." in log, "missing the stack revision"
+      doAssert "Positions are in CDP X/Y (bytes 181-188), with scalar in bytes 71-72. " &
+        "The source and receiver fields are empty." in log, "missing the stack position fields"
+      if revision == "2.1":
+        doAssert "This stack has 31.25 µs and 200 samples per trace." in log,
+          "missing the sample axis in the Rev 2.1 explanation"
+        doAssert "Programs that read only Rev 0 or 1 will not open it." in log,
+          "missing the warning for Rev 0 and 1 readers"
 
   proc inFeet(k: var TraceKeys; x: var seq[float32]) =
     k.srcX /= MetresPerFoot
