@@ -492,9 +492,9 @@ not be judged.
 
 ### Carry one pick along the line
 
-`carryPicks` finds a pick's wave along the receiver line. Put NaN in `givenMs` where there is
-no pick, `-1` in `order` at a gap, and one time per trace in `modelMs` (or leave it empty:
-fewer traces then get a time, and `firstStepMs` must exceed the first step).
+In `carryPicks`, put NaN in `givenMs` where there is no pick, `-1` in `order` at gaps and one
+time per trace in `modelMs`. With no model, fewer traces get a time and `firstStepMs`
+must exceed the first step.
 
 **The window must end on the peak of the wave's first big swing or up to 10 ms after it.** A
 small swing ahead of the big one does not count. Pick on the first movement: use the defaults.
@@ -506,8 +506,8 @@ import parseSEG, processSEG
 
 func carryEnd(carried: openArray[CarriedPick]; order: openArray[int]; pick, dir: int;
     p: CarryParams): tuple[at, last: int; stopped: bool] =
-  ## For the given pick at place `pick`, towards `dir` (-1 or 1): the last place visited and
-  ## the last with a time, and whether `maxSkipped` ended the carry.
+  ## For a single-pick call with `coGiven` at place `pick`, report the last place visited,
+  ## the last with a time and whether skips stopped the carry towards `dir` (-1 or 1).
   result = (at: pick, last: pick, stopped: false)
   var i = pick + dir
   while i in 0..order.high and order[i] != -1 and carried[order[i]].outcome != coNone:
@@ -536,33 +536,33 @@ let ended = carryEnd(carried, order, 0, 1, p)
 doAssert ended.stopped and ended.last == 2 # ask for the next pick at order[3]
 ```
 
-A carry that did not stop met the line's end, a gap or `places`. With several picks, ask for
-one where traces have no time. Where two carries meet, a trace keeps the nearer pick's time
-and shows the other in `otherMs`; the run's `disagreeMs` says how far they differ.
-`coOpposite` is alike upside down, `coDead` unusable, `coNone` not reached and `coUnlike`
-not judged: a likeness below `minLikeness` is too weak, one at or above it a fit at the
-search's edge, where a larger `maxStepMs` may help.
+A carry can also end at the order boundary, a gap or `places`. With several picks, scan
+`order` for stretches without a time and ask for a pick there. Where carries meet, the trace
+keeps the nearer time and shows the other in `otherMs`. The run gives `disagreeMs`.
+`coOpposite` is alike upside down, `coDead` unusable, `coNone` unreached and `coUnlike`
+unjudged. Below `minLikeness` the fit is weak. At or above it the fit was at the search's
+edge, where a larger `maxStepMs` may help.
 
-Measured on 12 hand-timed records of one
-[public vibrator line](https://zenodo.org/records/25550039) (25 m, 2 ms, a 20 to 24 ms
-period), and thinned to 75 m. Traces with a time 10 and 20 places from the pick:
+Measured on 12 hand-timed records of a
+[public vibrator line](https://zenodo.org/records/25550039) (25 m, 2 ms, 20 to 24 ms period):
+the share of traces with a time 10 and 20 places from the pick. The first row's picks sit on
+the zero crossing ahead of the peak; its ranges are two sets of starting places. The peak
+rows also give the line thinned to 75 m. Every run had the shot's model.
 
 | Pick and window (ms before + after) | 25 m, reach 20 | 75 m, reach 10 | 75 m, reach 20 |
 |---|---|---|---|
-| First movement, 20 + 20 (defaults) | 75%, 81% | | |
-| Peak, 30 + 10 | 75%, 81% | 54%, 35% | 78%, 70% |
-| Peak, 30 + 20 | 64%, 49% | | |
+| First movement, 20 + 20 (defaults) | 75.1–75.5%, 74.2–78.8% | | |
+| Peak, 30 + 10 (custom) | 75%, 81% | 54%, 35% | 78%, 70% |
+| Peak, 30 + 20 (custom) | 64%, 49% | | |
 
-Likeness ranks the matches and is no error estimate. These are the times in the first ten
-places, peak pick, 30 + 10, `maxStepMs: 10`, `minLikeness: 0.6` (the default 0.75 gives none
-below that). The top row also holds for a first-movement pick with 30 + 20 and reach 20.
+Likeness ranks matches. For default carries in the first ten places, the bins compare
+times with available zero crossings for the same arrival.
 
-| Likeness | Within 6 ms of the hand time | More than 12 ms from it |
+| Likeness | Within 6 ms of the zero crossing | More than 12 ms from it |
 |---|---:|---:|
-| 0.90 and above | 95–97% | 1% |
-| 0.80 to below 0.90 | 89% | 6% |
-| 0.70 to below 0.80 | 75% | 15% |
-| 0.60 to below 0.70 | 67% | 21% |
+| 0.90 and above | 88.8–91.6% | 1.3–2.8% |
+| 0.80 to below 0.90 | 72.1–78.3% | 8.8–8.9% |
+| 0.75 to below 0.80 | 58.9–72.2% | 3.1–24.7% |
 
 Known weakness: a pick on the next peak can slide back to the first peak on some traces.
 

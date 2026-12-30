@@ -966,9 +966,11 @@ processSEG's QC modules score this automatically (experimental for land data):
   `otherMs` and the run's signed `disagreeMs` when two carries meet. A carried time becomes a
   pick only when the user accepts it. The window must end on the peak of the wave's first big
   swing or up to 10 ms after it: the defaults suit a click on the first movement, `afterMs: 10`
-  one on the peak. To show where a carry ended, walk `order` from the pick while the outcome is
-  not `coNone`. It stopped if more than `maxSkipped` places lie beyond the last `coCarried`:
-  ask for the next pick there.
+  one on the peak. For a single-pick call with a `coGiven` result, start the last timed place
+  at the pick and walk `order` in each direction, stopping before leaving the order, at a
+  gap (`-1`) or at `coNone`, and ask for a pick farther along when more than `maxSkipped`
+  visited places follow the last time. With several picks, scan `order` for stretches
+  without a time and ask for a pick there.
   See [carry one pick along the line](guide/qc.md#carry-one-pick-along-the-line).
 - `fitShot([samples,] meta, picks, params, fit)` (`qc/shotfit`), per shot (a `meta.sub`
   of its rows): a two-segment (crossover) L1 fit or an offset-binned one on the confident
