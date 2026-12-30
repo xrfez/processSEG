@@ -27,10 +27,15 @@
 ## were a guess up to 125 m long in `no_time_without_a_near_pick`. An untrusted fit
 ## without a time per row raised in `untrusted_fit_goes_to_noise_qc`. A cutoff that
 ## follows sigma, or samples, failed `automatic_choice_has_one_cutoff`.
-## Seen fail: the 0.5-only fit left the clean correlated sweep without a line.
+## Seen fail: a second fit from 0.25 that nobody asked for gave the clean correlated
+## sweep a line. One made again at 0.5 by default doubled the cost of a record
+## without a line. Without a second fit, asking for 0.25 left the sweep without a line.
+## Dropping either bound of `retryFrom`, or writing them so that NaN passes, let a
+## value through.
 ## Forcing the retry replaces the trusted line. Ignoring the retry's trust loses
-## the first fit's diagnostics. Ignoring coverage takes a wrong line at 15% noise
-## or with a reflection four times as strong as the first arrival.
+## the first fit's diagnostics. Ignoring coverage takes a line without a majority
+## at 15% noise, and a wrong line with a reflection four times as strong as the
+## first arrival.
 ## Accepting half the mask or including masked or subthreshold picks changes the trim.
 ## Routing either choice through the retry changes the line it sees.
 import std/[assertions, math, random, sequtils]
@@ -178,9 +183,10 @@ proc checkShot(f, g: ShotFit; label: string) =
     sameBits(f.lagMs, g.lagMs) and sameBits(f.coherence, g.coherence),
     label & ": fit diagnostics differ"
 
-proc check(meta: ChunkMeta; picks: seq[FirstBreakPick]; mask: seq[bool]; label: string):
-    tuple[trimmed: Trimmed; fit: ShotFit] =
-  result = fitBreakLine(meta, picks, mask)
+proc check(meta: ChunkMeta; picks: seq[FirstBreakPick]; mask: seq[bool]; label: string;
+    retryFrom = ConfidentPick): tuple[trimmed: Trimmed; fit: ShotFit] =
+  # The result is that of the fit from 0.5, whatever `retryFrom` is.
+  result = fitBreakLine(meta, picks, mask, retryFrom)
   let want = reference(meta, picks, mask)
   checkTrim(result.trimmed, want.trimmed, label)
   checkShot(result.fit, want.fit, label)
@@ -347,6 +353,11 @@ func nearOnset(model, truth: openArray[float64]; toleranceMs: float64): int =
   for i, t in model:
     if abs(t - truth[i]) <= toleranceMs: inc result
 
+func lateRows(model, truth: openArray[float64]): int =
+  # Rows whose time lies on a later arrival, beyond any lag of the picker.
+  for i, t in model:
+    if t - truth[i] > 40: inc result
+
 proc main*() =
   block fit_effects:
     let d = firstBreakRecord(16)
@@ -371,7 +382,7 @@ proc main*() =
     var ws = initWorkspace()
     for (noise, later, amplitude, n, dtMs, seed) in [(0.02, 0.0, 1.0, 24, 4.0, 3),
         (0.02, 4.0, 1.0, 40, 2.0, 5), (0.15, 0.0, 1.0, 24, 4.0, 3),
-        (0.15, 0.0, 0.0, 24, 4.0, 3)]:
+        (0.15, 0.0, 0.0, 24, 4.0, 3), (0.15, 2.0, 1.0, 24, 4.0, 2)]:
       let (gather, truth) = correlatedSweep(noise, later, amplitude, n, dtMs, seed)
       let meta = initChunkMeta(gather.rows, gather.dtMs)
       let plan = initFirstBreakPlan(float32, params, gather.dtMs, gather.cols)
@@ -380,35 +391,66 @@ proc main*() =
       plan.pickInto(gather.data, meta, picks, ws)
       let before = picks
       let mask = newSeqWith(gather.len, true)
-      let original = reference(meta, picks, mask)
-      let (trim, fit) = fitBreakLine(meta, picks, mask)
+      let plain = check(meta, picks, mask, "sweep without the argument")
+      doAssert not plain.trimmed.trusted, "the fixture has a line at 0.5"
+      let (trim, fit) = fitBreakLine(meta, picks, mask, retryFrom = 0.25)
       for i, p in picks: doAssert sameBits(p, before[i]), "line fitting changed a pick"
       if amplitude == 0:
         doAssert not trim.trusted, "noise alone got a line"
       elif noise == 0.02 and later == 0:
-        doAssert not original.trimmed.trusted, "clean fixture already has a line at 0.5"
         doAssert trim.trusted and 10 * nearOnset(trim.model, truth, 18) >= 9 * n and
           sameBits(fit.modelMs, trim.model), "the second fit did not follow the clean sweep"
         doAssert trim.minConfidence == 0.25, "the clean line has the wrong cutoff"
+      elif later == 2:
+        # A limit, not a wish: asked for on such a record, the line is wrong.
+        doAssert trim.trusted and 2 * lateRows(trim.model, truth) > n and
+          trim.minConfidence == 0.25, "the second fit no longer follows the later arrival"
       else:
         var eligible = picks
         for p in eligible.mitems:
           if p.confidence >= 0.25: p.confidence = 1
         let retry = reference(meta, eligible, mask).trimmed
-        doAssert not original.trimmed.trusted and retry.trusted and
-          10 * nearOnset(retry.model, truth, 12) < 9 * n,
-          "fixture must offer a wrong line without the majority check"
+        doAssert retry.trusted and 2 * retry.used <= n,
+          "fixture must offer a line without a majority"
+        if later > 0:
+          # Its far rows have no time.
+          doAssert lateRows(retry.model, truth) >= MinTrimmedPicks and
+            nearOnset(retry.model, truth, 40) == 0, "fixture must offer a wrong line"
         let label = if later > 0: "sweep with a strong later arrival" else: "noisy sweep"
         doAssert not trim.trusted, "the second fit accepted the " & label & " without a majority"
-        checkTrim(trim, original.trimmed, label & " kept first trim")
-        checkShot(fit, original.fit, label & " kept first fit")
+        checkTrim(trim, plain.trimmed, label & " kept first trim")
+        checkShot(fit, plain.fit, label & " kept first fit")
         doAssert trim.minConfidence.isNaN
+
+  block retry_only_when_asked_costs_nothing:
+    # No pick counts at either cutoff, so a second fit costs what the first does.
+    var d = firstBreakRecord(30)
+    let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2)
+    for p in d.picks.mitems: p.confidence = 0
+    let plain = allocsIn:
+      discard fitBreakLine(meta, d.picks, d.mask)
+    let asked = allocsIn:
+      discard fitBreakLine(meta, d.picks, d.mask, retryFrom = 0.25)
+    doAssert plain < asked, "a second fit was made without being asked for: " & $plain &
+      " allocations, " & $asked & " with 0.25"
+
+  block retry_confidence_range:
+    let d = firstBreakRecord(30) # has a line at 0.5, so no second fit would be made
+    let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2)
+    for bad in [NaN, 0.0, -0.25, 0.6, Inf]:
+      var refused = false
+      try: discard fitBreakLine(meta, d.picks, d.mask, retryFrom = bad)
+      except ValueError: refused = true
+      doAssert refused, "fitBreakLine took retryFrom " & $bad
+    for good in [0.01, 0.25, 0.5]:
+      discard check(meta, d.picks, d.mask, "retryFrom " & $good, good)
 
   block trusted_fit_has_precedence:
     var d = firstBreakRecord(30)
     let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2)
     for i in 14..<d.picks.len: d.picks[i].confidence = 0.25
-    let (trim, _) = check(meta, d.picks, d.mask, "first fit with eligible lower-confidence picks")
+    let (trim, _) = check(meta, d.picks, d.mask, "first fit with eligible lower-confidence picks",
+      retryFrom = 0.25)
     doAssert trim.trusted and trim.used == 14
 
   block majority_of_masked_traces:
@@ -417,14 +459,14 @@ proc main*() =
     for i, p in d.picks.mpairs:
       p.confidence = if i < 10 or i >= 20: 0.25 else: 0.24
       d.mask[i] = i < 20
-    let (half, _) = check(meta, d.picks, d.mask, "exactly half of the mask")
+    let (half, _) = check(meta, d.picks, d.mask, "exactly half of the mask", retryFrom = 0.25)
     doAssert not half.trusted
     d.mask[19] = false
-    let (majority, fit) = fitBreakLine(meta, d.picks, d.mask)
+    let (majority, fit) = fitBreakLine(meta, d.picks, d.mask, retryFrom = 0.25)
     doAssert majority.trusted and majority.used == 10 and fit.used == 10,
       "ten picks at 0.25 should cover a mask of nineteen"
     for i in 3..<19: d.mask[i] = false
-    let (few, _) = check(meta, d.picks, d.mask, "three available traces")
+    let (few, _) = check(meta, d.picks, d.mask, "three available traces", retryFrom = 0.25)
     doAssert not few.trusted
 
   block a_failed_second_fit_keeps_first_diagnostics:
@@ -433,7 +475,7 @@ proc main*() =
     for p in d.picks.mitems:
       p.confidence = 0.25
       p.timeMs = 400 - p.timeMs
-    let (trim, _) = check(meta, d.picks, d.mask, "second fit has no rising line")
+    let (trim, _) = check(meta, d.picks, d.mask, "second fit has no rising line", retryFrom = 0.25)
     doAssert not trim.trusted and trim.used == 0
 
   block choose_uses_only_confident_lines:

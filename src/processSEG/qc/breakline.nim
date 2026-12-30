@@ -115,7 +115,8 @@ proc fitBreakLineAt(meta: ChunkMeta; picks: openArray[FirstBreakPick];
     result.fit.modelMs = newSeqWith(n, NaN)
 
 proc fitBreakLine*(meta: ChunkMeta; picks: openArray[FirstBreakPick];
-    mask: openArray[bool]): tuple[trimmed: Trimmed; fit: ShotFit] {.gcsafe, raises: [ValueError].} =
+    mask: openArray[bool]; retryFrom = ConfidentPick):
+    tuple[trimmed: Trimmed; fit: ShotFit] {.gcsafe, raises: [ValueError].} =
   ## Trims first-break picks in ms against absolute header offsets from `meta`.
   ## The shot fit uses row live status and spread positions from the source and
   ## receiver coordinates, with signed offsets, channels or row order as fallbacks.
@@ -125,20 +126,38 @@ proc fitBreakLine*(meta: ChunkMeta; picks: openArray[FirstBreakPick];
   ## the crossover and that many more confident picks within the trim
   ## cutoff, with a residual sigma within `BendSigmaShare` of the line's.
   ## A single segment has `v2 = NaN` and `crossover = Inf`.
-  ## The first fit uses confidence at or above 0.5. If it gives no trusted
-  ## line, retry at 0.25 and take the retry if it is trusted and keeps more
-  ## than half the rows marked by `mask`. `trimmed.minConfidence` gives the
-  ## returned line's cutoff. Each pick keeps its SNR and confidence.
+  ## The fit uses picks with confidence at or above `ConfidentPick` (0.5).
+  ##
+  ## Give a `retryFrom` below 0.5 only for records you know to be clean. If
+  ## the picks from 0.5 give no trusted line, a second fit uses the picks at or
+  ## above `retryFrom`. Its line is taken if it is trusted and keeps more than
+  ## half the rows marked by `mask`. The measured value is 0.25 (9.5 dB with the
+  ## default `FirstBreakParams`). At the default no second fit is made.
+  ##
+  ## The second line can lie on a later arrival stronger than the first. The
+  ## share of rows it keeps does not tell: keeping more than half only rules out
+  ## lines through noise. In 1,728 STA/LTA fits of short synthetic spreads with
+  ## such an arrival, 163 lines from 0.5 lay on it, and 692 with a second fit
+  ## from 0.25.
+  ## `trimmed.minConfidence` gives the returned line's cutoff. Each pick keeps
+  ## its SNR and confidence.
+  ##
+  ## The line follows the picks' place on the wavelet, not the onset, so its
+  ## intercept and its times carry the picker's lag.
   ## `trimmed.trusted` indicates a fit usable on rows with finite model times.
   ## Both `trimmed.model` and `fit.modelMs` hold those times, with NaN at
   ## unsupported rows (`trimmedModel` says which). A record that is not trusted
   ## has an empty `trimmed.model`, and a `fit` that describes the last successful
   ## fit at 0.5, if any, with a NaN `modelMs` for every row. The diagnostics come
   ## from `fitShot` before the straight-line fallback.
-  ## Raises `ValueError` unless all three inputs have the same row count.
+  ## Raises `ValueError` unless `meta`, `picks` and `mask` have the same row
+  ## count and `retryFrom` is above 0 and at most 0.5.
+  if not (retryFrom > 0 and retryFrom <= ConfidentPick): # also refuses NaN
+    raise newException(ValueError, "fitBreakLine: retryFrom must be above 0 and at most " &
+      $ConfidentPick & ", got " & $retryFrom)
   result = fitBreakLineAt(meta, picks, mask, ConfidentPick)
-  if not result.trimmed.trusted:
-    let retry = fitBreakLineAt(meta, picks, mask, 0.25)
+  if retryFrom < ConfidentPick and not result.trimmed.trusted:
+    let retry = fitBreakLineAt(meta, picks, mask, retryFrom)
     if retry.trimmed.trusted and retry.trimmed.used > mask.count(true) div 2:
       result = retry
 
