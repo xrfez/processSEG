@@ -539,8 +539,9 @@ extra header overrides, some bins only), give parseSEG's `writeTrace(w, keys, sa
 overrides)` each bin's `stackKeys(res, bin)` and `stackOverrides(res, bin)`: processSEG
 describes its results and parseSEG writes them.
 
-For a very large file, open without stored keys to keep the index at 24 bytes per trace
-instead of 208 bytes. The decode workers read header keys into reusable buffers and
+For a very large file, opening without stored keys reduces the index size.
+See [Larger-than-memory stack](../proof.md#larger-than-memory-stack) for measurements and a
+worked memory estimate. The decode workers read header keys into reusable buffers and
 process each run of rows with a common sample interval and channel set. The stack starts at
 once, so it refuses a second sample interval only when its chunk is reached, and a selection
 with no trace in the binning only after the last trace. Before a long job, read one shot's

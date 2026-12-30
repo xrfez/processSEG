@@ -2,6 +2,7 @@
 ## The budget test failed with the file's samples held once beside the stack, the
 ## index test with stored keys in both opens, the sample comparison with reversed
 ## accumulation, and the cancellation test with a callback that never asked.
+## With the heap-accounting guard removed, `-d:useMalloc` reports zero index bytes.
 
 # nimtest: separate: tbigfile.nims compiles it with the C optimizer in debug builds too
 
@@ -12,9 +13,9 @@ import utils/synth
 when defined(windows): import std/winlean
 
 const
-  surveyBins* = 8
-  surveyDtMs* = 2.0
-  surveySpeed* = 2000.0
+  surveyBins* = 8       ## Number of CDP bins in the synthetic survey.
+  surveyDtMs* = 2.0     ## Synthetic trace sample interval in milliseconds.
+  surveySpeed* = 2000.0 ## Synthetic moveout velocity in metres per second.
 
 proc writeSurvey*(path: string, first, count, samples: int, format = st5) =
   ## Writes a range of the synthetic survey, one trace at a time.
@@ -137,13 +138,15 @@ proc checkCancel(path: string, bins: Binning, velocity: VelocityFunction, worker
   removeFile(path)
 
 proc main*() =
+  ## Checks stack memory, sample identity and cancellation on a synthetic SEG-Y.
   const
     # AddressSanitizer keeps freed blocks, and Windows counts memory another way.
     measured = defined(linux) and not defined(addressSanitizer)
+    measureIndex = measured and not defined(useMalloc) # C malloc does not implement getOccupiedMem.
     samples = 2048
     count = if measured: 25_920 else: 3072
-    # The whole process: parseSEG's 64 MiB read cache, up to 16 MiB it reads ahead, the
-    # file index, the stack and its workers, and the program itself.
+    # The whole process: parseSEG's reader and index, the stack and its workers, and
+    # the program itself. See docs/proof.md#larger-than-memory-stack for the reader figures.
     # (`-d:parseSegReadCacheStress` is no shortcut: it overwrites dropped blocks and
     # keeps their pages, so the whole file stays resident.)
     budgetKiB = 104 * 1024
@@ -161,6 +164,7 @@ proc main*() =
   let velocity = constantVelocity(surveySpeed)
   when measured:
     doAssert getFileSize(path) >= 4'i64 * budgetKiB * 1024
+  when measureIndex:
     var indexBytes: array[bool, int]
   var stacks: seq[StackResult[float32]] = @[]
   const runs = [(false, 1), (false, 3), (false, 8), (true, 3)]
@@ -168,10 +172,11 @@ proc main*() =
     when measured:
       # Reset the lifetime high-water mark to the current RSS before each open.
       writeFile("/proc/self/clear_refs", "5")
+    when measureIndex:
       let before = getOccupiedMem()
     var f = openSeismic(path, keys, opts = OpenOptions(access: faUnmapped))
     defer: f.close()
-    when measured:
+    when measureIndex:
       indexBytes[keys] = getOccupiedMem() - before
     stacks.add bruteStack(f, float32, bins, velocity, surveyOptions(workers))
     when measured:
@@ -180,7 +185,7 @@ proc main*() =
       echo "stack keys=", keys, " workers=", workers, " fileKiB=", getFileSize(path) div 1024,
         " totalKiB=", total, " budgetKiB=", budget
       doAssert total < budget, "the process exceeded its memory budget"
-  when measured:
+  when measureIndex:
     let added = (indexBytes[true] - indexBytes[false]) / count
     echo "index bytes a trace=", indexBytes[false] / count, " keys add=", added
     # 24 bytes, and the read cache's list of blocks shared out over the traces.

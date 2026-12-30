@@ -396,37 +396,19 @@ python3.11 -m venv .scratch/yardstick-venv &&
 
 ## Larger-than-memory stack
 
-To plan a job on a file read with `OpenOptions(access: faUnmapped)`:
-
-- **Memory:** 24 bytes a trace, or 208 when opened with `keys = true`, plus 80 MiB a file
-  for parseSEG's read cache (64 MiB kept, up to 16 MiB read ahead), plus 0.03% of the file's
-  size for the cache's block list, plus `bruteStackMemory(...)`.
-- **For a container, add up to 0.2% of the file's size** for page tables. They are not part of
-  a process's resident size, but a cgroup limit counts them.
-- **Address space:** the file's size, plus the memory above, plus room for thread stacks and
-  the allocator. An address limit (`ulimit -v`, `prlimit --as`) below the file's size stops
-  the open with `OSError: cannot reserve ... bytes of memory`.
-
-For 400 GB, 94 million traces of 1,001 float32 samples, stacked by 8 workers into 500,000 bins:
-
-| | Without stored keys | With stored keys |
-|---|---:|---:|
-| File index | 2.3 GB | 19.6 GB |
-| Read cache and its block list | 0.2 GB | 0.2 GB |
-| `bruteStackMemory` (8,008 bytes a bin) | 4.1 GB | 4.1 GB |
-| Page tables | 0.8 GB | 0.8 GB |
-| **Total** | **7.4 GB** | **24.7 GB** |
-
-So a 16 GB machine takes this job only when the file is opened without stored keys. A million
-bins would add another 4 GB.
+The [regression test](../tests/tbigfile.nim) stacks a 417 MiB synthetic SEG-Y within a 104 MiB
+resident-memory budget on Linux. It opens the file unmapped without stored keys and runs with
+1, 3 and 8 workers. The test also runs with stored keys and a separate budget for the larger
+index. Every result has the same sample bits as a stack of the file held in memory.
 
 ### Measured on 20 million traces
 
-[`bbigfile`](../bench/README.md#seg-y-larger-than-memory) stacks 20,000,000 traces of 256
-samples, a 30,080,006,800-byte SEG-Y, into eight bins without stored keys. The planned column
-is the memory formula above, without the container's share.
+[`bbigfile`](../bench/README.md#seg-y-larger-than-memory) stacks a 30,080,006,800-byte SEG-Y
+of 20,000,000 traces, all 256 samples long, into eight bins. It opens the file unmapped without
+stored keys and uses the default chunk size and ring with 1, 4, 8 and 16 workers. These four runs
+had no memory limit. The estimated resident column uses the sum below and excludes page tables.
 
-| Workers | Open (s) | First progress (s) | Total (s) | Peak resident (KiB) | Planned (KiB) | Page tables (KiB) | Load (1, 5, 15 min) |
+| Workers | Open (s) | First progress (s) | Total (s) | Peak resident (KiB) | Estimated resident (KiB) | Page tables (KiB) | Load (1, 5, 15 min) |
 |---:|---:|---:|---:|---:|---:|---:|---|
 | 1 | 57.7 | 57.8 | 213.0 | 561,224 | 565,360 | 8,380 | 69.38, 69.03, 70.10 |
 | 4 | 53.6 | 53.6 | 153.1 | 558,136 | 569,014 | 54,252 | 71.69, 67.60, 68.96 |
@@ -434,34 +416,63 @@ is the memory formula above, without the container's share.
 | 16 | 62.8 | 62.8 | 149.4 | 558,920 | 583,886 | 58,556 | 77.04, 68.26, 68.79 |
 
 Each row is one pass on a busy machine (AMD Ryzen 9 3950X, 32 logical CPUs, 31 GiB of RAM,
-Linux 7.3.10, Nim 2.4.4, `-d:release`), so the times show the order of size and not a rate. No
-run used swap. The file has no fixed-length flag (binary header bytes 3503-3504), so the open
-walks every trace header. With traces this short, that reads the whole file once before the
-stack reads it again. parseSEG indexes a file with the flag from its size.
+Linux 7.3.10, Nim 2.4.4, `-d:release`). No run used swap. The file has no fixed-length flag
+(binary header bytes 3503-3504), so the open walks every trace header. With traces this short,
+that reads the whole file once before the stack reads it again. For an eligible Rev 1 file with
+the flag set, parseSEG can build the index from the file size after checking sampled trace headers.
+
+Page tables reached about 58 MiB on the 30 GB file (0.2% of the file). A container counts them
+toward its memory limit. No run used a container memory limit.
 
 With 8 workers and `prlimit --as` at 32 GiB, the same stack finished with 30,149,092 KiB of
 address space at its peak, 774,085 KiB more than the file. At 28 GiB, less than the file, the open
 failed.
 
-The [regression test](../tests/tbigfile.nim) keeps the whole process under 104 MiB while it
-stacks a file four times that size, without stored keys and with 1, 3 and 8 workers. A run
-with stored keys may use 184 bytes a trace more. Every result has the same sample bits as a
-stack of the file held in memory.
+### Estimating a job
+
+For a job like the four 30 GB runs above, add these parts to estimate peak resident memory.
+
+- The index at 24 bytes a trace, or 208 bytes a trace with stored keys (`keys = true`).
+- The stack and its working buffers from `bruteStackMemory(...)`, using the job's options.
+- The unmapped reader at 80 MiB for the cache and read-ahead (64 MiB kept, up to 16 MiB read
+  ahead), plus 0.03% of the file's size for the cache's block list.
+
+For 1, 4, 8 and 16 workers in the table, the estimate was respectively 0.7%, 1.9%, 2.7% and 4.5%
+above peak resident memory. Those gaps apply to the benchmark file and options above.
+
+For a worked estimate, take an unmapped 400 GB file with 94 million traces of 1,001 float32
+samples each, the default chunk and ring, 8 workers and 500,000 bins. The page-table row
+extrapolates the 0.2% measured on the 30 GB file.
+
+| Estimated memory | Without stored keys | With stored keys |
+|---|---:|---:|
+| File index | 2.3 GB | 19.6 GB |
+| Read cache and its block list | 0.2 GB | 0.2 GB |
+| `bruteStackMemory` (stack at 8,032 bytes a bin, plus working buffers) | 4.1 GB | 4.1 GB |
+| Page tables | 0.8 GB | 0.8 GB |
+| **Total** | **About 7.4 GB** | **About 24.7 GB** |
+
+With stored keys, the 400 GB estimate exceeds the RAM on a 16 GB machine. The estimate
+without stored keys is below 16 GB. Try the job on your file before relying on either estimate.
+
+### Outside what was measured: try it on your file first
+
+- Traces of changing length. The index can grow while the reader builds it.
+- Larger chunks or more workers than in the table. The reader holds the blocks used by each
+  worker's chunk alongside cached blocks.
+- A local file mapped by plain `openSeismic(path)`. Resident memory includes the mapped pages
+  as they are brought into memory.
+- A container memory limit, which also counts page tables.
+- Memory on Windows. The test checks sample bits and cancellation there.
+- Several files or views open at once.
+- A cold or slow disk, and a network share.
+- A survey-size file with stored keys, and a stack of many bins.
 
 ### Cancel
 
-Pass a `progress` callback to both calls and return false to stop. `openSeismic` asks while it
-walks the headers, and `bruteStack` asks after each chunk. Both raise `SegCancelledError`. The
-test stops an open, and stops a stack at its first report and halfway with 1 and 8 workers. It
-allows 2 seconds from the request to the exception. A worker finishes the chunk it is on
+Pass a `progress` callback to `openSeismic` and return false while it walks the headers to raise
+`SegCancelledError`. `bruteStack` reports after chunks and raises the same error if the callback
+returns false while `done < total`. The final report (`done == total`) ignores the return value.
+The test stops an open, and stops a stack at its first report and halfway with 1 and 8 workers.
+It allows 2 seconds from the request to the exception. A worker finishes the chunk it is on
 first, so a read that hangs delays the stop.
-
-### Not shown
-
-- A cold or slow disk, and a network share.
-- Memory on Windows. The test checks the sample bits and the cancel there, not the budget.
-- A limit on memory in use, as a container sets it. The test machine does not allow one to be
-  set, so the runs above only had a limit on address space.
-- A mapped file, which is what plain `openSeismic(path)` gives on a local disk. The system's
-  page cache then takes the place of the 80 MiB, and resident size includes its pages.
-- A survey-size file with stored keys, and a stack of many bins.

@@ -65,14 +65,13 @@
 
 ## Brute stacks of large files
 
-Open with `openSeismic(path)` to let the decode workers read header keys in chunks.
-The parseSEG index takes 24 bytes per trace, or 208 bytes with `keys = true`.
-For a 400 GB survey of 94 million traces, that is about 2.3 GB or 19.6 GB respectively,
-before stack buffers and parseSEG's read cache, up to 80 MiB per unmapped file.
+Plain `openSeismic(path)` maps a local file by default. For unmapped reads, use
+`openSeismic(path, opts = OpenOptions(access: faUnmapped))`. Both calls leave keys
+for the stack's decode workers to read in chunks.
 `bruteStackMemory` estimates the stack and its working buffers, including the key
 buffers shared with the caller.
-[Larger-than-memory stack](proof.md#larger-than-memory-stack) adds these up for a job, with what
-a container's memory limit counts besides.
+[Larger-than-memory stack](proof.md#larger-than-memory-stack) gives the measured memory use
+and a worked estimate that includes the file index and reader.
 Without stored keys the stack starts before it has read all keys, so a second sample
 interval or a selection outside the binning is refused during or after the work.
 

@@ -379,7 +379,7 @@ Estimates the bytes a `bruteStack` or `bruteStackInto` call holds. Pass the larg
 
 - The list copy (one `int` per trace) and, with corrections, the table mapping trace indices to positions (three `int`s per slot).
 
-Outside the estimate are the file index (24 bytes per trace, 208 with stored keys), parseSEG's read cache (64 MiB per unmapped file), and the ring's failed-row lists (24 bytes per row of each chunk).
+Outside the estimate are the file index, the reader, and the ring's failed-row lists (24 bytes per row of each chunk). See the large-file memory measurements and worked estimate at https://github.com/xrfez/processSEG/blob/HEAD/docs/proof.md#larger-than-memory-stack
 
 A flow with several long filters may need more scratch. `plan.workspaceSize` gives the exact scratch for that flow. Raises `ValueError` for a negative size, non-positive `workers`, `chunkTraces` or `maxRingBytes`, or an overflow.
 

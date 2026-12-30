@@ -1170,8 +1170,8 @@ trace's first and last non-zero samples, so muted zeros do not count.
   then includes one copy of the list and, with corrections, its trace-to-correction
   lookup table. The caller owns the corrections. For a range, use `listedTraces = 0`.
   The estimate includes the reusable key buffers for chunks read without stored keys.
-  Add 24 bytes per trace for the file index (208 with stored keys) and 64 MiB per unmapped
-  file for the read cache. A float32 3D stack of 100 000 bins × 2001 samples is 1.6 GB.
+  See [Larger-than-memory stack](proof.md#larger-than-memory-stack) for measured memory use
+  and a worked estimate that includes the file index and reader.
 
 For **several files**, start with `var acc: StackAccumulator[float32]` or use
 `initStackAccumulator` to choose the axis up front. Call
