@@ -22,6 +22,11 @@ type
     keys: seq[TraceKeys]
     samples: seq[float32]
 func live(k: TraceKeys): bool = k.status in {tsLive, tsUnknown}
+func fitsRev1*(us: float64; ns: int): bool =
+  ## Whether SEG-Y Rev 1 holds `ns` samples per trace at a positive interval of `us` µs.
+  # The writer's tolerance: an interval converted from ms can be 1000.9999999999999 for 1001 µs.
+  abs(us - round(us)) <= 1e-9 * us and round(us) <= float64(high(uint16)) and
+    ns <= int(high(uint16))
 proc checkShots(f: SeismicFile; shots: seq[Gather]; ns: int; us: float64) =
   var seen: HashSet[float64]
   for shot in shots:
@@ -263,17 +268,20 @@ proc stackLine(args: openArray[string]; o: Options; output: File) =
   output.writeLine(&"Mute {MutePad:g}+{MuteTaper:g} ms; AGC {not o.noGain}; statics " &
     &"{not o.noStatics}; NMO stretch {Stretch:g}")
   let revision =
-    if us == floor(us) and us <= float64(high(uint16)) and ns <= int(high(uint16)):
+    if fitsRev1(us, ns):
       output.writeLine("Output SEG-Y Rev 1.")
+      if ns > int(high(int16)):
+        output.writeLine(&"This stack has {ns} samples per trace. Counts above 32,767 need a " &
+          "reader that takes the field as unsigned.")
       SegyRevision(major: 1)
     else:
       output.writeLine("Output SEG-Y Rev 2.1. Rev 1 needs a whole number of microseconds " &
         "up to 65,535 and at most 65,535 samples per trace. " &
         &"This stack has {us:g} µs and {ns} samples per trace.")
-      output.writeLine("Programs that read only Rev 0 or 1 will not open it.")
+      output.writeLine("Programs that read only Rev 0 or 1 may refuse it or show wrong traces.")
       SegyRevision(major: 2, minor: 1)
-  output.writeLine("Positions are in CDP X/Y (bytes 181-188), with scalar in bytes 71-72. " &
-    "The source and receiver fields are empty.")
+  output.writeLine("Positions are mean midpoints in CDP X/Y (bytes 181-188), with scalar in " &
+    "bytes 71-72; 0, 0 for a CDP without traces. The source and receiver fields are empty.")
   let field = userVelocities(args[5], bins, dt, (ns - 1).float64 * dt, output)
   var columns = newSeqWith(bins.len, newSeq[float64](ns))
   for i, v in columns.mpairs: field.vrmsInto(float64(i + 1), 0, dt, v)

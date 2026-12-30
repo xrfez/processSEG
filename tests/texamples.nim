@@ -246,12 +246,13 @@ proc main*() =
           output, err) == 0
       let log = readFile(report)
       doAssert "Output SEG-Y Rev " & revision & "." in log, "missing the stack revision"
-      doAssert "Positions are in CDP X/Y (bytes 181-188), with scalar in bytes 71-72. " &
-        "The source and receiver fields are empty." in log, "missing the stack position fields"
+      doAssert "Positions are mean midpoints in CDP X/Y (bytes 181-188), with scalar in bytes " &
+        "71-72; 0, 0 for a CDP without traces. The source and receiver fields are empty." in log,
+        "missing the stack position fields"
       if revision == "2.1":
         doAssert "This stack has 31.25 µs and 200 samples per trace." in log,
           "missing the sample axis in the Rev 2.1 explanation"
-        doAssert "Programs that read only Rev 0 or 1 will not open it." in log,
+        doAssert "Programs that read only Rev 0 or 1 may refuse it or show wrong traces." in log,
           "missing the warning for Rev 0 and 1 readers"
 
   proc inFeet(k: var TraceKeys; x: var seq[float32]) =

@@ -28,8 +28,10 @@
 ## Dropping the guard on a shot without a positive velocity gives it a second round: the count of
 ## traces with no mute pick changes from 2.
 ## Counting shot positions by SPS sources instead of joined records lets one shot stack.
-## Omitting the output revision changes the Rev 1 file size. Forcing Rev 1 instead of checking
-## whether the interval and sample count fit makes the shallow or long stack fail to write.
+## Omitting the output revision changes the Rev 1 file size. Forcing Rev 1 makes the shallow
+## stack fail to write. Moving either limit of `fitsRev1` by one, or asking for an exactly whole
+## interval, fails at its edges. Printing the unsigned count always, never or from another count
+## fails at 32,767, 32,768 or 40,000 samples.
 import std/[assertions, math, os, sequtils, strformat, strutils, tempfiles]
 import parseSEG, processSEG
 import ../examples/linestack
@@ -273,8 +275,37 @@ proc main*() =
     compatible.errors & "\n" & compatible.log
   checkRev1(legacy[4] & ".sgy")
 
-  for (name, us, ns) in [("shallow", 31.25, Samples), ("wide interval", 65_536.0, 32),
-      ("long", 32.0, 65_536)]:
+  for (us, ns, fits) in [(65_535.0, 65_535, true), (65_536.0, 65_535, false),
+      (65_535.0, 65_536, false), (31.25, Samples, false), (1000.9999999999999, Samples, true)]:
+    doAssert fitsRev1(us, ns) == fits, &"wrong Rev 1 choice for {us} µs and {ns} samples"
+
+  # The writer rounds such an interval, so it replaces 1001.5 in the input's float64 fields.
+  let converted = args.to("converted")
+  fixture(converted, shotCount = 2, channels = 1, noiseAlone = true, intervalUs = 1001.5,
+    samples = 32)
+  let fractional = readFile(converted[0])
+  const (Fraction, Below) = ("\x40\x8F\x4C\0\0\0\0\0", "\x40\x8F\x47\xFF\xFF\xFF\xFF\xFF")
+  writeFile(converted[0], fractional.replace(Fraction, Below))
+  block:
+    var f = openSeismic(converted[0], keys = true)
+    defer: f.close()
+    doAssert f.traceKeys(0).intervalUs == 1000.9999999999999
+  let nearWhole = runExample(converted & @["2000m/s", "--no-statics", "--no-gain"], dir)
+  doAssert nearWhole.code == 0 and "Output SEG-Y Rev 1." in nearWhole.log, $nearWhole
+  let nearWholeStack = readFile(converted[4] & ".sgy")
+  doAssert nearWholeStack[3500..3501] == "\x01\x00" and
+    bigEndian(nearWholeStack, 3716, 2) == 1001, "expected a Rev 1 stack at 1001 µs"
+
+  # The missing velocity file stops the run after its assumptions, before the slow panels.
+  for (ns, told) in [(32_767, false), (32_768, true), (40_000, true)]:
+    let long = args.to("long")
+    fixture(long, shotCount = 2, channels = 1, noiseAlone = true, intervalUs = 32, samples = ns)
+    let run = runExample(long & @[dir / "missing.csv"], dir)
+    doAssert run.code == 1 and "Output SEG-Y Rev 1." in run.log, $run
+    doAssert (&"This stack has {ns} samples per trace. Counts above 32,767 need a reader that " &
+      "takes the field as unsigned." in run.log) == told, &"{ns} samples: " & run.log
+
+  for (name, us, ns) in [("shallow", 31.25, Samples), ("wide interval", 65_536.0, 32)]:
     let fallback = args.to(name)
     fixture(fallback, shotCount = 2, channels = 1, noiseAlone = true, intervalUs = us,
       samples = ns)
@@ -285,7 +316,8 @@ proc main*() =
     doAssert bytes[3500..3501] == "\x02\x01", name & " stack must be Rev 2.1"
     doAssert "Output SEG-Y Rev 2.1." in run.log and
       &"This stack has {us:g} µs and {ns} samples" in run.log, run.log
-    doAssert "Programs that read only Rev 0 or 1 will not open it." in run.log, run.log
+    doAssert "Programs that read only Rev 0 or 1 may refuse it or show wrong traces." in run.log,
+      run.log
 
   fixture(args)
 
