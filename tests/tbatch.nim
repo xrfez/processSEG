@@ -43,13 +43,20 @@
 ## Synthetic rows without channel-set metadata failed SEG-D calibration parity.
 ## Renumbering rows at a chunk boundary selects the wrong geophone rule.
 ## Without the keyless scratch term the memory estimate was too low.
+## `keyless_starts_at_once` read twice the bytes with a pass over all headers before the
+## stack. It also failed without progress in the search for an interval, with that search
+## taking a dead trace's interval, without the worker's interval check or the refusal of a
+## selection outside the binning, and with an interval refusal that stops the caller at once.
+## With the lowest failed chunk not kept, or any worker's error raised, eight workers name
+## a trace other than the first. Sizing by the first trace narrowed `longer_dead_trace`.
 
 # nimtest: separate: bruteStack must first be instantiated in utils/callervar.nim
 import std/[assertions, math, options, os, random, sequtils, strutils]
 import processSEG
 import parseSEG/io/diskio
-from parseSEG/model/traceindex import mindex, unsafeGuard # fault injection
+from parseSEG/model/traceindex import mindex, unsafeCache, unsafeGuard # counters, faults
 from parseSEG/private/mapguard import lowerGuardCut
+from parseSEG/private/readcache import bytesRead, setBudget
 from parseSEG import TraceEntry, SurveyGeometry, addReceiver, addSource, applySurvey
 import parseSEG/segy/[samples as segysamples, textheader, binheader,
   traceheader, writer as segywriter]
@@ -1187,6 +1194,13 @@ proc main*() =
         except ValueError as e:
           refusals[i] = e.msg
       doAssert "trace 35, past the end" in refusals[0] and refusals[0] == refusals[1]
+      opts.workers = 8
+      opts.chunkTraces = 1
+      for run in 1 .. 20:
+        try:
+          discard bruteStack(plain, float32, list, binning, vel, opts)
+        except ValueError as e:
+          doAssert e.msg == refusals[0], "the first failed chunk is named: " & e.msg
     # One unreadable sample payload with a readable trace header.
     var broken = openSeismic(topo.path)
     defer: broken.close()
@@ -1497,6 +1511,159 @@ proc main*() =
     let res = bruteStack(plain, float32, bins, vel)
     doAssert res.stacked == 2 and res.skipped == 2
     doAssert sameBits(res, bruteStack(stored, float32, bins, vel))
+    var opts = initBruteStackOptions()
+    opts.chunkTraces = 1
+    doAssert sameBits(bruteStack(plain, float32, [1, 2, 3, 0], bins, vel, opts),
+      bruteStack(stored, float32, [1, 2, 3, 0], bins, vel, opts)), "traces without an interval first"
+
+  block keyless_starts_at_once:
+    const count = 3000
+    let bins = cdpBinning(1, 1)
+    var opts = initBruteStackOptions(workers = 3)
+    opts.chunkTraces = 64
+    var all = newSeq[int](count)
+    for i in 0 ..< count: all[i] = i
+
+    proc writeTraces(name: string, samples: int,
+        edit: proc (i: int, k: var TraceKeys)): string =
+      ## `count` live traces of CDP 1 at 2 ms, each changed by `edit`.
+      result = dir / name
+      var w = openSeismicWriter(result, SegyOutputOptions())
+      var x = newSeq[float32](samples)
+      for i in 0 ..< count:
+        var k = stationKeys(100, 100, 0, 0, dt)
+        k.ensemble = 1
+        edit(i, k)
+        x[6] = float32(i mod 97 + 1)
+        w.writeTrace(k, x)
+      doAssert not w.close().isFatal
+
+    proc add(acc: var StackAccumulator[float32], f: SeismicFile, span: Slice[int],
+        listed: bool, progress: Progress = nil) =
+      if listed: acc.bruteStackInto(f, all[span], bins, vel, opts, progress = progress)
+      else: acc.bruteStackInto(f, span, bins, vel, opts, progress = progress)
+
+    proc refusal(acc: var StackAccumulator[float32], f: SeismicFile, span: Slice[int],
+        listed: bool, progress: Progress = nil): string =
+      try: acc.add(f, span, listed, progress)
+      except ValueError as e: result = e.msg
+
+    block headers_read_once:
+      let path = writeTraces("keyless-plain.sgy", 250) do (i: int, k: var TraceKeys): discard
+      proc bytesOf(keys: bool): int64 =
+        var f = openSeismic(path, keys = keys, opts = OpenOptions(access: faUnmapped))
+        defer: f.close()
+        # Under a quarter of the file stays loaded: a second pass reads it again.
+        f.unsafeCache.setBudget(12)
+        let before = f.unsafeCache.bytesRead
+        doAssert bruteStack(f, float32, bins, vel, opts).stacked == count
+        result = f.unsafeCache.bytesRead - before
+      let keyless = bytesOf(keys = false)
+      let held = bytesOf(keys = true)
+      doAssert keyless < held + held div 4, "headers read again: " & $keyless &
+        " bytes, " & $held & " with stored keys"
+
+    block unusable_traces_first:
+      const firstLive = 2000
+      let path = writeTraces("keyless-late-live.sgy", 16) do (i: int, k: var TraceKeys):
+        if i < firstLive:
+          k.status = if i mod 2 == 0: tsDead else: tsAuxiliary
+          if i mod 2 == 1: k.traceCode = 4
+          k.intervalUs = 4000
+      var stored = openSeismic(path, keys = true)
+      var plain = openSeismic(path)
+      defer:
+        stored.close()
+        plain.close()
+      doAssert stored.traceKeys(0).status == tsDead and
+        stored.traceKeys(1).status == tsAuxiliary and stored.traceKeys(1).intervalUs == 4000
+      for listed in [false, true]:
+        var acc, want: StackAccumulator[float32]
+        var asked = 0
+        let cancel: Progress = proc (done, total: int64): bool =
+          inc asked
+          doAssert done == 0 and total == count
+          false
+        doAssertRaises SegCancelledError: acc.add(plain, 0 ..< count, listed, cancel)
+        doAssert asked == 1 and acc.dtMs == 0, "cancelled within the first portion"
+        asked = 0
+        let progress: Progress = proc (done, total: int64): bool =
+          if done == 0: inc asked
+          true
+        acc.add(plain, 0 ..< count, listed, progress)
+        doAssert asked == firstLive div opts.chunkTraces, "progress is asked after each portion"
+        want.add(stored, 0 ..< count, listed)
+        let res = acc.finishBruteStack(bins)
+        doAssert res.stacked == count - firstLive and sameBits(res, want.finishBruteStack(bins))
+        for f in [addr stored, addr plain]:
+          doAssert acc.refusal(f[], 0 ..< firstLive, listed) ==
+            "no live traces with a sample interval to stack"
+
+    block second_interval_in_the_middle:
+      const other = 1500
+      let path = writeTraces("keyless-two-intervals.sgy", 16) do (i: int, k: var TraceKeys):
+        if i >= other: k.intervalUs = 4000
+      var stored = openSeismic(path, keys = true)
+      var plain = openSeismic(path)
+      defer:
+        stored.close()
+        plain.close()
+      let kept = other div opts.chunkTraces * opts.chunkTraces
+      let prefix = bruteStack(stored, float32, 0 ..< kept, bins, vel, opts)
+      var both: StackAccumulator[float32]
+      for file in 1 .. 2: both.add(stored, 0 ..< kept, listed = false)
+      let twice = both.finishBruteStack(bins)
+      for workers in [1, 3, 8]:
+        opts.workers = workers
+        for listed in [false, true]:
+          var acc: StackAccumulator[float32]
+          let words = acc.refusal(stored, 0 ..< count, listed)
+          doAssert "(2000.0 and 4000.0 µs, trace 1500)" in words and acc.dtMs == 0
+          var last = 0'i64
+          let progress: Progress = proc (done, total: int64): bool =
+            last = done
+            true
+          doAssert acc.refusal(plain, 0 ..< count, listed, progress) == words
+          doAssert last == kept, "refused at the chunk that holds it, not at " & $last
+          doAssert sameBits(acc.finishBruteStack(bins), prefix), "a late refusal keeps " &
+            "the chunks before it"
+          acc.add(plain, 0 ..< kept, listed)
+          doAssert acc.refusal(plain, 0 ..< count, listed) == words
+          doAssert sameBits(acc.finishBruteStack(bins), twice), "a second file, refused in " &
+            "its middle"
+          doAssert acc.refusal(plain, other - 1 ..< count, listed) == words
+          doAssert acc.dtMs == 0, "no trace stacked: the accumulator has no shape"
+      opts.workers = 3
+
+    block geometry_missing:
+      const firstBinned = 1500
+      const words = "bruteStack: no selected trace falls in the binning using its headers. " &
+        "If geometry is missing, open with keys = true and join the survey with applySurvey"
+      let path = writeTraces("keyless-half-geometry.sgy", 16) do (i: int, k: var TraceKeys):
+        if i < firstBinned: k.ensemble = 0
+      var stored = openSeismic(path, keys = true)
+      var plain = openSeismic(path)
+      defer:
+        stored.close()
+        plain.close()
+      for listed in [false, true]:
+        var acc, want: StackAccumulator[float32]
+        acc.add(plain, 0 ..< count, listed)
+        want.add(stored, 0 ..< count, listed)
+        let res = acc.finishBruteStack(bins)
+        doAssert res.stacked == count - firstBinned and res.skipped == firstBinned
+        doAssert sameBits(res, want.finishBruteStack(bins)), "geometry in the second half"
+        var last = 0'i64
+        let progress: Progress = proc (done, total: int64): bool =
+          last = done
+          true
+        doAssert acc.refusal(plain, 0 ..< firstBinned, listed, progress) == words
+        doAssert last > 0 and last < firstBinned, "said at the end, never reported complete"
+        doAssert acc.dtMs == 0, "no trace stacked: the accumulator has no shape"
+        # In a held stack the sums stay and the file's live traces count as skipped.
+        acc.add(plain, firstBinned ..< count, listed)
+        doAssert acc.refusal(plain, 0 ..< firstBinned, listed) == words
+        doAssert sameBits(acc.finishBruteStack(bins), res)
 
   block max_fold_of_any_layout:
     # maxFold reads the fold's buffer; a fold that is a strided view still
@@ -1593,6 +1760,14 @@ proc main*() =
       doAssert res.fold == want.fold
       for j in 0 ..< 1000:
         doAssert cast[uint32](res.data[0, j]) == cast[uint32](want.data[0, j])
+    # Without stored keys the index gives the length, and it knows no status.
+    var keyless = openSeismic(dir / "ltDead.sgy")
+    opts.samples = 1500
+    let want = bruteStack(f, float32, bins, constantVelocity(2000), opts)
+    opts.samples = 0
+    let res = bruteStack(keyless, float32, bins, constantVelocity(2000), opts)
+    doAssert res.data.shape == [1, 1500] and sameBits(res, want)
+    keyless.close()
     f.close()
 
   block longer_trace_without_interval:

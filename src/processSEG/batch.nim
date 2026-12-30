@@ -44,7 +44,9 @@
 ## diagnostics are dropped: read them with parseSEG if needed). The live
 ## traces with an interval must all have the same one (a mixed SEG-D record:
 ## select the traces of one channel set), and the stack and the flow are
-## sized by the longest of them. Chunks without the stack's interval bypass
+## sized by the longest of them. In a file opened without stored keys the
+## longest selected trace of any status sizes them, and a second interval is
+## refused when its chunk is reached. Chunks without the stack's interval bypass
 ## trace corrections, statics and the flow. The traces need not be sorted. `traces` is
 ## a range of the file or a list of trace indices (a map selection, one
 ## component, one channel set), stacked in list order; a trace listed twice
@@ -80,7 +82,9 @@
 ## **Progress and cancel.** `progress(done, total)` is called on the
 ## calling thread after every chunk with the **traces** done and the total
 ## (parseSEG's `Progress` type, which elsewhere counts bytes), and
-## once at the end with `done == total`. Returning false before completion
+## once at the end with `done == total`. Without stored keys it is also
+## called with `done == 0` after each portion of `chunkTraces` headers read
+## in search of the first live trace with an interval. Returning false before completion
 ## stops the workers and raises parseSEG's `SegCancelledError`. The final
 ## callback reports completion.
 ##
@@ -120,7 +124,9 @@ type
                                   ## statics and `TraceCorrection.staticMs`.
     nmo*: NmoParams ## NMO interpolation and stretch mute.
     norm*: FoldNorm ## Normalization of the stack.
-    samples*: int ## Stack samples; 0: the longest input trace's.
+    samples*: int ## Stack samples; 0: those of the longest live trace with an
+                    ## interval, or of the longest selected trace in a file
+                    ## opened without stored keys.
     startMs*: float64 ## Time of the stack's sample 0.
     workers*: int ## Threads for prefetch and processing.
     chunkTraces*: int ## Traces per prefetch chunk.
@@ -248,7 +254,8 @@ func bruteStackMemory*(T: typedesc[SampleType], bins, samples, inSamples,
 
 type
   VelKind = enum velFunction, velField
-  WorkerError = enum workerOk, workerValueError, workerIoError, workerTruncated
+  WorkerError = enum workerOk, workerValueError, workerInterval, workerIoError,
+    workerTruncated
 
   WorkerState[T] = object
     ws: Workspace
@@ -259,6 +266,7 @@ type
     row: seq[T] # one NMO-corrected trace
     staticsMs: seq[float64] # the statics of a chunk's rows
     error: WorkerError
+    failedAt: int # the selection position of the chunk that failed
     msg: array[240, char]
     msgLen: int
     cutOffset: int64
@@ -275,11 +283,12 @@ type
     nmo: NmoParams
     dtMs, startMs: float64
     intervalUs: float64
-    inSamples: int                           # the flow's row width: the longest live input trace
+    inSamples: int                           # the flow's row width: the longest input trace
     samples: int                             # the stack's
     slots: int                               # velocity columns each worker caches
     states: ptr UncheckedArray[WorkerState[T]]
-    anyFailed: Atomic[bool]                  # a worker failed: the consumer stops
+    failedAt: Atomic[int]                    # the first failed chunk: the consumer stops there
+    hasBin: Atomic[bool]                     # keys read from headers: a trace falls in the binning
 
     # Borrowed until the prefetcher closes.
     corrections: ptr UncheckedArray[TraceCorrection]
@@ -291,9 +300,12 @@ type
     keyRows, keySlots: int
 
 proc note[T](job: ptr Job[T], s: var WorkerState[T], msg: string,
-    error = workerValueError) {.raises: [].} =
-  job.anyFailed.store(true)
+    error = workerValueError, at = 0) {.raises: [].} =
+  # `at`: the chunk's selection position, 0 to stop the consumer at once.
+  var first = job.failedAt.load
+  while at < first and not job.failedAt.compareExchange(first, at): discard
   s.error = error
+  s.failedAt = at
   s.msgLen = min(msg.len, s.msg.len)
   for i in 0 ..< s.msgLen: s.msg[i] = msg[i]
 
@@ -427,20 +439,16 @@ type TraceSel = object
 func len(sel: TraceSel): int =
   if sel.listed: sel.list.len else: max(sel.span.b - sel.span.a + 1, 0)
 
-proc checkInterval(k: TraceKeys, rows: TraceRows, i: int, us: var float64,
-    longest: var int) {.inline.} =
-  let x = k.intervalUs
-  if k.status in {tsLive, tsUnknown} and x > 0 and x < Inf:
-    if us.isNaN: us = x
-    elif x != us:
-      raise newException(ValueError, "the live traces have different sample " &
-        "intervals (" & $us & " and " & $x & " µs, trace " & $rows.traceOf(i) &
-        "): stack the traces of one interval (one channel set)")
-    longest = max(longest, rows.numSamples(i))
+func hasInterval(k: TraceKeys): bool {.inline.} =
+  # A live trace with an interval: the stack must have that interval.
+  k.status in {tsLive, tsUnknown} and k.intervalUs > 0 and k.intervalUs < Inf
 
-proc requireInterval(us: float64) =
-  if us.isNaN:
-    raise newException(ValueError, "no live traces with a sample interval to stack")
+func mixedIntervals(us, other: float64, trace: int): string =
+  "the live traces have different sample intervals (" & $us & " and " & $other &
+    " µs, trace " & $trace & "): stack the traces of one interval (one channel set)"
+
+proc raiseNoInterval() {.noinline, noreturn.} =
+  raise newException(ValueError, "no live traces with a sample interval to stack")
 
 proc liveTraces(rows: TraceRows): (float64, int) =
   # The one sample interval of the live traces (in µs) and their longest
@@ -448,8 +456,12 @@ proc liveTraces(rows: TraceRows): (float64, int) =
   var us = NaN
   var longest = 0
   for i in 0 ..< rows.len:
-    checkInterval(rows.keysAt(i), rows, i, us, longest)
-  requireInterval(us)
+    if rows.keysAt(i).hasInterval:
+      let x = rows.keysAt(i).intervalUs
+      if us.isNaN: us = x
+      elif x != us: raise newException(ValueError, mixedIntervals(us, x, rows.traceOf(i)))
+      longest = max(longest, rows.numSamples(i))
+  if us.isNaN: raiseNoInterval()
   (us, longest)
 
 proc readKeys(f: SeismicFile, rows: TraceRows, dst: var openArray[TraceKeys]) =
@@ -459,30 +471,24 @@ proc readKeys(f: SeismicFile, rows: TraceRows, dst: var openArray[TraceKeys]) =
   else:
     f.traceKeysInto(rows.sel.toOpenArray(0, rows.len - 1), dst)
 
-proc liveTraces(f: SeismicFile, rows: TraceRows, binning: Binning,
-    keys: var openArray[TraceKeys]): (float64, int) =
-  var us = NaN
-  var longest = 0
-  var hasBin = false
+proc reportChunk(progress: Progress, done, total: int64) {.inline.} =
+  if progress != nil and done < total and not progress(done, total):
+    raiseCancelled("bruteStack cancelled")
+
+proc firstInterval(f: SeismicFile, rows: TraceRows, keys: var openArray[TraceKeys],
+    progress: Progress): float64 =
+  # The interval in µs of the first live trace that has one. It reads the
+  # headers up to that trace only: a pass over all of them would read a large
+  # file twice, with no stack to show meanwhile.
   var first = 0
   while first < rows.len:
     let count = min(keys.len, rows.len - first)
     f.readKeys(rows.sub(first ..< first + count), keys.toOpenArray(0, count - 1))
-    for r in 0..<count:
-      let k = keys[r]
-      checkInterval(k, rows, first + r, us, longest)
-      hasBin = hasBin or binning.binOf(k) >= 0
+    for r in 0 ..< count:
+      if keys[r].hasInterval: return keys[r].intervalUs
     first += count
-  requireInterval(us)
-  if not hasBin:
-    raise newException(ValueError, "bruteStack: no selected trace falls in the binning " &
-      "using its headers. If geometry is missing, open with keys = true and join the " &
-      "survey with applySurvey")
-  (us, longest)
-
-proc reportChunk(progress: Progress, done, total: int64) {.inline.} =
-  if progress != nil and done < total and not progress(done, total):
-    raiseCancelled("bruteStack cancelled")
+    reportChunk(progress, 0, rows.len)
+  raiseNoInterval()
 
 func chunkKeys[T](job: ptr Job[T], position: int): ptr UncheckedArray[TraceKeys] {.inline.} =
   let base = (position div job.keyRows mod job.keySlots) * job.keyRows
@@ -504,13 +510,20 @@ proc correctHeaderChunk[T](worker: int, samples: ptr UncheckedArray[T], rows, co
   let job = cast[ptr Job[T]](user)
   let s = addr job.states[worker]
   if s.error == workerOk:
+    let position = if traces.sel == nil: traces.first - job.firstTrace
+      else: int((cast[uint](traces.sel) - cast[uint](job.selection)) div uint(sizeof(int)))
     try:
-      let position = if traces.sel == nil: traces.first - job.firstTrace
-        else: int((cast[uint](traces.sel) - cast[uint](job.selection)) div uint(sizeof(int)))
       let keys = job.chunkKeys(position)
       # Each read uses the file's read-only map or its own cursor in the
       # locked cache. The prefetcher publishes the keys with the samples.
       job.file[].readKeys(traces, keys.toOpenArray(0, rows - 1))
+      for r in 0 ..< rows:
+        if keys[r].hasInterval and keys[r].intervalUs != job.intervalUs:
+          job.note(s[], mixedIntervals(job.intervalUs, keys[r].intervalUs, traces.traceOf(r)),
+            workerInterval, position)
+          return
+        if not job.hasBin.load(moRelaxed) and job.binning[].binOf(keys[r]) >= 0:
+          job.hasBin.store(true, moRelaxed)
       let meta = headerMeta(traces, keys, job.dtMs, failed)
       var first = 0
       while first < rows:
@@ -529,11 +542,11 @@ proc correctHeaderChunk[T](worker: int, samples: ptr UncheckedArray[T], rows, co
       return
     except SegTruncatedError as e:
       s.cutOffset = e.offset
-      job.note(s[], e.msg, workerTruncated)
+      job.note(s[], e.msg, workerTruncated, position)
     except IOError as e:
-      job.note(s[], e.msg, workerIoError)
+      job.note(s[], e.msg, workerIoError, position)
     except CatchableError as e:
-      job.note(s[], e.msg)
+      job.note(s[], e.msg, at = position)
     releaseWorkerException()
 
 proc checkOptions(o: BruteStackOptions) =
@@ -591,7 +604,8 @@ proc runStack[T](acc: var StackAccumulator[T], f: SeismicFile, sel: sink TraceSe
     if stored: liveTraces(rows)
     else:
       keys = newSeq[TraceKeys](min(opts.chunkTraces, min(f.len, rows.len)))
-      liveTraces(f, rows, binning, keys)
+      (firstInterval(f, rows, keys, progress),
+        if sel.listed: f.maxSamples(sel.list) else: f.maxSamples(sel.span))
   let dtMs = intervalUs / 1000
   let samples = if opts.samples > 0: opts.samples else: inSamples
   if corrections.len != 0 and corrections.len != sel.len:
@@ -653,6 +667,7 @@ proc runStack[T](acc: var StackAccumulator[T], f: SeismicFile, sel: sink TraceSe
   job.samples = samples
   job.firstTrace = sel.span.a
   job.states = cast[ptr UncheckedArray[WorkerState[T]]](addr states[0])
+  job.failedAt.store(high(int))
   # One accumulator, on this thread: corrected chunks are added in selection
   # order, so the sums are the same for any number of workers.
   # (An accumulator per worker, merged at the end, held
@@ -690,7 +705,9 @@ proc runStack[T](acc: var StackAccumulator[T], f: SeismicFile, sel: sink TraceSe
     privateAccess(StackAccumulator[T])
     acc.intervalUs = intervalUs
     var c: PrefetchChunk[T]
-    while p.nextInto(c) and not job.anyFailed.load:
+    # Up to the first failed chunk, so that neither the refusal nor the traces
+    # kept depend on the number of workers when the keys come from the headers.
+    while p.nextInto(c) and done < job.failedAt.load:
       acc.failed += c.failed
       let meta = if stored: initChunkMeta(c.rows, dtMs, 0, c.failedRows)
         else: headerMeta(c.rows, chunkKeys(addr job, int(done)), dtMs, c.failedRows)
@@ -698,14 +715,19 @@ proc runStack[T](acc: var StackAccumulator[T], f: SeismicFile, sel: sink TraceSe
       done += int64(c.count)
       reportChunk(progress, done, total)
   for s in states:
-    if s.error != workerOk:
+    if s.error != workerOk and s.failedAt == job.failedAt.load:
       var msg = newString(s.msgLen)
       for i in 0 ..< s.msgLen: msg[i] = s.msg[i]
       case s.error
       of workerOk: discard
       of workerValueError: raise newException(ValueError, "bruteStack: " & msg)
+      of workerInterval: raise newException(ValueError, msg)
       of workerIoError: raise newException(IOError, msg)
       of workerTruncated: raise (ref SegTruncatedError)(msg: msg, offset: s.cutOffset)
+  if not stored and not job.hasBin.load:
+    raise newException(ValueError, "bruteStack: no selected trace falls in the binning " &
+      "using its headers. If geometry is missing, open with keys = true and join the " &
+      "survey with applySurvey")
   if progress != nil: discard progress(total, total)
   resetOnFailure = false
 
@@ -725,7 +747,10 @@ proc bruteStackInto*[T](acc: var StackAccumulator[T], f: SeismicFile,
   ## sample count, interval or start. If a first call
   ## is cancelled or raises before stacking a trace, a default accumulator
   ## stays unshaped. Otherwise cancellation or an error after reading starts
-  ## keeps completed chunks. Discard the accumulator or start from a copy
+  ## keeps completed chunks. Without stored keys two refusals come that late:
+  ## a second interval keeps the chunks before the one that holds it, and a
+  ## selection with no trace in the binning keeps the sums already held and
+  ## adds its traces to the skipped and failed counts. Discard the accumulator or start from a copy
   ## made before the call. Pass the normalization and line-bin position
   ## choice to `finishBruteStack`.
   runStack(acc, f, TraceSel(listed: true, list: @traces), binning, velocity,
@@ -776,7 +801,7 @@ proc bruteStack*(f: SeismicFile, T: typedesc[SampleType], traces: Slice[int],
   ## `progress(done, total)` counts traces on the calling thread. Returning
   ## false while `done < total` raises `SegCancelledError`.
   ## With keys read from headers, raises `ValueError` with survey-join advice
-  ## when none of the selected traces falls in the binning. Also raises
+  ## after the last trace when none of the selected ones falls in the binning. Also raises
   ## `ValueError` when a trace is outside the file,
   ## the live traces have no single sample interval, the field does not
   ## suit the binning or ends before the stack's last sample
