@@ -8,6 +8,9 @@
   to show where to look, and never picks. The [field stack guide](docs/guide/field-stack.md)
   walks through the steps, and [Tried on public data](docs/proof.md#stacking-line-001) shows
   a public line stacked with it.
+- `fitBreakLine` retries at 0.25 confidence when 0.5 gives no trusted line. A trusted retry
+  must keep more than half the masked traces. `Trimmed.minConfidence` reports the line's
+  cutoff. Pick confidence and the 0.5 cutoff in `chooseByLine` stay the same.
 - `fitLineBinning` fits an orthogonal least-squares line through trace midpoints,
   with bins, a count, and median and maximum perpendicular distances. It returns a
   reason when the midpoints do not determine a direction.

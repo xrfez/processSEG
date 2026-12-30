@@ -8,8 +8,9 @@
 ## With the correlation kernel exposed, the lagPeaks exclusion assertion failed.
 ## Without the dip filter export, DipPlan was undeclared.
 ## The old dip filter rejected the named places argument.
+## Without the trimmed line's cutoff field, minConfidence was undeclared.
 
-import std/assertions
+import std/[assertions, math]
 {.warning[UnusedImport]: off.}
 import processSEG
 
@@ -26,6 +27,9 @@ proc main*() =
     let geometry = RuleGeometry(guideWindowMs: guideWindowMs(2.0))
     let rule: BreakRule = applyRule([100.0], [1.0], [100.0], geometry)
     doAssert rule.comparable == @[true] and rule.guideWindowMs == GuideMinMs
+
+  block trimmed_line_cutoff:
+    doAssert Trimmed().minConfidence.isNaN
 
   block measuring_grid:
     let p = LonLat(lon: 12.0, lat: 32.0)

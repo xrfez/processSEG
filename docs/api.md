@@ -7677,6 +7677,8 @@ Trimmed = object
              ## model empty).
   sigmaMs*: float64          ## The robust sigma of the kept picks' residuals; NaN for none.
   rounds*: int               ## Fits made.
+  minConfidence*: float64 = NaN ## The confidence cutoff in `fitBreakLine` or `chooseByLine`. NaN without
+                                                   ## a trusted line or when returned directly by `trimmedModel`.
 ```
 
 What `trimmedModel` found.
@@ -7820,7 +7822,7 @@ proc fitBreakLine(meta: ChunkMeta; picks: openArray[FirstBreakPick];
                   mask: openArray[bool]): tuple[trimmed: Trimmed, fit: ShotFit]
 ```
 
-Trims first-break picks in ms against absolute header offsets from `meta`. The shot fit uses row live status and spread positions from the source and receiver coordinates, with signed offsets, channels or row order as fallbacks. Only picks marked by `mask` count. Leave dead and failed rows out of `mask`, since the shot fit skips them but the straight-line fit can use them. A bend must pass `keepSecond`, or have at least `MinSecondPicks` picks past the crossover and that many more confident picks within the trim cutoff, with a residual sigma within `BendSigmaShare` of the line's. A single segment has `v2 = NaN` and `crossover = Inf`. `trimmed.trusted` indicates a fit usable on rows with finite model times. Both `trimmed.model` and `fit.modelMs` hold those times, with NaN at unsupported rows (`trimmedModel` says which). A record that is not trusted has an empty `trimmed.model`, and a `fit` that describes the last successful fit, if any, with a NaN `modelMs` for every row. The diagnostics come from `fitShot` before the straight-line fallback. Raises `ValueError` unless all three inputs have the same row count.
+Trims first-break picks in ms against absolute header offsets from `meta`. The shot fit uses row live status and spread positions from the source and receiver coordinates, with signed offsets, channels or row order as fallbacks. Only picks marked by `mask` count. Leave dead and failed rows out of `mask`, since the shot fit skips them but the straight-line fit can use them. A bend must pass `keepSecond`, or have at least `MinSecondPicks` picks past the crossover and that many more confident picks within the trim cutoff, with a residual sigma within `BendSigmaShare` of the line's. A single segment has `v2 = NaN` and `crossover = Inf`. The first fit uses confidence at or above 0.5. If it gives no trusted line, retry at 0.25 and take the retry if it is trusted and keeps more than half the rows marked by `mask`. `trimmed.minConfidence` gives the returned line's cutoff. Each pick keeps its SNR and confidence. `trimmed.trusted` indicates a fit usable on rows with finite model times. Both `trimmed.model` and `fit.modelMs` hold those times, with NaN at unsupported rows (`trimmedModel` says which). A record that is not trusted has an empty `trimmed.model`, and a `fit` that describes the last successful fit at 0.5, if any, with a NaN `modelMs` for every row. The diagnostics come from `fitShot` before the straight-line fallback. Raises `ValueError` unless all three inputs have the same row count.
 
 Raises ValueError.
 
@@ -7837,7 +7839,7 @@ Gives each doubtful pick the one of its two times that the record's line support
 
 A trace is doubtful when `mask` marks it, its pick has confidence 0 and `earlier` holds an onset at another time. No other trace is changed, and no pick moves to a time the picker did not find.
 
-`fitBreakLine` fits two lines: one with every doubtful trace on its later time, one with every doubtful trace on its earlier time, each with the confidence its `snrDb` gives (`confidence(params, snrDb)`). A line is tight when it is trusted and its sigma is at most 1.5 times the other's, or 3 ms if that is more or the other is not trusted. The verdict is:
+Fit two lines at a minimum confidence of 0.5. One puts every doubtful trace on its later time and one puts every doubtful trace on its earlier time, each with the confidence its `snrDb` gives (`confidence(params, snrDb)`). A line is tight when it is trusted and its sigma is at most 1.5 times the other's, or 3 ms if that is more or the other is not trusted. The verdict is:
 
 - `lvCompeting`: both are tight and support a doubtful trace where they lie more than `max(TrimFloorMs, TrimSigmas * sigma)` apart, with the smaller sigma. Nothing changes unless `prefer` names a line, which is then taken;
 
@@ -7855,7 +7857,7 @@ A trace that was given a time keeps it, whatever a later call prefers. A trace l
 
 Wrong when noise before the breaks lines up across the traces and only its line is tight: the noise is then chosen, with confidence.
 
-Costs two calls of `fitBreakLine`, and none without a doubtful trace. Raises `ValueError` unless all four inputs have the same row count.
+Costs two fits, and none without a doubtful trace. Raises `ValueError` unless all four inputs have the same row count.
 
 Raises ValueError.
 

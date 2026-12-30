@@ -126,9 +126,10 @@ the record, compare both rounds on the overlay and keep the first picks where th
 off. If the line misses a branch of the arrival or follows a later one, use the
 first picks there and inspect the record. Check the overlay and `fit.residualMs` across
 the offset range before trusting the line. Confidence measures the local SNR and is set
-to zero when an earlier onset was found. A coherent later arrival can still pick with high
-confidence. On [Line 001](../proof.md#first-breaks-by-eye), STA/LTA alone was right on
-89.8 % of the hand-checked traces. Two rounds reached 92.5 %, with 3.8 % wrong and sure.
+to zero when an earlier onset was found. Side lobes of a zero-phase wavelet ahead of the
+pick can count as noise, so an unsure pick can be right. A coherent later arrival can still
+pick with high confidence. On [Line 001](../proof.md#first-breaks-by-eye), STA/LTA alone
+was right on 89.8 % of the hand-checked traces. Two rounds reached 92.5 %, with 3.8 % wrong and sure.
 
 ### Pick beside a velocity you know
 
@@ -646,12 +647,17 @@ Use `fitBreakLine(meta, picks, mask)` to fit one record's first breaks in ms
 against absolute header offsets. The mask selects the traces whose picks can
 influence the fit. Exclude dead and failed rows. A doubtful pick has confidence 0
 and does not count: call `chooseByLine` first ([First breaks](#first-breaks)).
-The result gives the trimmed picks and the fitted line. `trimmed.trusted` concerns the picks the
-fit kept. Require a finite model time at each row before using it. The time is NaN at offsets
-before the first pick the line kept, and in 500 m bands where it dropped most confident picks: a
-slow layer near the shot whose picks the line does not hold gets no time, not a guess. Search a row
-without a time as if there were no line, without the window beside it. Between and beyond the picks
-kept, the times are the line's.
+The first fit uses picks with confidence at least 0.5. If it gives no trusted line, the fit
+retries at 0.25 and takes that line if it is trusted and keeps more than half the traces the
+mask selects. Read `trimmed.minConfidence` for the cutoff of the returned line (0.5 or 0.25).
+NaN means no trusted line. Display each pick with its original confidence and SNR. The retry
+is only in `fitBreakLine`. `chooseByLine` uses 0.5 and the two-round workflow above uses `fitShot`.
+
+`trimmed.trusted` concerns the picks the fit kept. Require a finite model time at each row
+before using it. The time is NaN at offsets before the first pick the line kept, and in
+500 m bands where it dropped most confident picks. A slow layer near the shot whose picks
+the line does not hold gets no time. Search a row without a time without the window beside
+the line. Between and beyond the picks kept, the times are the line's.
 A single segment has `v2 = NaN` and `crossover = Inf`.
 
 `trimmedModel` starts from the closer half of the confident picks to a robust
