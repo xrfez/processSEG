@@ -3,6 +3,10 @@
 Use this index to find the page for your task. Each fenced `nim` example in a guide
 is a complete program. The documentation tests compile and run those examples.
 
+To filter a SEG-Y and write the result with its headers, start from the
+[README example](../README.md#example-filter-your-own-file). To turn field shots into a stacked
+section, start from [field-stack.md](guide/field-stack.md).
+
 | You want to | Read |
 |---|---|
 | Understand the model: `ChunkMeta`, `RowBlock`, `Workspace`, live rows, the time axis; a first kernel call; metas from a file | [getting-started.md](guide/getting-started.md) (start here) |

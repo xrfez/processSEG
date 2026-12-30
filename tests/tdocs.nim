@@ -1,5 +1,7 @@
 ## The documentation's runnable examples compile and run.
-## Seen to fail with the README example's fence changed to `nim fragment`.
+## Seen to fail with the README example's fence changed to `nim fragment`, its band-pass or its
+## `plan.apply` taken out, `st1` changed to `stKeep`, its loop started at 1000 and every trace
+## written with the headers of trace 0.
 ## The file-based lineqc command is compiled without its field data.
 ##
 ## Every fenced code block in the guides, README, index and limits whose info
@@ -12,7 +14,8 @@
 ## - a block imports what it uses (`import parseSEG, processSEG`) and must
 ##   not import the test utilities: it builds its own data (synthetic
 ##   `TraceKeys` and `rowsOf(keys, numSamples)`, or a small SEG-Y written
-##   with parseSEG's `openSeismicWriter`);
+##   with parseSEG's `openSeismicWriter`). The README's reads the reader's own file: the
+##   `line.sgy` written here, and what it makes of it is checked here;
 ## - guide blocks can check their results with `doAssert`. The README has one runnable example.
 ##
 ## Each block becomes one module, `doc_<page>_<line>.nim` (`line`: the
@@ -28,7 +31,42 @@
 ## `nim test`, `nim testRelease` and `nim asan` run the examples in each
 ## mode.
 ##
-import std/[algorithm, assertions, os, osproc, strutils]
+import std/[algorithm, assertions, math, os, osproc, strutils]
+import parseSEG
+
+const
+  LineTraces = 1200 ## More than one block of the README example.
+  LineSamples = 1001
+
+proc writeLine(path: string) =
+  ## A Rev 0 SEG-Y of 16-bit whole numbers at 2 ms: 30 Hz under a 2 Hz swell 30 times as strong.
+  var w = openSeismicWriter(path,
+    SegyOutputOptions(revision: SegyRevision(major: 0, minor: 0), format: st3))
+  var x = newSeq[float32](LineSamples)
+  for j in 0 ..< x.len:
+    let t = float64(j) * 0.002
+    x[j] = float32(round(3000 * sin(2 * PI * 2 * t) + 100 * sin(2 * PI * 30 * t)))
+  for i in 0 ..< LineTraces:
+    var k = initTraceKeys()
+    (k.offset, k.t0Ms, k.intervalUs, k.status) = (float64(i + 1), 0.0, 2000.0, tsLive)
+    w.writeTrace(k, x)
+  discard w.close()
+
+proc checkFiltered(path: string) =
+  ## The README example keeps the headers, removes the swell and brings the 30 Hz to an RMS of 1.
+  var f = openSeismic(path, keys = true)
+  doAssert f.len == LineTraces and f.maxSamples == LineSamples, "the README example lost traces"
+  let x = f.readTraces(0 ..< f.len)
+  for r in [0, LineTraces - 1]:
+    doAssert f.traceKeys(r).offset == float64(r + 1), "the README example lost a header"
+    var energy = 0.0
+    var crossings = 0
+    for j in 250 ..< 750: # one second
+      energy += float64(x[r, j]) ^ 2
+      if x[r, j] * x[r, j - 1] < 0: inc crossings
+    doAssert abs(sqrt(energy / 500) - 1) < 0.05, "the README example's gain is off"
+    doAssert crossings in 58 .. 62, "the README example's filter let the swell through"
+  f.close()
 
 proc main*() =
   const
@@ -136,8 +174,10 @@ proc main*() =
       "compiling the guide examples (module doc_<page>_<fence line>)")
     let runDir = tmp / "run"
     createDir(runDir)
+    writeLine(runDir / "line.sgy")
     discard run(quoteShell(exe), "running the guide examples (module doc_<page>_<fence line>)",
       runDir)
+    checkFiltered(runDir / "line-filtered.sgy")
     echo "tdocs: ", all.len, " examples of ", pages.len, " documentation pages ok"
 
   discard run(getCurrentCompilerExe().quoteShell & " c --compileOnly --hints:off --warnings:off" &

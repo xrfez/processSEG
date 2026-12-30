@@ -16,7 +16,7 @@ import std/[algorithm, os, sets, strutils, tables, uri]
 from std/unicode import Rune, `$`, runes, size, toLower
 import ../tools/apidoc
 
-const ReadmeLines = 150
+const ReadmeLines = 120
 
 iterator prose(page: string): string =
   ## Yield lines outside fenced code blocks.
