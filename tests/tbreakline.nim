@@ -31,7 +31,10 @@
 ## sweep a line. One made again at 0.5 by default doubled the cost of a record
 ## without a line. Without a second fit, asking for 0.25 left the sweep without a line.
 ## Dropping either bound of `retryFrom`, or writing them so that NaN passes, let a
-## value through.
+## value through. A fixed 0.25 in place of `retryFrom` gave a call for 0.31 a line
+## from picks at 0.30 (`retry_from_the_named_value`). A default of 0.25 gave a call
+## without the argument a line (`no_argument_is_no_retry`; `retry_only_when_asked_costs_nothing`
+## fails first).
 ## Forcing the retry replaces the trusted line. Ignoring the retry's trust loses
 ## the first fit's diagnostics. Ignoring coverage takes a line without a majority
 ## at 15% noise, and a wrong line with a reflection four times as strong as the
@@ -444,6 +447,34 @@ proc main*() =
       doAssert refused, "fitBreakLine took retryFrom " & $bad
     for good in [0.01, 0.25, 0.5]:
       discard check(meta, d.picks, d.mask, "retryFrom " & $good, good)
+
+  block retry_from_the_named_value:
+    # 25 picks at 0.30 and none at 0.5: a second fit from 0.30 gives the line, from 0.31 none.
+    var d = firstBreakRecord(25)
+    let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2)
+    for p in d.picks.mitems: p.confidence = 0.30
+    let (trim, _) = fitBreakLine(meta, d.picks, d.mask, retryFrom = 0.30)
+    doAssert trim.trusted and trim.minConfidence == 0.30 and trim.used == 25,
+      "a second fit from 0.30 should give the line"
+    let (none, _) = fitBreakLine(meta, d.picks, d.mask, retryFrom = 0.31)
+    doAssert not none.trusted and none.minConfidence.isNaN,
+      "a second fit from 0.31 took picks at 0.30"
+
+  block no_argument_is_no_retry:
+    # The same picks: without the argument the result is that of 0.5, field by field.
+    var d = firstBreakRecord(25)
+    let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2)
+    for p in d.picks.mitems: p.confidence = 0.30
+    let want = reference(meta, d.picks, d.mask)
+    let plain = fitBreakLine(meta, d.picks, d.mask)
+    let named = fitBreakLine(meta, d.picks, d.mask, retryFrom = ConfidentPick)
+    doAssert not plain.trimmed.trusted, "the default made a second fit from below 0.5"
+    checkTrim(plain.trimmed, want.trimmed, "no argument")
+    checkShot(plain.fit, want.fit, "no argument")
+    checkTrim(plain.trimmed, named.trimmed, "no argument, named default")
+    checkShot(plain.fit, named.fit, "no argument, named default")
+    doAssert sameBits(plain.trimmed.minConfidence, named.trimmed.minConfidence),
+      "no argument, named default: the cutoff differs"
 
   block trusted_fit_has_precedence:
     var d = firstBreakRecord(30)
