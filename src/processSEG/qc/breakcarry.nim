@@ -8,14 +8,16 @@ from ./breakstep import lagPeaks
 type
   CarryParams* = object
     ## Window and search of `carryPicks`, in ms. All finite.
-    beforeMs*: float64 = 30      ## Window before the given pick.
-    afterMs*: float64 = 10       ## Window after it. A longer window can drift to later arrivals.
-    maxStepMs*: float64 = 10     ## Search either side of the expected time, in whole samples.
+    beforeMs*: float64 = 20      ## Window before the given pick.
+    afterMs*: float64 = 20       ## Window after it. It must end on the peak of the wave's first
+                                 ## big swing or up to 10 ms after it: a small swing ahead of a
+                                 ## big one is not enough. A longer window can drift to later
+                                 ## arrivals.
+    maxStepMs*: float64 = 20     ## Search either side of the expected time, in whole samples.
                                  ## An upright fit on the edge is refused, so the largest step found
-                                 ## is one sample less, counted from the expected time rounded to a
-                                 ## sample: 8 ms at 2 ms, but 4 ms at 4 ms, where 12 finds 8 ms.
-                                 ## Keep it under half the wave's period.
-    firstStepMs*: float64 = 30   ## Search reach before a carried step or model step is available.
+                                 ## is one sample less. It must cover what the model leaves between
+                                 ## two stations: more at wider spacing.
+    firstStepMs*: float64 = 45   ## Search reach before a carried step or model step is available.
     minLikeness*: float64 = 0.75 ## Below it the trace cannot be judged.
     maxSkipped*: int = 5         ## Traces in a row without a time that a run steps over.
                                  ## One more ends it.
@@ -26,7 +28,7 @@ type
     coGiven    ## The caller's pick, as given.
     coCarried  ## The picked trace's wave was found here. `timeMs` holds.
     coUnlike   ## Cannot judge: weak likeness, an upright fit at the search's edge or a
-               ## time outside the representable range.
+               ## time outside the representable range. `likeness` tells the first two apart.
     coOpposite ## Alike upside down, as with a reversed trace or half a cycle. No time.
     coDead     ## Dead, failed or masked row, or a window outside the samples or without energy.
 
@@ -34,7 +36,9 @@ type
     ## One trace's time from a given pick. Defaults to not reached.
     outcome*: CarryOutcome
     timeMs*: float64 = NaN   ## The given or carried time, in ms. NaN for the other outcomes.
-    likeness*: float64 = NaN ## Correlation magnitude in 0 .. 1, including for `coOpposite`.
+    likeness*: float64 = NaN ## Correlation in 0 .. 1; the upside-down one's magnitude for
+                             ## `coOpposite`. On `coUnlike`, below `minLikeness` the fit is
+                             ## too weak; at or above it, it lay at the search's edge.
     source*: int = -1        ## Row that gave `timeMs`: the nearer pick that reached this trace.
     otherMs*: float64 = NaN  ## Other pick's time: farther, or nearer on a picked row. NaN if none.
 
@@ -174,6 +178,7 @@ proc carryPicks*[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
               widthSamples, lo, hi)
             if peaks[0].likeness > -Inf:
               attempt.outcome = coUnlike
+              attempt.likeness = clamp(peaks[0].likeness, 0.0, 1.0)
               if peaks[1].likeness > peaks[0].likeness and peaks[1].likeness >= p.minLikeness:
                 attempt.outcome = coOpposite
                 attempt.likeness = min(1.0, peaks[1].likeness)

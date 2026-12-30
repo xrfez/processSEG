@@ -1,8 +1,12 @@
 ## Removing the model step, the fixed reference, the short window, the skip or gap
 ## stop, or the likeness, polarity and search-edge checks changes the results below.
 ## Skipping input validation, replacing a given time, or averaging two carries
-## also fails the corresponding checks. The 4 ms bend checks need a 12 ms reach: the
-## default stops them. So do the median or the spread of the offsets
+## also fails the corresponding checks. A default `maxStepMs` of 10 misses the 4 ms
+## bend, a `firstStepMs` of 30 the wide first step, an `afterMs` of 10 the first swing
+## and a `beforeMs` of 30 takes the earlier wiggle. An `afterMs` of 60 follows the later
+## arrival. Without `coUnlike`'s likeness weak fits and edge fits look alike. Misreading
+## the last visited or carried place confuses a skip stop, a gap and the place limit.
+## So do the median or the spread of the offsets
 ## between two carries (`pairedVarying`), the likeness of an upside-down fit
 ## (`weakOpposite`), dividing the projected step by the traces stepped over
 ## (`noModelDead`), and the nearer pick's refusal between two picks (`refusedBetween`).
@@ -53,7 +57,7 @@ proc measure[T: SampleType](s: Scene[T]; dst: var seq[CarriedPick]; runs: var se
   let meta = initChunkMeta(s.gather.rows, s.dt, FirstSample, failed = s.failed)
   carryPicks(rowBlock(s.gather.data), meta, s.given, s.model, s.order, s.mask, p, dst, runs)
 
-proc checkBend[T: SampleType](dt: float64; reachMs = 10.0) =
+proc checkBend[T: SampleType](dt: float64) =
   var s = scene[T](dt = dt)
   s.model[Middle - 1] = NaN
   s.model[Middle + 2] = NaN
@@ -61,7 +65,7 @@ proc checkBend[T: SampleType](dt: float64; reachMs = 10.0) =
   var runs: seq[CarryRun]
   for seed in [Middle, 0, s.order.high]:
     s.given[seed] = s.times[seed]
-    s.measure(carried, runs, CarryParams(places: 60, maxStepMs: reachMs))
+    s.measure(carried, runs, CarryParams(places: 60))
     doAssert runs.len == 0, "a single pick has no pair"
     for row, pick in carried:
       let expected = if row == seed: coGiven else: coCarried
@@ -70,38 +74,51 @@ proc checkBend[T: SampleType](dt: float64; reachMs = 10.0) =
       doAssert abs(pick.timeMs - s.times[row]) <= 2, "follow the bend at row " & $row
     s.given[seed] = NaN
 
+proc addLobe(x: var openArray[float32]; dtMs, startMs, lengthMs, amp: float64) =
+  ## Adds half a sine from `startMs` on, `lengthMs` long.
+  for i in 0..<x.len:
+    let t = (float64(i) * dtMs - startMs) / lengthMs
+    if t > 0 and t < 1:
+      x[i] += float32(amp * sin(PI * t))
+
+func carryEnd(dst: openArray[CarriedPick]; order: openArray[int]; pick, dir: int;
+    p: CarryParams): tuple[at, last: int; stopped: bool] =
+  result = (at: pick, last: pick, stopped: false)
+  var i = pick + dir
+  while i in 0..order.high and order[i] != -1 and dst[order[i]].outcome != coNone:
+    result.at = i
+    if dst[order[i]].outcome == coCarried: result.last = i
+    i += dir
+  result.stopped = abs(result.at - result.last) > p.maxSkipped
+
 proc main*() =
-  for dt in [1.0, 2.0]:
+  for dt in [1.0, 2.0, 4.0]:
     checkBend[float32](dt)
     checkBend[float64](dt)
-  checkBend[float32](4.0, 12)
-  checkBend[float64](4.0, 12)
 
   var carried: seq[CarriedPick]
   var runs: seq[CarryRun]
 
   block fourMsReach:
-    # At 4 ms the default reach of 10 ms is 2 samples, and a step must be under that:
-    # an 8 ms bend is out of reach, so the carry stops at the bend.
+    # At 4 ms the default reaches five samples. An 8 ms step lies inside it.
     var s = scene[float32](dt = 4.0, bend = 8)
     s.model[Middle - 1] = NaN
     s.model[Middle + 2] = NaN
     s.given[0] = s.times[0]
     s.measure(carried, runs, CarryParams(places: 60))
     doAssert abs(carried[Middle].timeMs - s.times[Middle]) <= 4, "carry up to the bend"
-    doAssert carried[Middle + 1].outcome == coUnlike,
-      "an 8 ms step is beyond the default reach at 4 ms"
-    s.measure(carried, runs, CarryParams(places: 60, maxStepMs: 12))
     doAssert carried[59].outcome == coCarried and abs(carried[59].timeMs - s.times[59]) <= 4,
-      "12 ms reaches the bend at 4 ms"
+      "the default reaches an 8 ms bend at 4 ms"
+    s.measure(carried, runs, CarryParams(places: 60, maxStepMs: 10))
+    doAssert carried[Middle + 1].outcome == coUnlike, "an 8 ms edge fit gives no time at 4 ms"
 
   block noModel:
-    var s = scene[float32](bend = 0, slope = 12)
+    var s = scene[float32](bend = 0, slope = 36)
     s.given[5] = s.times[5]
     s.model.setLen(0)
     s.measure(carried, runs)
-    doAssert carried[25].timeMs == s.times[25], "project the last step without a model"
-    s.measure(carried, runs, CarryParams(firstStepMs: 10, maxSkipped: 0))
+    doAssert carried[15].timeMs == s.times[15], "project the wide first step without a model"
+    s.measure(carried, runs, CarryParams(firstStepMs: 30, maxSkipped: 0, minLikeness: 0.95))
     doAssert carried[6].outcome == coUnlike and carried[7].outcome == coNone,
       "first search has its own reach"
 
@@ -138,6 +155,44 @@ proc main*() =
     s.measure(carried, runs)
     doAssert carried[50].timeMs == s.times[50] + 25, "carry a pick one period later"
 
+  block firstMovementAndPeak:
+    # The picked swing rises from the first movement (the model's time) to its peak in
+    # 10 ms, or in 20 ms for the longer wave. A weak swing ends where it starts, 6 ms
+    # earlier on the second trace; a strong late one follows 8 ms later there.
+    for rise in [10.0, 20.0]:
+      var s = scene[float32](n = 2, bend = 0)
+      let b = rowBlock(s.gather.data)
+      for row in s.order:
+        let movement = s.model[row] - s.gather.keys[row].t0Ms - FirstSample.float64 * s.dt
+        for x in b.row(row).mitems: x = 0
+        b.row(row).addLobe(s.dt, movement - 10 - 6 * row.float64, 10, -0.35)
+        b.row(row).addLobe(s.dt, movement, 2 * rise, 1)
+        b.row(row).addLobe(s.dt, movement + 2 * rise + 8 + 8 * row.float64, 20, 3)
+      let longer = CarryParams(afterMs: 25)
+      for offset in [-2.0, 0.0, 2.0, rise - 2, rise, rise + 2]:
+        let onPeak = offset >= rise - 2
+        s.given[0] = s.model[0] + offset
+        s.measure(carried, runs, if onPeak: CarryParams(afterMs: 10)
+          elif rise == 20: longer else: CarryParams())
+        doAssert abs(carried[1].timeMs - s.model[1] - offset) <= s.dt,
+          "the guide's window carries the first swing: " & $(rise, offset, carried[1])
+        if not onPeak:
+          s.measure(carried, runs, CarryParams(afterMs: rise - offset - 5))
+          doAssert not (abs(carried[1].timeMs - s.model[1] - offset) <= s.dt),
+            "a window ending before the peak loses it: " & $(rise, offset, carried[1])
+
+  block earlierArrival:
+    # A strong wiggle of another slope ends 22 ms or more before the pick.
+    var s = scene[float32](n = 2, bend = 0)
+    let b = rowBlock(s.gather.data)
+    for row in s.order:
+      let local = s.model[row] - s.gather.keys[row].t0Ms - FirstSample.float64 * s.dt
+      b.row(row).addRicker(s.dt, local - 28 - 6 * row.float64, 120, amp = 5)
+    s.given[0] = s.times[0]
+    s.measure(carried, runs)
+    doAssert abs(carried[1].timeMs - s.times[1]) <= s.dt,
+      "the default window starts after the earlier wiggle: " & $carried[1]
+
   block stopReasons:
     var s = scene[float32]()
     let b = rowBlock(s.gather.data)
@@ -157,7 +212,9 @@ proc main*() =
     doAssert carried[6].outcome == coDead and carried[7].outcome == coCarried, "dead row is skipped"
     doAssert carried[8].outcome == coDead and carried[9].outcome == coCarried,
       "masked row is skipped"
-    doAssert carried[10].outcome == coUnlike and carried[10].timeMs.isNaN, "noise has low likeness"
+    doAssert carried[10].outcome == coUnlike and carried[10].timeMs.isNaN and
+      carried[10].likeness >= 0 and
+      carried[10].likeness < CarryParams().minLikeness, "noise reports low likeness"
     doAssert carried[12].outcome == coDead and carried[13].outcome == coCarried,
       "short trace has no fitting window"
     doAssert carried[14].outcome == coDead and carried[15].outcome == coCarried,
@@ -167,18 +224,34 @@ proc main*() =
     doAssert carried[25].outcome == coDead and carried[26].outcome == coNone,
       "six consecutive skips stop the run"
 
+  block endOfCarry:
+    var s = scene[float32](n = 12, bend = 0)
+    s.given[0] = s.times[0]
+    let p = CarryParams(places: 8, maxSkipped: 2)
+    for row in 3..5: s.mask[row] = false
+    s.measure(carried, runs, p)
+    doAssert carryEnd(carried, s.order, 0, 1, p) == (5, 2, true), "find the skip stop"
+    s.order[5] = -1
+    s.measure(carried, runs, p)
+    doAssert carryEnd(carried, s.order, 0, 1, p) == (4, 2, false), "find the gap after two skips"
+    s.order[5] = 5
+    for row in 3..5: s.mask[row] = true
+    s.measure(carried, runs, p)
+    doAssert carryEnd(carried, s.order, 0, 1, p) == (8, 8, false), "find the place limit"
+    doAssert carryEnd(carried, s.order, 0, -1, p) == (0, 0, false), "find the line end"
+
   block edge:
     var s = scene[float64](bend = 0)
     s.given[0] = s.times[0]
-    s.model[1] -= 10
+    s.model[1] -= 20
     s.measure(carried, runs)
-    doAssert carried[1].outcome == coUnlike and carried[1].timeMs.isNaN,
-      "a fit on the search edge gives no time"
-    s.model[1] = s.model[0] + 12
+    doAssert carried[1].outcome == coUnlike and carried[1].timeMs.isNaN and
+      carried[1].likeness in CarryParams().minLikeness..1.0, "an edge fit reports high likeness"
+    s.model[1] = s.model[0] + 22
     s.measure(carried, runs)
     doAssert carried[1].outcome == coUnlike and carried[1].timeMs.isNaN,
       "a fit on the other search edge gives no time"
-    s.model[1] = s.model[0] - 12
+    s.model[1] = s.model[0] - 22
     s.measure(carried, runs)
     doAssert carried[1].outcome == coUnlike and carried[1].timeMs.isNaN,
       "step beyond the reach gives no time"
@@ -191,7 +264,7 @@ proc main*() =
       for x in b.row(row).mitems: x = 0
       b.row(row).addRicker(s.dt, time - FirstSample.float64 * s.dt, 18)
     s.given[0] = 80
-    s.model = @[80.0, 36.0]
+    s.model = @[80.0, 26.0]
     s.measure(carried, runs)
     doAssert carried[1].outcome == coDead and carried[1].timeMs.isNaN,
       "the expected window leaves the samples near the start"
