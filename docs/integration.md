@@ -375,10 +375,15 @@ call `motionOf` on each calibrated shot with the picked arrival and optional pre
 Keep its `ShotMotion` and matching source-to-node bearing and offset across chunks,
 then ask the user for the remaining tilt in degrees, the node position error in metres
 and the larger horizontal sensitivity divided by the smaller. Pass the three sizes to
-`fitHeading` for the node. Show `turnDeg` beside the heading as the estimated turn from
-those sizes. Also show `errorDeg` for scatter, `why`, `used`, `leftOut`, `steepShots`
-and any second heading. Let the user compare those bearings with the stated one and
-choose which orientation to apply.
+`fitHeading` for the node, by name. Never ask for the handedness: one call fits both.
+Show both `frames` and `hand`: right-handed, left-handed (or one horizontal reversed), or
+cannot tell. On `hwOpen` the frame of the stated handedness is the one to use. In each
+frame show `turnDeg` beside the heading as the estimated turn from the stated sizes,
+`errorDeg` for scatter, `why`, `used`, `steepShots` and any second heading, and for the fit
+its own `why` and `leftOut`. Let the user compare those bearings with the stated one and
+choose which orientation to apply, with the same handedness in `initRotation`. Sizes stated
+too small make `turnDeg` too small and on one line can name the wrong hand: when the tilt is
+not known, ask for the largest the deployment allows.
 
 1. Put the three rows of a node in one block: a group split across two chunks lacks
    components and becomes NaN.

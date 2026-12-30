@@ -233,8 +233,10 @@ proc main*() =
       offsets.add 70
     let fit = fitHeading(motions, bearings, offsets, depthM = 100, tiltDeg = 1,
       positionM = 2, sensitivityRatio = 1.05)
-    doAssert fit.why == {} and abs(fit.headingDeg - 61) < 1e-5 and fit.turnDeg < 1e-6
-    doAssert abs(initRotation(fit.headingDeg).matrix[0][0] - cos(degToRad(61.0))) < 1e-5
+    let frame: FrameHeading = fit.frames[hdRight]
+    doAssert fit.why == {} and fit.hand == hwRight and fit.leftOut == 0
+    doAssert frame.why == {} and abs(frame.headingDeg - 61) < 1e-5 and frame.turnDeg < 1e-6
+    doAssert abs(initRotation(frame.headingDeg).matrix[0][0] - cos(degToRad(61.0))) < 1e-5
 
   # "Node components": one node's three rows, rotated for one shot.
   block node_components:

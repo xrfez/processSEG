@@ -43,6 +43,8 @@ proc main*() =
     let motion: ShotMotion = motionOf([0.0], [0.0], [0.0], [], 2, 0, 0)
     let fit: HeadingFit = fitHeading([motion], [0.0], [100.0], depthM = 100, tiltDeg = 0,
       positionM = 0, sensitivityRatio = 1)
-    doAssert motion.why == smWindowOutside and fit.why == {hfTooFew}
+    let frame: FrameHeading = fit.frames[hdLeft]
+    doAssert motion.why == smWindowOutside and fit.why == {hfTooFew} and
+      fit.hand == hwOpen and frame.why == {hfTooFew}
 
 when isMainModule: main()

@@ -5919,45 +5919,66 @@ First-motion evidence for one shot. Holds no trace data.
 ```nim fragment
 HeadingWhy = enum
   hfTooFew,                 ## Too few usable shots to judge the heading.
-  hfScattered,              ## The individual headings have insufficient agreement.
+  hfScattered, ## The shot headings scatter beyond 16° RMS or a third were trimmed.
+                ## Scatter that the stated sizes explain is refused too.
   hfDeadComponent,          ## At least one shot was left out for a dead or nonfinite component.
-  hfMirrored,               ## The opposite handedness fits, and the requested handedness does not.
   hfPolarityMismatch,       ## The hydrophone and vertical do not reliably oppose on steep shots.
   hfAxisOnly,               ## No hydrophone sense is usable. The result is an unoriented axis.
-  hfFewSteep,               ## Pressure supplies the sense, with too few steep shots to check it.
-  hfHandednessOpen           ## Both handednesses fit. The heading holds only if `handed` is right.
+  hfFewSteep                 ## Pressure supplies the sense, with too few steep shots to check it.
 ```
 
 Refusals and reservations can occur together.
 
-### `HeadingParams`
+### `HandWhy`
 
 ```nim fragment
-HeadingParams = object
-  handed*: Handedness        ## Use the same handedness with `initRotation`.
+HandWhy = enum
+  hwOpen, ## The shots cannot tell the frames apart. A frame's heading holds only if the set
+           ## has that handedness.
+  hwRight,                  ## The shots fit a right-handed set and not its mirror.
+  hwLeft ## The shots fit a left-handed set and not its mirror. A right-handed set with one
+         ## horizontal reversed looks the same.
 ```
 
-The sensor frame hypothesis. The default is right-handed.
+What the bearings say about the set's handedness.
+
+### `FrameHeading`
+
+```nim fragment
+FrameHeading = object
+  why*: set[HeadingWhy]      ## Empty when this heading has no reservations.
+  headingDeg*: float64       ## Bearing of sensor X in [0, 360), NaN on refusal.
+  otherDeg*: float64         ## Opposite bearing when sense is open, NaN otherwise.
+  errorDeg*: float64 ## Standard error of the mean of the kept shot headings:
+                     ## scatter only. NaN on refusal.
+  spreadDeg*: float64        ## RMS angular residual of the kept shots, NaN with too few.
+  turnDeg*: float64 ## Most the stated tilt, position error and sensitivity ratio can
+                    ## turn the heading on these shots, to first order. NaN on refusal.
+  spanDeg*: float64          ## Retained bearing coverage, 360° minus the largest gap, or NaN.
+  handSlope*: float64 ## Slope of the shots' motion direction on their bearing: +1 when
+                      ## they fit this frame, -1 its mirror. NaN on refusal or when all
+                      ## bearings are equal.
+  handSlopeError*: float64 ## Most the stated sizes can move the slope on these shots, plus four
+                           ## standard errors from the scatter. The frames are told apart when
+                           ## `handSlope` exceeds it.
+  used*: int                 ## Shots kept in this frame after trimming.
+  steepShots*: int           ## Kept shots strictly nearer than the water depth.
+```
+
+Heading evidence for one handedness. Bearings are clockwise from grid north.
 
 ### `HeadingFit`
 
 ```nim fragment
 HeadingFit = object
-  why*: set[HeadingWhy]      ## Empty when the heading has no reservations.
-  headingDeg*: float64       ## Bearing of sensor X in [0, 360), NaN on refusal.
-  otherDeg*: float64         ## Opposite bearing when sense is open, NaN otherwise.
-  errorDeg*: float64 ## Standard error of the mean of the kept shot headings:
-                     ## scatter only. NaN on refusal.
-  spreadDeg*: float64        ## RMS angular residual of retained shots under the requested frame.
-  otherSpreadDeg*: float64   ## RMS under the opposite handedness, NaN if unavailable.
-  turnDeg*: float64 ## Most the stated tilt, position error and sensitivity ratio can
-                    ## turn the heading on these shots, to first order. NaN on refusal.
-  spanDeg*: float64          ## Retained bearing coverage, 360° minus the largest gap, or NaN.
-  used*, leftOut*: int       ## Counts kept for the reported evidence and left out of it.
-  steepShots*: int           ## Kept shots strictly nearer than the water depth.
+  why*: set[HeadingWhy]      ## `hfTooFew` for too few usable shots, `hfDeadComponent`, or empty.
+  hand*: HandWhy             ## The handedness the shots support.
+  frames*: array[Handedness, FrameHeading] ## The heading for each handedness. Use the frame `hand` names, or the stated one when it
+                                           ## is `hwOpen`, with the same handedness in `initRotation`.
+  leftOut*: int              ## Shots neither frame could use. Trimmed shots are not among them.
 ```
 
-Heading evidence. Bearings are clockwise from grid north.
+Headings for both handednesses, and which of them the shots support.
 
 ### `motionOf`
 
@@ -5982,8 +6003,7 @@ A nonpositive interval or a negative duration also raises `ValueError`.
 ```nim fragment
 proc fitHeading(shots: openArray[ShotMotion];
                 azimuthDeg, offsetM: openArray[float64];
-                depthM, tiltDeg, positionM, sensitivityRatio: float64;
-                params = HeadingParams()): HeadingFit
+                depthM, tiltDeg, positionM, sensitivityRatio: float64): HeadingFit
 ```
 
 Fits a heading from source-to-node bearings clockwise from grid north.
@@ -6000,7 +6020,9 @@ Raises `ValueError` for unequal array lengths, a nonpositive or nonfinite depth,
 
 Leaves out shots with unusable windows or geometry.
 
-The heading is NaN on refusal. When polarity is open, the caller gets both bearings.
+A refused frame's heading is NaN. When polarity is open, the frame holds both bearings.
+
+Fits both handednesses. On one line of shots, or on lines at right angles without a hydrophone, the bearings cannot tell them apart: `hand` is `hwOpen`. `hand` rests on the stated sizes as `turnDeg` does. Pass the three sizes by name: a swapped tilt and position are both valid numbers.
 
 Raises ValueError.
 

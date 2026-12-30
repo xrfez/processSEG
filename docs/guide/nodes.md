@@ -147,9 +147,14 @@ and the larger horizontal sensitivity divided by the smaller. The fit uses the h
 principal direction and takes outward motion to oppose the recorded pressure swing.
 It drops shot headings beyond three robust sigmas.
 
+One call fits both handednesses. `frames[hdRight]` and `frames[hdLeft]` hold a heading
+each, and `hand` names the one the shots support, or `hwOpen`. Use the frame `hand` names,
+or the one of the stated handedness when it is open, and give `initRotation` the same
+handedness.
+
 Compare the estimated heading with the stated heading in the same grid frame. If the
 difference exceeds `turnDeg` + 4 × `errorDeg`, the stated and estimated headings disagree
-for the sizes entered. If the fit returns two bearings, use independent evidence such as the
+for the sizes entered. If the frame holds two bearings, use independent evidence such as the
 stated orientation or a tap test to choose between them. Apply the chosen bearing only
 when you want to rotate. This example uses synthetic first motions and a stated grid heading
 of 34°.
@@ -177,17 +182,22 @@ for i in 0..<32:
 
 let fit = fitHeading(shots, bearings, offsets, depthM = 100, tiltDeg = 1,
   positionM = 2, sensitivityRatio = 1.05)
-doAssert fit.why == {}
-let differenceDeg = abs(floorMod(fit.headingDeg - statedDeg + 180, 360) - 180)
-doAssert differenceDeg < 0.01 and fit.turnDeg < 0.01
-let chosenDeg = fit.headingDeg
-let turn = initRotation(chosenDeg)
+doAssert fit.why == {} and fit.hand == hwRight
+let handed = hdRight
+let frame = fit.frames[handed]
+doAssert frame.why == {}
+let differenceDeg = abs(floorMod(frame.headingDeg - statedDeg + 180, 360) - 180)
+doAssert differenceDeg < 0.01 and frame.turnDeg < 0.01
+let turn = initRotation(frame.headingDeg, handed = handed)
 doAssert abs(turn.matrix[0][0] - cos(degToRad(statedDeg))) < 0.001
 ```
 
-- A refused fit has a NaN heading. `hfTooFew` and `hfScattered` report too few usable
-  shots and poor agreement. `hfDeadComponent` says one or more shots had a constant or
-  nonfinite component. Check `used` and `leftOut`.
+- Each frame is judged by itself, and a refused one has a NaN heading. `hfTooFew` and
+  `hfScattered` report too few usable shots and poor agreement: more than 16° RMS, or a
+  third of the shots trimmed. Scatter that the stated sizes explain is refused as
+  `hfScattered` too. In the fit's own `why`, `hfDeadComponent` says one or more shots had a
+  constant or nonfinite component. `leftOut` counts the unusable shots, and a frame's
+  `used` those it kept after trimming.
 - `turnDeg` estimates how far the stated tilt, position error and sensitivity ratio could
   turn the heading to first order. Shots spread evenly all around cancel all three terms.
   Evenly sampled lines crossing at right angles cancel the sensitivity term. Use the
@@ -197,18 +207,27 @@ doAssert abs(turn.matrix[0][0] - cos(degToRad(statedDeg))) < 0.001
   water depth `D` counts like a tilt of `atan(e / D)`.
 - `errorDeg` is the kept shot headings' RMS scatter divided by the square root of their count.
   `turnDeg` and the comparison with the stated heading have been checked on synthetic data only.
-- `hfMirrored` means the opposite handedness fits. One reversed horizontal and a
-  left-handed set have the same signature. If that frame is appropriate, fit again with
-  the other `HeadingParams.handed` and use the same handedness in `initRotation`.
-  `hfHandednessOpen` says the fitted shots leave both frames possible. The heading then
-  holds only if the requested handedness is right. The other one has a heading of its
-  own, which can lie far from the first: fit again with it to see that heading. Two lines
-  crossing at right angles also give this reservation when only some of the shots have a
-  hydrophone, because a shot without one gives an axis, and there axes fit both frames.
+- `hand` says which handedness the shots support, from the slope of the motion's direction
+  on the bearing. `handSlope` is +1 in the frame that fits and −1 in its mirror, and it
+  counts only beyond `handSlopeError`. `hwLeft` on a set stated right-handed means a
+  left-handed set or one reversed horizontal: the shots cannot tell these two apart. On
+  `hwOpen` use the frame of the stated handedness, never the other frame's heading. With
+  the sizes stated in full, one line of shots leaves the hand open, and so do two lines at
+  right angles without a hydrophone unless steep shots settle it.
+- Level a tilted set with its own `handed`, then read `frames[hdRight]`: levelled traces
+  are right-handed, and `hwLeft` there says that the handedness used was wrong. When the
+  handedness is not known, do not level. State the tilt instead.
+- Sizes stated too small give a `turnDeg` that is too small, and on one line or one end of
+  it they can name the wrong hand. Nothing in the scatter shows it. On synthetic nodes,
+  sizes stated at half named no wrong hand in 13,200 nodes, and sizes stated as none named
+  145, all on one line or one end. When the tilt is not known, state the largest that the
+  deployment allows.
+- A shot nearer than the stated position error can raise `turnDeg` beyond any real turn.
 - On shots nearer than the water depth, pressure and vertical motion should oppose.
   `hfPolarityMismatch` gives both headings when they fail that check. With fewer than
   eight usable steep shots for the check, `hfFewSteep` says that the sign rests on the
-  hydrophone alone. `hfAxisOnly` gives both bearings when there is no usable hydrophone sense.
+  hydrophone alone: treat the heading as an axis unless the hydrophone's polarity is known.
+  `hfAxisOnly` gives both bearings when there is no usable hydrophone sense.
 - Reversing both horizontals, or reversing both pressure and vertical, gives a heading
   180° wrong with apparently good evidence. A stated heading or a tap test can expose
   either reversal.
