@@ -30,6 +30,8 @@
 ## first way gives the value by hand and the second is depth * 1000 / vReplacement early.
 ## `longer_dead_trace` failed when deconvolution held dead traces to the block's length.
 ## `longer_trace_without_interval` failed without the interval check before the flow.
+## The line stack test failed with the mean midpoint request ignored, always on,
+## or applied to grid bins.
 
 import std/[assertions, math, options, os, random, sequtils, strutils]
 import processSEG
@@ -327,6 +329,65 @@ proc main*() =
       w.writeTrace(k, x)
     doAssert not w.close().isFatal
     result = openSeismic(path, keys = true)
+
+  block line_stack_positions:
+    var f = spikes("line-positions", 3)
+    defer: f.close()
+    for i, (x, y) in [(102.0, 203.0), (106.0, 209.0), (109.0, 200.0)]:
+      f.mindex.keys[i].cmpX = x
+      f.mindex.keys[i].cmpY = y
+    f.mindex.keys[2].status = tsDead
+    let bins = lineBinning(100, 200, 90, 20, 2)
+    var acc: StackAccumulator[float32]
+    acc.bruteStackInto(f, 0..0, bins, vel)
+    acc.bruteStackInto(f, [1, 2], bins, vel)
+    var forMeans = acc
+    let baseline = acc.finishBruteStack(bins)
+    doAssert baseline.binTraces == @[2'i32, 0]
+    doAssert baseline.cmpX[0] == 104 and baseline.cmpY[0] == 206
+    let stackPath = dir / "line-positions-stack.sgy"
+    let legacyPath = dir / "line-positions-legacy.sgy"
+    var writer = openSeismicWriter(legacyPath, SegyOutputOptions(traceSorting: 4))
+    var samples: array[100, float32]
+    for bin in 0..<2:
+      var keys = initTraceKeys()
+      keys.ensemble = float64(bin + 1)
+      keys.cmpX = float64(100 + bin * 20)
+      keys.cmpY = 200
+      keys.offset = 0
+      keys.t0Ms = 0
+      keys.intervalUs = 2000
+      keys.status = if bin == 0: tsLive else: tsDead
+      samples[50] = if bin == 0: 1 else: 0
+      writer.writeTrace(keys, samples,
+        overrides = [headerOverride("trace.numHorzStacked", if bin == 0: 2'i32 else: 0'i32)])
+    doAssert not writer.close().isFatal
+    doAssert not writeStack(stackPath, baseline).isFatal
+    doAssert readFile(stackPath) == readFile(legacyPath), "default line stack bytes differ"
+
+    let observed = forMeans.finishBruteStack(bins, meanMidpoints = true)
+    doAssert observed.data == baseline.data and observed.fold == baseline.fold
+    let pos = observed.stackKeys(0)
+    doAssert pos.cmpX == 104 and pos.cmpY == 206, "line trace must use its mean midpoint"
+    let empty = observed.stackKeys(1)
+    doAssert empty.status == tsDead and empty.cmpX.isNaN and empty.cmpY.isNaN
+    doAssert not writeStack(stackPath, observed).isFatal
+    var roundTrip = openSeismic(stackPath, keys = true)
+    let written = roundTrip.traceKeys(0)
+    doAssert written.cmpX == 104 and written.cmpY == 206, "SEG-Y must hold the mean midpoint"
+    roundTrip.close()
+
+    var opts = initBruteStackOptions()
+    opts.meanMidpoints = true
+    let field = initVelocityField([1.0, 2.0], [vel, vel], dtMs = dt, tMaxMs = 200)
+    for combined in [bruteStack(f, float32, bins, vel, opts),
+        bruteStack(f, float32, bins, field, opts), bruteStack(f, float32, [0, 1, 2], bins, vel,
+        opts), bruteStack(f, float32, [0, 1, 2], bins, field, opts)]:
+      let keys = combined.stackKeys(0)
+      doAssert keys.cmpX == 104 and keys.cmpY == 206, "bruteStack lost the position option"
+    let grid = gridBinning(100, 200, 90, 20, 20, 1, 2)
+    let gridPos = bruteStack(f, float32, grid, vel, opts).stackKeys(0)
+    doAssert gridPos.cmpX == 100 and gridPos.cmpY == 200, "grid trace must use its bin centre"
 
   proc stackWith(f: SeismicFile, bins: Binning, opts: BruteStackOptions, listed: bool,
       edits: openArray[TraceCorrection], T: typedesc[SampleType] = float32): StackResult[T] =

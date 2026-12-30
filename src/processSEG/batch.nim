@@ -127,6 +127,7 @@ type
                                ## columns, one per bin it met last (8 MiB;
                                ## 0: one column). A bin’s column is reused while
                                ## it is cached. Cache size leaves results unchanged.
+    meanMidpoints*: bool ## Use mean midpoints as the output positions of line bins.
 
   TraceCorrection* = object
     ## One entry per selected trace. Polarity and whole-sample shift are applied
@@ -163,6 +164,7 @@ type
     stacked*: int ## Traces stacked.
     skipped*: int ## Live traces not stacked (see the module documentation).
     failed*: int ## Traces that could not be decoded.
+    meanMidpoints: bool
 
 func cacheSlots(cacheBytes, bins, samples: int): int =
   ## The velocity columns of a worker's cache: what `cacheBytes` holds, at
@@ -596,8 +598,8 @@ proc bruteStackInto*[T](acc: var StackAccumulator[T], f: SeismicFile,
   ## is cancelled or raises before stacking a trace, a default accumulator
   ## stays unshaped. Otherwise cancellation or an error after reading starts
   ## keeps completed chunks. Discard the accumulator or start from a copy
-  ## made before the call. Choose the normalization once at
-  ## `finishBruteStack` (`opts.norm` is unused here).
+  ## made before the call. Pass the normalization and line-bin position
+  ## choice to `finishBruteStack`.
   runStack(acc, f, TraceSel(listed: true, list: @traces), binning, velocity,
     opts, corrections, progress)
 
@@ -609,15 +611,17 @@ proc bruteStackInto*[T](acc: var StackAccumulator[T], f: SeismicFile,
   runStack(acc, f, TraceSel(span: traces), binning, velocity, opts, corrections, progress)
 
 proc finishBruteStack*[T](acc: var StackAccumulator[T], binning: Binning,
-    norm = fnFold): StackResult[T] =
+    meanMidpoints: bool, norm = fnFold): StackResult[T] =
   ## Applies `norm` once across all accumulated files, allocates per-bin
   ## metadata and moves the tensors into the result. Resets `acc` for a new
   ## stack. Pass the binning used for every file. Raises `ValueError` for a
-  ## different bin count.
+  ## different bin count. With `meanMidpoints` enabled, `stackKeys` and
+  ## `writeStack` use the mean midpoint of the traces stacked into each line
+  ## bin as its position. The mean of an empty bin is unknown.
   if acc.bins != binning.len:
     raise newException(ValueError, "finishBruteStack: bin count differs")
   result = StackResult[T](binning: binning, dtMs: acc.dtMs, intervalUs: acc.intervalUs,
-    startMs: acc.startMs, skipped: acc.skipped, failed: acc.failed)
+    startMs: acc.startMs, skipped: acc.skipped, failed: acc.failed, meanMidpoints: meanMidpoints)
   result.binTraces = newSeq[int32](acc.bins)
   result.cmpX = newSeq[float64](acc.bins)
   result.cmpY = newSeq[float64](acc.bins)
@@ -629,13 +633,21 @@ proc finishBruteStack*[T](acc: var StackAccumulator[T], binning: Binning,
   acc.finishInto(result.data, result.fold, norm)
   acc = default(StackAccumulator[T])
 
+proc finishBruteStack*[T](acc: var StackAccumulator[T], binning: Binning,
+    norm = fnFold): StackResult[T] =
+  ## Finishes the stack as the other overload does, using bin centres as the
+  ## output positions of line bins.
+  result = acc.finishBruteStack(binning, false, norm)
+
 proc bruteStack*(f: SeismicFile, T: typedesc[SampleType], traces: Slice[int],
     binning: Binning, velocity: VelocityField, opts = initBruteStackOptions(),
     progress: Progress = nil): StackResult[T] =
   ## A brute stack of the traces `traces` into the bins of `binning`, with
   ## NMO velocities from `velocity` at each bin (a 2D field by the bin's
   ## CDP, which a 2D binning gives; a 3D field by its inline and
-  ## crossline). Blocks while `opts.workers` prefetch threads apply the
+  ## crossline). Enable `opts.meanMidpoints` for line bins to use their
+  ## traces' mean midpoints as the output positions. Blocks while
+  ## `opts.workers` prefetch threads apply the
   ## statics, flow and NMO. The calling thread sums traces in
   ## selection order, so worker count leaves the result bit-identical.
   ## `progress(done, total)` counts traces on the calling thread. Returning
@@ -647,7 +659,7 @@ proc bruteStack*(f: SeismicFile, T: typedesc[SampleType], traces: Slice[int],
   ## and `SegCancelledError` when `progress` cancels.
   var acc: StackAccumulator[T]
   acc.bruteStackInto(f, traces, binning, velocity, opts, progress = progress)
-  result = acc.finishBruteStack(binning, opts.norm)
+  result = acc.finishBruteStack(binning, opts.meanMidpoints, opts.norm)
 
 proc bruteStack*(f: SeismicFile, T: typedesc[SampleType], traces: Slice[int],
     binning: Binning, velocity: VelocityFunction,
@@ -656,7 +668,7 @@ proc bruteStack*(f: SeismicFile, T: typedesc[SampleType], traces: Slice[int],
   ## form.
   var acc: StackAccumulator[T]
   acc.bruteStackInto(f, traces, binning, velocity, opts, progress = progress)
-  result = acc.finishBruteStack(binning, opts.norm)
+  result = acc.finishBruteStack(binning, opts.meanMidpoints, opts.norm)
 
 proc bruteStack*(f: SeismicFile, T: typedesc[SampleType],
     traces: openArray[int], binning: Binning, velocity: VelocityField,
@@ -667,7 +679,7 @@ proc bruteStack*(f: SeismicFile, T: typedesc[SampleType],
   ## list positions. The list is copied. Otherwise as the range form.
   var acc: StackAccumulator[T]
   acc.bruteStackInto(f, traces, binning, velocity, opts, progress = progress)
-  result = acc.finishBruteStack(binning, opts.norm)
+  result = acc.finishBruteStack(binning, opts.meanMidpoints, opts.norm)
 
 proc bruteStack*(f: SeismicFile, T: typedesc[SampleType],
     traces: openArray[int], binning: Binning, velocity: VelocityFunction,
@@ -676,7 +688,7 @@ proc bruteStack*(f: SeismicFile, T: typedesc[SampleType],
   ## other list form.
   var acc: StackAccumulator[T]
   acc.bruteStackInto(f, traces, binning, velocity, opts, progress = progress)
-  result = acc.finishBruteStack(binning, opts.norm)
+  result = acc.finishBruteStack(binning, opts.meanMidpoints, opts.norm)
 
 proc bruteStack*(f: SeismicFile, T: typedesc[SampleType], binning: Binning,
     velocity: VelocityField, opts = initBruteStackOptions(),
@@ -724,9 +736,8 @@ proc keysOf[T](res: StackResult[T], bin: int, fold: int32): TraceKeys =
   result.ensemble = if loc.cdp.isNaN: float64(bin + 1) else: loc.cdp
   result.inline = loc.inline
   result.crossline = loc.crossline
-  # A bin with a geometry is at its centre; a bin of header numbers has
-  # none, and is where its traces' midpoints are on average.
-  if loc.x.isNaN and bin < res.cmpX.len and bin < res.cmpY.len:
+  let useMean = loc.x.isNaN or (res.meanMidpoints and res.binning.kind == bnLine)
+  if useMean and bin < res.cmpX.len and bin < res.cmpY.len:
     result.cmpX = res.cmpX[bin]
     result.cmpY = res.cmpY[bin]
   else:
@@ -744,10 +755,11 @@ func overridesOf(fold: int32): array[1, HeaderOverride] =
 
 proc stackKeys*[T](res: StackResult[T], bin: int): TraceKeys =
   ## The keys of bin `bin`'s stacked trace: the CDP number (or the
-  ## 1-based bin index for 3D bins), inline and crossline, as the midpoint
-  ## the bin centre (line and grid binnings) or the mean midpoint of the
-  ## bin's traces (`cmpX`, `cmpY`: header CDP and inline/crossline
-  ## binnings; NaN for an empty bin), offset 0, `startMs` as `t0Ms`,
+  ## 1-based bin index for 3D bins), inline and crossline. CDP X/Y is
+  ## the bin centre for line and grid binnings by default. Header bins
+  ## and line bins with `meanMidpoints` enabled use the mean of their
+  ## traces' midpoints (`cmpX`, `cmpY`, NaN for an empty bin). Keys also
+  ## include offset 0, `startMs` as `t0Ms`,
   ## `intervalUs` as the
   ## interval (`dtMs · 1000` when it is 0), and `tsDead` for a bin with no
   ## fold, else `tsLive`; every other key unknown. Pass them, with
@@ -769,9 +781,8 @@ proc writeStack*[T](path: string, res: StackResult[T],
   ## a stack of any input standard (parseSEG's writer of traces from
   ## `TraceKeys`; `opts` sets the revision, byte order, sample format and
   ## textual header). Each trace holds its bin's location (CDP number, or
-  ## the 1-based bin index for 3D bins; inline and crossline; the bin
-  ## centre, or for bins of header numbers the mean midpoint of their
-  ## traces, as the CDP X/Y), offset 0, `startMs` as the delay, the interval
+  ## the 1-based bin index for 3D bins, inline and crossline), the CDP X/Y
+  ## from `stackKeys`, offset 0, `startMs` as the delay, the interval
   ## (`intervalUs`, exact for the input's whole microseconds), and
   ## as the fold (`numHorzStacked`, bytes 33-34) the largest per-sample fold;
   ## a bin with no fold is a dead trace (code 2). The binary header's trace
