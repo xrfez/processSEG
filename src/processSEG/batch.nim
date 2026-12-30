@@ -209,6 +209,9 @@ func bruteStackMemory*(T: typedesc[SampleType], bins, samples, inSamples,
   ## - The list copy (one `int` per trace) and, with corrections, the table
   ##   mapping trace indices to positions (three `int`s per slot).
   ##
+  ## Not counted: the ring's list of failed rows, 24 bytes a row of each chunk,
+  ## which shows only with short traces in chunks of tens of thousands.
+  ##
   ## A flow with several long filters may need more scratch. `plan.workspaceSize`
   ## gives the exact scratch for that flow. Raises `ValueError` for a negative
   ## size, non-positive `workers`, `chunkTraces` or `maxRingBytes`, or an overflow.
