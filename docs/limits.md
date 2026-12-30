@@ -96,6 +96,7 @@ doAssert plan.samples == 501
 | Giving an unreserved workspace to a plan | Call `ws.reserve(plan)` where that overload applies, or reserve the size queried for the operation. |
 | Keeping a `RowBlock` over a temporary tensor | Bind the tensor to a variable and keep its storage alive while the view is in use. |
 | Filtering only the displayed columns | Ask the plan for its margin, decode that wider window, then display the requested columns. See [zoom windows](guide/pipelines.md#zoom-windows). |
+| Using a dip fan on aliased ground roll | At 25 m spacing, 300–800 m/s roll folds above 6–16 Hz. Use a low cut on a line like public Line 001. See [dip filtering](guide/dip-filter.md#choose-the-fan-and-the-receiver-spacing). |
 | Applying gain twice when calibrating a count | Enter only recording gain that the descale does not already include. Inspect the [file's factors](guide/calibration.md#the-files-own-factors) before applying a table. |
 | Using an IIR plan with notches or explicit DC suppression | Use a compatible FFT filter plan, or build the IIR response from supported Butterworth edges. |
 | Reusing a stack accumulator after cancellation as if it were empty | Discard it or restore a copy saved before the call. `finishBruteStack` resets a completed accumulator for reuse. |

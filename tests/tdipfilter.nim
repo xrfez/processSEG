@@ -18,7 +18,7 @@
 ## subtracted a negative lowest number, printed 2^53 as an integer, came before the span
 ## check, or was left out. A refused step of one stopped 101, 102. `everySecondStation`
 ## was refused again with the old words. With three times the distance the roll fell by
-## 3.8 dB only.
+## 3.8 dB only. Restoring the wording about two traces failed the step message check.
 ##
 ## The balance, the time padding and the `maxHz` fade each have a test that
 ## fails without that part alone; the numbers are at the tests.
@@ -183,8 +183,8 @@ template refusal(call: untyped): string =
 
 func stepWords(step: int, lowest, shift: string, places: int): string =
   "the places step by " & $step & " from " & lowest & ": give (place " & shift & ") / " & $step &
-    ", and plan with " & $places & " places and the distance between two traces whose numbers " &
-    "differ by " & $step
+    ", and plan with " & $places & " places and the distance covered by " & $step &
+    " original station or channel intervals"
 
 type Advice = object
   ## What the step refusal tells the caller to do, read from its words.
@@ -196,8 +196,8 @@ proc advice(words: string): Advice =
   var lowest: float64
   var sign: char
   doAssert words.scanf("the places step by $i from $f: give (place $c $f) / $f, and plan with $i " &
-    "places and the distance between two traces whose numbers differ by $i$.", step, lowest, sign,
-    result.shift, result.divisor, result.places, result.apart), words
+    "places and the distance covered by $i original station or channel intervals$.", step, lowest,
+    sign, result.shift, result.divisor, result.places, result.apart), words
   if sign == '-': result.shift = -result.shift
 
 func renumbered(a: Advice, places: openArray[float64]): seq[float64] =
@@ -259,6 +259,8 @@ proc stepAdvice() =
   follow(shuffled, 5, 95, words, unused = @[NaN, -50.0])
   follow(odd[0..19] & odd[21..^1], 5, 95, words) # one receiver missing
   follow(line(24, 0, 2), 5, 47, stepWords(2, "0", "- 0", 24))
+  # The common step is two, even though no two receivers are two stations apart.
+  follow(line(6, 0, 4) & line(6, 26, 4), 5, 47, stepWords(2, "0", "- 0", 24))
 
   proc direct(numbers: seq[float64], places: int): string =
     var g = gather(numbers, @[])

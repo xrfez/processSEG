@@ -9,6 +9,7 @@ is a complete program. The documentation tests compile and run those examples.
 | Build, edit and compile a processing flow; apply it in place or `src → dst` | [pipelines.md](guide/pipelines.md#build-compile-apply) |
 | Process a zoom window with enough margin (`requiredMargin`, `decodeWindow`) | [pipelines.md](guide/pipelines.md#zoom-windows) |
 | Design and apply predictive deconvolution | [deconvolution.md](guide/deconvolution.md) |
+| Cut ground roll on whole shot gathers and choose between a fan and a low cut | [dip-filter.md](guide/dip-filter.md) |
 | Spread the work over threads (`ProcessPool`, or your own threads with plan parts) | [pipelines.md](guide/pipelines.md#the-process-pool) |
 | Convert recorded counts to volts or physical units; enter sensor sensitivities; check what a file says about its scale | [calibration.md](guide/calibration.md) |
 | Apply fixed, normalized, AGC or time-variant gain | [gain.md](guide/gain.md) |

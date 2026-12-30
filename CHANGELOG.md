@@ -15,8 +15,9 @@
   search's edge.
 - `filterDips` removes ground roll and other slow arrivals from one whole shot gather by
   their velocity (`fanCut`, `initDipPlan`). Give each trace's station or channel number and
-  the metres one step of that number means. Numbers that step by two or more are refused,
-  in words that say how to renumber them. A trace off its place is filtered as if it stood
+  the metres one step of that number means. When the plan covers the station span, numbers
+  that step by two or more are refused with instructions for renumbering and the distance
+  to use for the new interval. A trace off its place is filtered as if it stood
   there; nothing is resampled. It is for spacings of 1 to 10 m: at 25 m slow ground roll
   folds and a low cut does nearly as well. Dead and auxiliary traces keep their samples.
 

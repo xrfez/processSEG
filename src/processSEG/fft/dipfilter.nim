@@ -213,7 +213,7 @@ proc gridRows[T](p: DipPlan[T]; b: RowBlock[T]; meta: ChunkMeta; places: openArr
     let (sign, shift) = if lowest < 0: ("-", " + ") else: ("", " - ")
     badDip("the places step by " & $step & " from " & sign & size & ": give (place" & shift &
       size & ") / " & $step & ", and plan with " & $(int(2 * halfSpan) div step + 1) &
-      " places and the distance between two traces whose numbers differ by " & $step)
+      " places and the distance covered by " & $step & " original station or channel intervals")
 
   for j in 0..<p.places:
     grid[j] = 0

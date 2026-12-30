@@ -109,6 +109,13 @@ Run `nim c -d:release --opt:speed -o:.scratch/bfft bench/bfft.nim`, then
 with a 1500–2250 m/s fan. It reports median CPU time over 15 whole gathers
 per size after three warm-ups. Input restoration is outside the timed call.
 
+In a separate wall-time run on 2026-12-30, the serial median (minimum) was
+9.15 (6.89) ms for 282 × 1501 and 231.42 (209.28) ms for 4000 × 3001. The
+Ryzen 9 3950X ran Linux x86-64-v3 with Nim 2.4.4, GCC 12.2.0 and
+`-d:release --opt:speed`. The one-minute load ranged from 66.75 to 70.62.
+Timings used 15 gathers after three warm-ups per size and excluded plan
+construction, workspace warm-up and input restoration.
+
 2026-12-30, AMD Ryzen 9 3950X, Linux x86-64-v3, Nim 2.4.4, GCC 12.2.0.
 The table gives median CPU time and workspace size. After three warm-up runs,
 each version ran ten times, reversing the order on each pair. One-minute load
