@@ -945,9 +945,13 @@ processSEG's QC modules score this automatically (experimental for land data):
   `WaveStepParams(places: 1)`. The step for the pair is in the first row's slot. In a gather,
   read row `r` at slots `r * params.places + place` for `place` in `0 ..< params.places`.
   Show `soStep` with its signed `stepMs` and likeness, `soOpposite` as “upside down”, and
-  `soUnsure` as “cannot judge”. `soNone` marks an empty slot.
-  Use `stepJumps(picks, modelMs, steps, dst = jumps)` to list the largest departures between
-  the steps of sure picks and their waves. For a positive `jumpMs`, offer the second pick
+  `soUnsure` as “cannot judge”. `soNone` marks an empty slot. Pass whole traces, not the
+  samples in view: a search cut short by the block's edge reads `soUnsure`.
+  Use `stepJumps(picks, modelMs, steps, dst = jumps)` to list the pairs of sure picks whose
+  step departs from the wave's by more than 12 ms (`minJumpMs`), largest first. `modelMs` must
+  be the array the steps were measured about. After a new fit, call `waveSteps` again first:
+  another model can give false jumps without an error. Pairs that cannot be judged are not
+  listed. For a positive `jumpMs`, offer the second pick
   earlier or the first later by that amount. Reuse both output sequences across calls.
   See [wave steps and pick jumps](guide/qc.md#where-two-neighbours-picks-jump-and-the-wave-does-not).
 - `fitShot([samples,] meta, picks, params, fit)` (`qc/shotfit`), per shot (a `meta.sub`

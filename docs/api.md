@@ -7345,7 +7345,7 @@ With `reach` above five, a wave is on another cycle only when the wide neighbour
 
 Fewer than eight usable neighbours give `cvUnsure`. Eight is a heuristic choice. A run joins consecutive places in `order` with the same `cvOther`, `cvOpposite` or `cvLate`, skipping `cvNone` within the span.
 
-About eight or more picks that jump together can read "cannot judge", as can jumps near line ends or dead traces. Most picks can be late together, and half a line on another cycle can escape the check. Where about half the picks are on each cycle, the half named can be the earlier one. Where the breaks step by nearly the half width of a guided search window, its edge cuts the picks. Where a stronger arrival closes in on the first, picks near the hand-set times can still be named, with `pmCoppens` more often than with `pmEnergyRatio`. A real delay and a whole lost cycle look the same. On one public vibrator line, the check flagged 27% of sure picks more than 12 ms from the hand-set times and 15% of the other sure picks.
+About eight or more picks that jump together can read "cannot judge", as can jumps near line ends or dead traces. Most picks can be late together, and half a line on another cycle can escape the check. Where about half the picks are on each cycle, the half named can be the earlier one. A named pick can be the one that agrees with the arrival. Where the breaks step by nearly the half width of a guided search window, its edge cuts the picks and right picks are named. Where a stronger arrival closes in on the first, picks near the hand-set times can still be named, with `pmCoppens` more often than with `pmEnergyRatio`. A real delay and a whole lost cycle look the same. On one public vibrator line, over three kinds of picks, the check named 27 to 54% of the sure picks more than 12 ms from the hand-set times and 15 to 24% of the other sure picks.
 
 Raises `ValueError` for mismatched row counts, repeated or out-of-range rows in `order`, or invalid parameters. After a raise `dst` holds no valid result; the next call resets it.
 
@@ -7993,7 +7993,9 @@ Raises nothing.
 WaveStepParams = object
   beforeMs*: float64 = 50.0  ## Window before the model time.
   afterMs*: float64 = 100.0  ## Window from the model time on.
-  maxStepMs*: float64 = 30.0 ## Largest step searched either way. An edge fit is inconclusive.
+  maxStepMs*: float64 = 30.0 ## Reach of the search either way, in whole samples. An edge fit is
+                             ## inconclusive, so a step must be at least one sample smaller,
+                             ## before the model times' fractions of a sample are added.
   places*: int = 2           ## Later live neighbours compared with each trace, in caller order.
   minLikeness*: float64 = 0.75 ## Below it the pair cannot be judged.
   margin*: float64 = 0.08    ## Required lead over the fit with the other polarity.
@@ -8008,7 +8010,8 @@ StepOutcome = enum
   soNone,                   ## No pair: line end, dead or masked row, missing model, or window off the trace.
   soStep,                   ## The two waves are alike and `stepMs` holds.
   soOpposite,               ## Alike upside down, as with reversed polarity or half a cycle.
-  soUnsure                   ## Cannot judge: too little likeness, an edge fit, or ambiguous polarity.
+  soUnsure ## Cannot judge: too little likeness, an edge fit, ambiguous polarity, or a
+           ## search that the samples end or start too close to cover.
 ```
 
 ### `WaveStep`
@@ -8047,7 +8050,7 @@ Measures each trace's wave against its next `places` live, unmasked traces in `o
 
 Windows use `modelMs`. An unknown trace start is taken as 0 ms. A live neighbour without a fitting model window still takes a place. Similar noise can give a step too. Reads no picks and preserves the inputs.
 
-Reuses `dst`, with `places` consecutive slots per block row. Each pair appears once, under its earlier row in `order`. The lag search uses whole samples within `maxStepMs` and needs an interior peak.
+Reuses `dst`, with `places` consecutive slots per block row. Each pair appears once, under its earlier row in `order`. The lag search uses whole samples within `maxStepMs` and needs an interior peak. A neighbour whose samples do not reach `maxStepMs` past both ends of its window, as in a block cut from a longer record, gives `soUnsure`.
 
 Raises `ValueError` for mismatched row counts, repeated or invalid rows in `order`, or invalid parameters. `places` and `afterMs` must be positive, `beforeMs` and `maxStepMs` non-negative, and thresholds in 0 .. 1. After a raise, call again before using `dst`.
 
@@ -8059,7 +8062,7 @@ proc stepJumps(picks: openArray[FirstBreakPick]; modelMs: openArray[float64];
                minJumpMs = 12.0; dst: var seq[StepJump])
 ```
 
-Lists pairs whose pick residuals step apart from the wave by at least `minJumpMs`, largest magnitude first. Both picks need at least `minConfidence`. The pair alone cannot say which pick to move. With adjacent pairs, a run of picks late together shows only at its two ends. A positive jump means the second pick is later, or the first earlier, than the wave step supports.
+Lists pairs whose pick residuals step apart from the wave by more than `minJumpMs`, largest magnitude first. Both picks need at least `minConfidence`. Only `soStep` pairs are listed, so a pair that cannot be judged is absent. `modelMs` must be the array `steps` were measured about: another model can give false jumps without an error. The pair alone cannot say which pick to move. With adjacent pairs, a run of picks late together shows only at its two ends. A positive jump means the second pick is later, or the first earlier, than the wave step supports.
 
 Reuses `dst`. Raises `ValueError` for mismatched row counts, invalid partner rows on `soStep` pairs, or thresholds outside finite non-negative ms and confidence in 0 .. 1. Call again after a raise before using `dst`.
 

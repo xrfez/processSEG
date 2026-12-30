@@ -315,12 +315,14 @@ proc checkCycles*[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
   ## can jumps near line ends or dead traces.
   ## Most picks can be late together, and half a line on another cycle can
   ## escape the check. Where about half the picks are on each cycle, the half named
-  ## can be the earlier one. Where the breaks step by nearly the half width of a guided
-  ## search window, its edge cuts the picks. Where a stronger arrival closes in on
+  ## can be the earlier one. A named pick can be the one that agrees with the arrival.
+  ## Where the breaks step by nearly the half width of a guided search window, its edge
+  ## cuts the picks and right picks are named. Where a stronger arrival closes in on
   ## the first, picks near the hand-set times can still be named, with `pmCoppens`
   ## more often than with `pmEnergyRatio`. A real delay and a whole lost cycle look
-  ## the same. On one public vibrator line, the check flagged 27% of sure picks more
-  ## than 12 ms from the hand-set times and 15% of the other sure picks.
+  ## the same. On one public vibrator line, over three kinds of picks, the check named
+  ## 27 to 54% of the sure picks more than 12 ms from the hand-set times and 15 to 24%
+  ## of the other sure picks.
   ##
   ## Raises `ValueError` for mismatched row counts, repeated or out-of-range
   ## rows in `order`, or invalid parameters. After a raise `dst` holds no valid
