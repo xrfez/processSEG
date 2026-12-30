@@ -1,7 +1,7 @@
 ## Estimates heading from first arrivals. Use calibrated traces. Bearings
 ## run clockwise from grid north and point from the source to the node.
 
-import std/[algorithm, math]
+import std/[algorithm, math, sequtils]
 import parseSEG
 from ../fft/spectrum import circularMeanDeg
 from ../qc/breakfit import robustSigma
@@ -24,32 +24,49 @@ type
   HeadingWhy* = enum
     ## Refusals and reservations can occur together.
     hfTooFew           ## Too few usable shots to judge the heading.
-    hfScattered        ## The individual headings have insufficient agreement.
+    hfScattered        ## The shot headings scatter beyond 16° RMS or a third were trimmed.
+                       ## Scatter that the stated sizes explain is refused too.
     hfDeadComponent    ## At least one shot was left out for a dead or nonfinite component.
-    hfMirrored         ## The opposite handedness fits, and the requested handedness does not.
     hfPolarityMismatch ## The hydrophone and vertical do not reliably oppose on steep shots.
     hfAxisOnly         ## No hydrophone sense is usable. The result is an unoriented axis.
     hfFewSteep         ## Pressure supplies the sense, with too few steep shots to check it.
-    hfHandednessOpen   ## Both handednesses fit. The heading holds only if `handed` is right.
 
-  HeadingParams* = object
-    ## The sensor frame hypothesis. The default is right-handed.
-    handed*: Handedness ## Use the same handedness with `initRotation`.
+  HandWhy* = enum
+    ## What the bearings say about the set's handedness.
+    hwOpen  ## The shots cannot tell the frames apart. A frame's heading holds only if the set
+            ## has that handedness.
+    hwRight ## The shots fit a right-handed set and not its mirror.
+    hwLeft  ## The shots fit a left-handed set and not its mirror. A right-handed set with one
+            ## horizontal reversed looks the same.
 
-  HeadingFit* = object
-    ## Heading evidence. Bearings are clockwise from grid north.
-    why*: set[HeadingWhy]    ## Empty when the heading has no reservations.
+  FrameHeading* = object
+    ## Heading evidence for one handedness. Bearings are clockwise from grid north.
+    why*: set[HeadingWhy]    ## Empty when this heading has no reservations.
     headingDeg*: float64     ## Bearing of sensor X in [0, 360), NaN on refusal.
     otherDeg*: float64       ## Opposite bearing when sense is open, NaN otherwise.
     errorDeg*: float64       ## Standard error of the mean of the kept shot headings:
                              ## scatter only. NaN on refusal.
-    spreadDeg*: float64      ## RMS angular residual of retained shots under the requested frame.
-    otherSpreadDeg*: float64 ## RMS under the opposite handedness, NaN if unavailable.
+    spreadDeg*: float64      ## RMS angular residual of the kept shots, NaN with too few.
     turnDeg*: float64        ## Most the stated tilt, position error and sensitivity ratio can
                              ## turn the heading on these shots, to first order. NaN on refusal.
     spanDeg*: float64        ## Retained bearing coverage, 360° minus the largest gap, or NaN.
-    used*, leftOut*: int     ## Counts kept for the reported evidence and left out of it.
+    handSlope*: float64      ## Slope of the shots' motion direction on their bearing: +1 when
+                             ## they fit this frame, -1 its mirror. NaN on refusal or when all
+                             ## bearings are equal.
+    handSlopeError*: float64 ## Most the stated sizes can move the slope on these shots, plus four
+                             ## standard errors from the scatter. The frames are told apart when
+                             ## `handSlope` exceeds it.
+    used*: int               ## Shots kept in this frame after trimming.
     steepShots*: int         ## Kept shots strictly nearer than the water depth.
+
+  HeadingFit* = object
+    ## Headings for both handednesses, and which of them the shots support.
+    why*: set[HeadingWhy] ## `hfTooFew` for too few usable shots, `hfDeadComponent`, or empty.
+    hand*: HandWhy        ## The handedness the shots support.
+    frames*: array[Handedness, FrameHeading]
+      ## The heading for each handedness. Use the frame `hand` names, or the stated one when it
+      ## is `hwOpen`, with the same handedness in `initRotation`.
+    leftOut*: int ## Shots neither frame could use. Trimmed shots are not among them.
 
   Observation = object
     azimuth, axis, offset, verticalSlope: float64
@@ -57,7 +74,8 @@ type
     steep, opposes: bool
 
   Candidate = object
-    mean, spread, axisReference: float64
+    mean, spread, axisReference, period: float64
+    angles: seq[float64]
     kept: seq[int]
 
   VerticalAgreement = enum
@@ -194,6 +212,12 @@ func shotHeading(o: Observation, handed: Handedness, direction: int8): float64 {
   let sign = if handed == hdRight: 1.0 else: -1.0
   result = o.azimuth - sign * o.axis + 180 * float64(direction < 0)
 
+proc circularMean(angles: openArray[float64], kept: openArray[int], period: float64): float64 =
+  var fullCircle: seq[float64] = @[]
+  for i in kept:
+    fullCircle.add angles[i] * (360 / period)
+  result = wrapped(circularMeanDeg(fullCircle).meanDeg * (period / 360), period)
+
 proc candidate(obs: openArray[Observation], handed: Handedness, pressure: bool): Candidate =
   let period = if pressure: 360.0 else: 180.0
   var angles, directed: seq[float64] = @[]
@@ -215,17 +239,17 @@ proc candidate(obs: openArray[Observation], handed: Handedness, pressure: bool):
   for i, angle in angles:
     residuals[i] = difference(angle, center, period)
   let cutoff = max(AngleRoundoff, 3 * robustSigma(residuals))
-  var keptAngles: seq[float64] = @[]
-  for i, angle in angles:
-    if abs(residuals[i]) <= cutoff:
+  result = Candidate(period: period)
+  for i, residual in residuals:
+    if abs(residual) <= cutoff:
       result.kept.add i
-      keptAngles.add angle * (360 / period)
-  result.mean = wrapped(circularMeanDeg(keptAngles).meanDeg * (period / 360), period)
+  result.mean = circularMean(angles, result.kept, period)
   result.axisReference = if pressure: anchor else: result.mean
   var squares = 0.0
   for i in result.kept:
     squares += difference(angles[i], result.mean, period) ^ 2
   result.spread = sqrt(squares / float64(result.kept.len))
+  result.angles = angles
 
 func coherent(c: Candidate, n: int): bool =
   # A tightly clustered minority cannot speak for the other shots.
@@ -252,11 +276,13 @@ func coverage(bearings: openArray[float64]): float64 =
   result = 360 - gap
 
 func headingTurn(obs: openArray[Observation], c: Candidate, handed: Handedness,
-    tiltDeg, positionM, sensitivityRatio: float64): float64 =
+    weights: openArray[float64], tiltDeg, positionM, sensitivityRatio: float64): float64 =
+  # Most the stated sizes can add to the mean of weight times heading over the kept shots.
   var tiltN, tiltE, posN, posE, gainN, gainE = 0.0
-  for i in c.kept:
+  for k, i in c.kept:
     let
       o = obs[i]
+      weight = weights[k]
       az = degToRad(o.azimuth)
       north = cos(az)
       east = sin(az)
@@ -266,21 +292,79 @@ func headingTurn(obs: openArray[Observation], c: Candidate, handed: Handedness,
         else:
           let delta = difference(shotHeading(o, handed, 1), c.axisReference, 360)
           if delta >= -90 and delta < 90: 1'i8 else: -1'i8
-      slope = o.verticalSlope * float64(direction)
+      slope = weight * o.verticalSlope * float64(direction)
     tiltN += slope * north
     tiltE += slope * east
-    posN += north / o.offset
-    posE += east / o.offset
-    gainN += cos(2 * az)
-    gainE += sin(2 * az)
+    posN += weight * north / o.offset
+    posE += weight * east / o.offset
+    gainN += weight * cos(2 * az)
+    gainE += weight * sin(2 * az)
   let
     tilt = sin(degToRad(tiltDeg)) * hypot(tiltN, tiltE)
     position = positionM * hypot(posN, posE)
     sensitivity = arcsin((sensitivityRatio - 1) / (sensitivityRatio + 1)) * hypot(gainN, gainE)
   result = radToDeg((tilt + position + sensitivity) / float64(c.kept.len))
 
+func refusedFrame(why: set[HeadingWhy], used: int): FrameHeading =
+  FrameHeading(why: why, headingDeg: NaN, otherDeg: NaN, errorDeg: NaN, spreadDeg: NaN,
+    turnDeg: NaN, spanDeg: NaN, handSlope: NaN, handSlopeError: NaN, used: used)
+
+proc frameHeading(obs: openArray[Observation], own, mirror: Candidate, handed: Handedness,
+    tiltDeg, positionM, sensitivityRatio: float64): FrameHeading =
+  result = refusedFrame({}, own.kept.len)
+  result.spreadDeg = own.spread
+  var bearings: seq[float64] = @[]
+  var checked, opposed, signed = 0
+  for i in own.kept:
+    let o = obs[i]
+    bearings.add o.azimuth
+    signed += int(o.pressureSense != 0)
+    if o.steep:
+      inc result.steepShots
+      checked += int(o.pressureSense != 0)
+      opposed += int(o.pressureSense != 0 and o.opposes)
+  result.spanDeg = coverage(bearings)
+  if not own.coherent(obs.len):
+    result.why.incl hfScattered
+  elif result.used < MinShots:
+    result.why.incl hfTooFew
+  else:
+    let n = float64(result.used)
+    result.headingDeg = own.mean
+    result.errorDeg = result.spreadDeg / sqrt(n)
+    result.turnDeg = headingTurn(obs, own, handed, newSeqWith(result.used, 1.0), tiltDeg,
+      positionM, sensitivityRatio)
+    # A shot's residuals in the two frames add up to twice its bearing from the mean bearing.
+    var
+      mirrorMean = circularMean(mirror.angles, own.kept, mirror.period)
+      doubled = newSeq[float64](result.used)
+      mirrorSquares, doubledSquares = 0.0
+    if not mirrorMean.finite:
+      # Evenly spread shots cancel in the mirror. No centre is better there than another.
+      mirrorMean = mirror.angles[own.kept[0]]
+    for k, i in own.kept:
+      let inMirror = difference(mirror.angles[i], mirrorMean, mirror.period)
+      doubled[k] = difference(own.angles[i], own.mean, own.period) + inMirror
+      mirrorSquares += inMirror ^ 2
+      doubledSquares += doubled[k] ^ 2
+    let meanSquare = doubledSquares / n
+    # Rounding leaves equal bearings, or one exact line, a tiny difference and a random slope.
+    if meanSquare > AngleRoundoff ^ 2:
+      result.handSlope = (mirrorSquares / n - own.spread ^ 2) / meanSquare
+      result.handSlopeError = 2 * headingTurn(obs, own, handed, doubled, tiltDeg, positionM,
+        sensitivityRatio) / meanSquare + 4 * 2 * own.spread / sqrt(n * meanSquare)
+    if signed == 0:
+      result.why.incl hfAxisOnly
+      result.headingDeg = wrapped(result.headingDeg, 180)
+      result.otherDeg = result.headingDeg + 180
+    elif checked < MinSteep:
+      result.why.incl hfFewSteep
+    elif opposed <= checked div 2:
+      result.why.incl hfPolarityMismatch
+      result.otherDeg = wrapped(result.headingDeg + 180, 360)
+
 proc fitHeading*(shots: openArray[ShotMotion], azimuthDeg, offsetM: openArray[float64],
-    depthM, tiltDeg, positionM, sensitivityRatio: float64, params = HeadingParams()): HeadingFit =
+    depthM, tiltDeg, positionM, sensitivityRatio: float64): HeadingFit =
   ## Fits a heading from source-to-node bearings clockwise from grid north.
   ##
   ## Give one bearing and positive horizontal offset in metres per shot, in any order.
@@ -303,7 +387,12 @@ proc fitHeading*(shots: openArray[ShotMotion], azimuthDeg, offsetM: openArray[fl
   ##
   ## Leaves out shots with unusable windows or geometry.
   ##
-  ## The heading is NaN on refusal. When polarity is open, the caller gets both bearings.
+  ## A refused frame's heading is NaN. When polarity is open, the frame holds both bearings.
+  ##
+  ## Fits both handednesses. On one line of shots, or on lines at right angles without a
+  ## hydrophone, the bearings cannot tell them apart: `hand` is `hwOpen`. `hand` rests on the
+  ## stated sizes as `turnDeg` does. Pass the three sizes by name: a swapped tilt and position
+  ## are both valid numbers.
   if shots.len != azimuthDeg.len or shots.len != offsetM.len or
       not (depthM > 0 and depthM.finite):
     raise newException(ValueError, "fitHeading needs equal array lengths and positive finite depth")
@@ -313,8 +402,7 @@ proc fitHeading*(shots: openArray[ShotMotion], azimuthDeg, offsetM: openArray[fl
     raise newException(ValueError, "fitHeading needs a nonnegative finite position error in metres")
   if sensitivityRatio < 1 or not sensitivityRatio.finite:
     raise newException(ValueError, "fitHeading needs a finite sensitivity ratio of at least 1")
-  result = HeadingFit(headingDeg: NaN, otherDeg: NaN, errorDeg: NaN, spreadDeg: NaN,
-    otherSpreadDeg: NaN, turnDeg: NaN, spanDeg: NaN)
+  result = HeadingFit()
   var obs: seq[Observation] = @[]
   var pressure = false
   for i, shot in shots:
@@ -326,9 +414,11 @@ proc fitHeading*(shots: openArray[ShotMotion], azimuthDeg, offsetM: openArray[fl
         pressureSense: shot.pressureSense, verticalSense: shot.verticalSense,
         steep: steep, opposes: shot.opposes, offset: offsetM[i], verticalSlope: shot.verticalSlope)
       pressure = pressure or shot.pressureSense != 0
-  result.used = obs.len
+  result.leftOut = shots.len - obs.len
   if obs.len < MinShots:
     result.why.incl hfTooFew
+    for frame in result.frames.mitems:
+      frame = refusedFrame({hfTooFew}, obs.len)
   else:
     # A fixed reduction order makes the result independent of shot and chunk order.
     obs.sort(proc(a, b: Observation): int =
@@ -337,54 +427,21 @@ proc fitHeading*(shots: openArray[ShotMotion], azimuthDeg, offsetM: openArray[fl
         (b.azimuth, b.axis, b.pressureSense, b.verticalSense, b.steep, b.opposes,
           b.offset, b.verticalSlope)))
     let
-      otherHand = if params.handed == hdRight: hdLeft else: hdRight
-      primary = candidate(obs, params.handed, pressure)
-      alternate = candidate(obs, otherHand, pressure)
-    var
-      fits = primary.coherent(obs.len)
-      otherFits = alternate.coherent(obs.len)
-    if not pressure and fits and otherFits:
+      right = candidate(obs, hdRight, pressure)
+      left = candidate(obs, hdLeft, pressure)
+      inRight = frameHeading(obs, right, left, hdRight, tiltDeg, positionM, sensitivityRatio)
+      inLeft = frameHeading(obs, left, right, hdLeft, tiltDeg, positionM, sensitivityRatio)
+      # A NaN slope supports neither frame.
+      fitsRight = inRight.handSlope > inRight.handSlopeError
+      fitsLeft = inLeft.handSlope > inLeft.handSlopeError
+    result.frames = [hdRight: inRight, hdLeft: inLeft]
+    if fitsRight != fitsLeft:
+      result.hand = if fitsRight: hwRight else: hwLeft
+    elif not pressure and inRight.headingDeg.finite and inLeft.headingDeg.finite:
       let
-        inFrame = verticalAgreement(obs, primary, params.handed)
-        inMirror = verticalAgreement(obs, alternate, otherHand)
-      fits = inFrame != vaSplit or inMirror != vaAgrees
-      otherFits = inMirror != vaSplit or inFrame != vaAgrees
-    let
-      mirrored = not fits and otherFits
-      picked = if mirrored: alternate else: primary
-    result.used = picked.kept.len
-    result.spreadDeg = primary.spread
-    result.otherSpreadDeg = alternate.spread
-    var bearings: seq[float64] = @[]
-    var checked, opposed, signed = 0
-    for i in picked.kept:
-      let o = obs[i]
-      bearings.add o.azimuth
-      signed += int(o.pressureSense != 0)
-      if o.steep:
-        inc result.steepShots
-        checked += int(o.pressureSense != 0)
-        opposed += int(o.pressureSense != 0 and o.opposes)
-    result.spanDeg = coverage(bearings)
-    if not (fits or otherFits):
-      result.why.incl hfScattered
-    elif result.used < MinShots:
-      result.why.incl hfTooFew
-    elif mirrored:
-      result.why.incl hfMirrored
-    else:
-      result.headingDeg = picked.mean
-      result.errorDeg = result.spreadDeg / sqrt(float64(result.used))
-      result.turnDeg = headingTurn(obs, picked, params.handed, tiltDeg, positionM, sensitivityRatio)
-      if otherFits:
-        result.why.incl hfHandednessOpen
-      if signed == 0:
-        result.why.incl hfAxisOnly
-        result.headingDeg = wrapped(result.headingDeg, 180)
-        result.otherDeg = result.headingDeg + 180
-      elif checked < MinSteep:
-        result.why.incl hfFewSteep
-      elif opposed <= checked div 2:
-        result.why.incl hfPolarityMismatch
-        result.otherDeg = wrapped(result.headingDeg + 180, 360)
-  result.leftOut = shots.len - result.used
+        rightVertical = verticalAgreement(obs, right, hdRight)
+        leftVertical = verticalAgreement(obs, left, hdLeft)
+      if rightVertical == vaAgrees and leftVertical == vaSplit:
+        result.hand = hwRight
+      elif rightVertical == vaSplit and leftVertical == vaAgrees:
+        result.hand = hwLeft
