@@ -541,11 +541,15 @@ describes its results and parseSEG writes them.
 
 For a very large file, open without stored keys to keep the index at 24 bytes per trace
 instead of 208 bytes. The decode workers read header keys into reusable buffers and
-process each run of rows with a common sample interval and channel set. A second sample
-interval is then refused when its chunk is reached, and a selection with no trace in the
-binning after the last trace. The longest selected trace, dead or auxiliary ones included,
-sets the stack's length unless you set `opts.samples`. If the headers
-supply no binning geometry, open with `keys = true` and join the survey with `applySurvey`.
+process each run of rows with a common sample interval and channel set. The stack starts at
+once, so it refuses a second sample interval only when its chunk is reached, and a selection
+with no trace in the binning only after the last trace. Before a long job, read one shot's
+keys with `traceKeysInto` and ask `binOf` for each: if none falls in a bin, the headers may
+hold no geometry. Then open with `keys = true` and join the survey with `applySurvey`.
+
+The longest selected trace, dead or auxiliary ones included, sets the width of the flow's
+rows, and the stack's length unless you set `opts.samples`. Leave long unused traces out of
+the selection to get the same bits as with stored keys.
 
 ```nim
 import std/math

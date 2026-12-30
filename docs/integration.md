@@ -1131,8 +1131,9 @@ trace's first and last non-zero samples, so muted zeros do not count.
   `ValueError` when their chunk is reached; with stored keys, before any work.
 - **Progress and cancel:** `progress(done, total)` (parseSEG's `Progress`) after every
   chunk, on the calling thread; returning false stops the workers and raises
-  `SegCancelledError`. Without stored keys it is also asked, with `done == 0`, after each
-  `opts.chunkTraces` headers read to find the first live trace with an interval.
+  `SegCancelledError`. The last call, with `done == total`, only reports. Without stored keys
+  it is also asked, with `done == 0`, after each `opts.chunkTraces` headers that hold no live
+  trace with an interval.
 - **Thread contract:** Both stack calls block the caller, so a viewer runs them on a background
   thread of its own (`progress` is called on that thread, and the result belongs to it
   until it hands it over). The job only reads the file: its map, its index and its keys.

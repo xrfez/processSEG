@@ -83,8 +83,8 @@
 ## calling thread after every chunk with the **traces** done and the total
 ## (parseSEG's `Progress` type, which elsewhere counts bytes), and
 ## once at the end with `done == total`. Without stored keys it is also
-## called with `done == 0` after each portion of `chunkTraces` headers read
-## in search of the first live trace with an interval. Returning false before completion
+## called with `done == 0` after each portion of `chunkTraces` headers that
+## holds no live trace with an interval. Returning false before completion
 ## stops the workers and raises parseSEG's `SegCancelledError`. The final
 ## callback reports completion.
 ##
