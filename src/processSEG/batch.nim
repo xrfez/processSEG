@@ -89,8 +89,9 @@
 ## place and become the result. Besides it: the prefetch ring
 ## (`maxRingBytes`, at least `workers + 1` chunks, plus the chunk the
 ## consumer holds; a chunk is `chunkTraces` rows of the longer of the input
-## trace and the stack) and each worker's flow scratch (`bruteStackMemory`
-## estimates the total).
+## trace and the stack), each worker's scratch and statics buffer, and, for
+## a list selection, a copy of the list and a lookup table if corrections
+## are supplied. `bruteStackMemory` estimates the total.
 
 import std/[atomics, importutils, math, options, tables]
 import parseSEG
@@ -192,22 +193,28 @@ proc initBruteStackOptions*(flow = initPipeline(), nmo = initNmoParams(),
 
 func bruteStackMemory*(T: typedesc[SampleType], bins, samples, inSamples,
     workers: int, chunkTraces = 256, maxRingBytes = 4 shl 20,
-    velocityCacheBytes = 8 shl 20): int =
-  ## An estimate of the memory a `bruteStack` holds, in bytes: the stack
-  ## (`stackMemory`, once: it becomes the result), the prefetch ring and
-  ## the consumer's chunk (chunks of `chunkTraces` rows of `max(inSamples,
-  ## samples)` samples), and each worker's scratch (taken as 16 lane rows
-  ## of a 4× padded trace, which bounds the FFT filters' scratch, plus
-  ## 1 MiB for a percentile histogram, an output trace and the cache of
-  ## velocity columns: up to `velocityCacheBytes` and no more than every
-  ## bin's, as a `VelocityField` takes; a function takes one column. A flow
-  ## of several long filters may need more: `plan.workspaceSize` is
-  ## exact). Raises `ValueError` for a negative
-  ## size, `workers`, `chunkTraces` or `maxRingBytes` that are not
-  ## positive, or a total beyond `int`.
+    velocityCacheBytes = 8 shl 20, listedTraces = 0, withCorrections = false): int =
+  ## Estimates the bytes a `bruteStack` or `bruteStackInto` call holds. Pass
+  ## the largest list length per call as `listedTraces`, or 0 for a range.
+  ## Set `withCorrections` when you pass corrections with the list.
+  ##
+  ## - The stack, once (`stackMemory`).
+  ## - The prefetch ring and consumer's chunk, each chunk holding `chunkTraces`
+  ##   rows of `max(inSamples, samples)` samples.
+  ## - Per worker, the flow scratch (16 lane rows of a 4× padded input trace
+  ##   and 1 MiB for a percentile histogram), one output trace, the velocity
+  ##   column cache and `chunkTraces` float64 statics. The cache takes up to
+  ##   `velocityCacheBytes` with at least one column and at most one per bin.
+  ##   A velocity function takes one column.
+  ## - The list copy (one `int` per trace) and, with corrections, the table
+  ##   mapping trace indices to positions (three `int`s per slot).
+  ##
+  ## A flow with several long filters may need more scratch. `plan.workspaceSize`
+  ## gives the exact scratch for that flow. Raises `ValueError` for a negative
+  ## size, non-positive `workers`, `chunkTraces` or `maxRingBytes`, or an overflow.
   if inSamples < 0 or workers <= 0 or chunkTraces <= 0 or maxRingBytes <= 0 or
-      velocityCacheBytes < 0:
-    badSize("inSamples and velocityCacheBytes must be ≥ 0 and workers, " &
+      velocityCacheBytes < 0 or listedTraces < 0:
+    badSize("inSamples, velocityCacheBytes and listedTraces must be ≥ 0 and workers, " &
       "chunkTraces and maxRingBytes positive")
   let stack = stackMemory(T, bins, samples)
   let chunk = mulSize(mulSize(chunkTraces, max(inSamples, samples)), sizeof(T))
@@ -216,7 +223,15 @@ func bruteStackMemory*(T: typedesc[SampleType], bins, samples, inSamples,
     samples), 8)
   let perWorker = addSize(addSize(addSize(mulSize(16 * 4 * 8, inSamples),
     1 shl 20), mulSize(8, samples)), cache)
-  addSize(addSize(stack, ring), mulSize(workers, perWorker))
+  let workerBytes = mulSize(workers, addSize(perWorker, mulSize(sizeof(float64), chunkTraces)))
+  let listBytes = mulSize(sizeof(int), listedTraces)
+  var selectionBytes = listBytes
+  if withCorrections and listedTraces > 0:
+    # std/tables rounds this capacity up to a power of two. The list size
+    # check above also bounds the argument to nextPowerOfTwo.
+    let slots = nextPowerOfTwo(listedTraces + listedTraces div 2 + 4)
+    selectionBytes = addSize(listBytes, mulSize(3 * sizeof(int), slots))
+  addSize(addSize(addSize(stack, ring), workerBytes), selectionBytes)
 
 type
   VelKind = enum velFunction, velField
@@ -445,7 +460,7 @@ proc checkFunction(velocity: VelocityFunction) =
     raise newException(ValueError, "the velocity function must come from " &
       "constantVelocity, gradientVelocity, rmsVelocity or intervalVelocity")
 
-proc runStack[T](acc: var StackAccumulator[T], f: SeismicFile, sel: TraceSel,
+proc runStack[T](acc: var StackAccumulator[T], f: SeismicFile, sel: sink TraceSel,
     binning: Binning, velocity: VelocityField | VelocityFunction, opts: BruteStackOptions,
     corrections: openArray[TraceCorrection], progress: Progress) =
   when velocity is VelocityField:
@@ -530,7 +545,7 @@ proc runStack[T](acc: var StackAccumulator[T], f: SeismicFile, sel: TraceSel,
   let total = int64(sel.len)
   var done = 0'i64
   block run:
-    # (The list form takes its own copy of the list.)
+    # The prefetcher takes ownership of the list copy made by bruteStackInto.
     var p =
       if sel.listed:
         newPrefetcher[T](f, sel.list, chunkTraces = opts.chunkTraces,

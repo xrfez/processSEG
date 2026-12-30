@@ -23,6 +23,7 @@
 ## Reopening the joined record lost its bin. Bypassing the static shift for
 ## float64 lost the expected sample; a NaN-only check stacked infinite statics.
 ## The infinite correction checks failed without the position in the message.
+## The listed-trace estimate fell below the occupied heap with the old formula.
 ## The two ways of weathering statics into the stack: with the move to the datum gone from
 ## `stationStaticMs`, or `weatheringStaticMs` dividing by the refractor's velocity instead
 ## of the replacement velocity, they miss the values by hand. For a source in a hole the
@@ -1362,6 +1363,46 @@ proc main*() =
       data: newTensor[float32](2, 3), fold: newTensor[int32](2, 3))
     doAssert hand.intervalUs == 0 and hand.stackKeys(0).intervalUs == 2000
 
+  when not defined(useMalloc): # C malloc does not implement getOccupiedMem.
+    block listed_memory:
+      const
+        count = 200_000
+        width = 32
+      let path = dir / "listed-memory.sgy"
+      var w = openSeismicWriter(path, SegyOutputOptions())
+      var k = stationKeys(100, 100, 0, 0, dt)
+      k.ensemble = 1
+      var trace: array[width, float32]
+      trace.addSpike(6)
+      for i in 0..<count: w.writeTrace(k, trace)
+      doAssert not w.close().isFatal
+      var f = openSeismic(path, keys = true)
+      defer: f.close()
+      let bins = cdpBinning(1, 8192)
+      let list = toSeq(0..<count)
+      var opts = initBruteStackOptions()
+      opts.chunkTraces = 4096
+      opts.maxRingBytes = 1 # the minimum ring of workers + 1 chunks
+      opts.velocityCacheBytes = 0 # a velocity function needs one column
+      for n in [count, 150_000, 100_000]:
+        for corrected in [false, true]:
+          let edits = if corrected: newSeqWith(n, TraceCorrection()) else: @[]
+          var acc: StackAccumulator[float32]
+          var held = 0
+          let before = getOccupiedMem()
+          let measure: Progress = proc (done, total: int64): bool =
+            held = max(held, getOccupiedMem() - before)
+            true
+          acc.bruteStackInto(f, list.toOpenArray(0, n - 1), bins, vel, opts, edits, measure)
+          doAssert acc.tracesAt(0) == n
+          let estimate = bruteStackMemory(float32, bins.len, width, width, opts.workers,
+            opts.chunkTraces, opts.maxRingBytes, opts.velocityCacheBytes,
+            listedTraces = n, withCorrections = corrected)
+          let label = $n & " listed, corrections=" & $corrected & ": estimate " & $estimate &
+            ", heap " & $held
+          echo label
+          doAssert estimate >= held and estimate - held <= held div 3, label
+
   block memory_bound:
     # One stack, whatever the number of workers (there were workers + 1).
     let m = bruteStackMemory(float32, bins = 1000, samples = 2001,
@@ -1369,19 +1410,33 @@ proc main*() =
     let chunk = 256 * 2001 * 4
     let ring = max(4 shl 20, 5 * chunk) + chunk
     # Per worker: the flow's scratch, an output trace, and the velocity
-    # columns of the bins it met last (8 MiB of them: 524 of 2001 samples).
+    # columns of the bins it met last (8 MiB of them: 524 of 2001 samples),
+    # and the statics buffer.
     let cache = ((8 shl 20) div (2001 * 8)) * 2001 * 8
     doAssert cache <= 8 shl 20 and cache > (8 shl 20) - 2001 * 8
-    let scratch = 4 * (16 * 4 * 2001 * 8 + (1 shl 20) + 2001 * 8 + cache)
+    let scratch = 4 * (16 * 4 * 2001 * 8 + (1 shl 20) + 2001 * 8 + cache + 256 * 8)
     doAssert m == stackMemory(float32, 1000, 2001) + ring + scratch
     # ... of every bin when there are few, and of one bin at least.
     let small = stackMemory(float32, 3, 2001) + max(4 shl 20, 2 * chunk) + chunk +
-      16 * 4 * 2001 * 8 + (1 shl 20) + 2001 * 8
+      16 * 4 * 2001 * 8 + (1 shl 20) + 2001 * 8 + 256 * 8
     doAssert bruteStackMemory(float32, 3, 2001, 2001, 1) == small + 3 * 2001 * 8
     doAssert bruteStackMemory(float32, 3, 2001, 2001, 1,
       velocityCacheBytes = 0) == small + 2001 * 8
     doAssertRaises ValueError:
       discard bruteStackMemory(float32, 3, 2001, 2001, 1, velocityCacheBytes = -1)
+    let base = bruteStackMemory(float32, 1, 16, 16, 1)
+    doAssert bruteStackMemory(float32, 1, 16, 16, 1, withCorrections = true) == base,
+      "range corrections need no list or table"
+    doAssert bruteStackMemory(float32, 1, 16, 16, 1, listedTraces = 41) ==
+      base + 41 * sizeof(int), "the list without corrections needs no table"
+    for (n, slots) in [(40, 64), (41, 128)]:
+      doAssert bruteStackMemory(float32, 1, 16, 16, 1,
+        listedTraces = n, withCorrections = true) == base + (n + 3 * slots) * sizeof(int)
+    var sizeError = ""
+    try:
+      discard bruteStackMemory(float32, 1, 16, 16, 1, listedTraces = -1)
+    except ValueError as e: sizeError = e.msg
+    doAssert "listedTraces" in sizeError, sizeError
     let big = stackMemory(float32, 100_000, 2001)
     doAssert bruteStackMemory(float32, 100_000, 2001, 2001, workers = 8) -
       bruteStackMemory(float32, 100_000, 2001, 2001, workers = 1) < big div 4
@@ -1399,6 +1454,11 @@ proc main*() =
       discard bruteStackMemory(float32, 10, 10, 10, 1, chunkTraces = high(int) div 3)
     doAssertRaises ValueError:
       discard bruteStackMemory(float32, 10, 10, 10, 1, maxRingBytes = high(int))
+    doAssertRaises ValueError:
+      discard bruteStackMemory(float32, 1, 16, 16, 1, listedTraces = high(int))
+    doAssertRaises ValueError:
+      discard bruteStackMemory(float32, 1, 16, 16, 1,
+        listedTraces = high(int) div 32, withCorrections = true)
     doAssertRaises ValueError: discard bruteStackMemory(float32, -1, 10, 10, 1)
     doAssertRaises ValueError: discard bruteStackMemory(float32, 10, 10, 10, 0)
     doAssertRaises ValueError:
