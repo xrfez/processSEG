@@ -19,6 +19,14 @@ value in place of its signal.
 The complete Nim program below uses synthetic S, R and X records in memory.
 Read the comments in order, or copy the block and run it from a checkout with
 `nim c -r --path:src field_demo.nim`. It writes `field-demo.sgy`.
+The stack uses SEG-Y Rev 1 for programs that read older revisions. See the
+[stack export limits](velocity-and-stack.md#stack-export-and-header-fields) for the
+layout, sample axis limits and coordinate precision.
+
+Some programs read positions only from source and receiver bytes 73–88. The second export
+shows a convention for length coordinates only. It copies each bin's CDP X/Y from
+`stackKeys` to both fields, with metres declared in the binary header. Those fields then
+represent the same stacked position.
 
 ```nim
 import std/[math, sequtils]
@@ -149,7 +157,25 @@ for i, k in keys:
     discard acc.addLive(bins.binOf(k), corrected)
 let section = finishBruteStack(acc, bins)
 doAssert section.data[centre, 250] > 1 and section.data[centre, 475] > 1
-discard writeStack("field-demo.sgy", section, SegyOutputOptions(measurementSystem: 1))
+let segy = SegyOutputOptions(revision: SegyRevision(major: 1), measurementSystem: 1)
+discard writeStack("field-demo.sgy", section, segy)
+
+# Optional export for software that reads position from the source or receiver fields.
+var w = openSeismicWriter("field-demo-source-receiver.sgy", SegyOutputOptions(
+  revision: SegyRevision(major: 1), measurementSystem: 1, traceSorting: 4))
+let traces = rowBlock(section.data)
+for bin in 0..<section.data.shape[0]:
+  var k = stackKeys(section, bin)
+  (k.srcX, k.srcY) = (k.cmpX, k.cmpY)
+  (k.rcvX, k.rcvY) = (k.cmpX, k.cmpY)
+  w.writeTrace(k, traces.row(bin), section.stackOverrides(bin))
+doAssert not w.close().hasErrors
+var exportFile = openSeismic("field-demo-source-receiver.sgy", keys = true)
+let location = exportFile.traceKeys(centre)
+doAssert (location.cmpX, location.cmpY) == (1500.0, 500.0)
+doAssert (location.srcX, location.srcY) == (location.cmpX, location.cmpY)
+doAssert (location.rcvX, location.rcvY) == (location.cmpX, location.cmpY)
+exportFile.close()
 ```
 
 To draw this section too, add `--path:examples` to the compiler command,
@@ -188,6 +214,11 @@ line=exampleFiles/line001
 The run writes `first.sgy`, a first section in `first.png`, and `first-velocity.png`:
 the semblance of every live trace at three places on the line, trial velocity in m/s
 across and two-way time in ms down. Darker is a larger semblance.
+The program prints `Output SEG-Y Rev 1.` when the sample interval and sample count fit.
+Otherwise it prints `Output SEG-Y Rev 2.1.`, gives the sample axis and Rev 1 limits, and
+warns that programs reading only Rev 0 or 1 will not open the file. The report locates
+the mean midpoints in CDP X/Y (trace bytes 181–188) with the scalar in bytes 71–72.
+The source and receiver fields are empty.
 
 ![Semblance panels at CDP 281, 778 and 977 of Line 001, velocity in m/s across and two-way time in milliseconds down](../images/line001-velocity.png)
 

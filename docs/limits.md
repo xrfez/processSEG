@@ -79,6 +79,13 @@ interval or a selection outside the binning is refused during or after the work.
 An address-space limit such as `ulimit -v` must allow the file's full size, even with
 unmapped reads. Allow additional address space for the index, stack and other buffers.
 
+## SEG-Y stack export
+
+| Output revision | Layout and limits |
+|---|---|
+| Rev 2.1 (default `writeStack`) | One 3,200-byte extended text record and a second 240-byte header on every trace. Programs that read only Rev 0 or 1 cannot open it. |
+| Rev 1 | No extended text and one 240-byte header per trace. Fractional intervals, intervals above 65,535 µs and counts above 65,535 samples cause `ValueError`. CDP X/Y is rounded to fit the coordinate fields, and the CDP number is clamped to the signed 32-bit range. See [stack export and header fields](guide/velocity-and-stack.md#stack-export-and-header-fields). |
+
 ## What an error or status means
 
 | Error or status | What happened | What to do |

@@ -606,7 +606,7 @@ let nearStack = bruteStack(f, float32, near, cdpBinning(firstCdp = 1, count = 20
   velocity, opts)
 doAssert nearStack.stacked == near.len and nearStack.fold[5, 700] == 3
 
-discard writeStack("stack.sgy", res)    # SEG-Y Rev 2.1, trace sorting 4
+discard writeStack("stack.sgy", res, SegyOutputOptions(revision: SegyRevision(major: 1)))
 var s = openSeismic("stack.sgy", keys = true)
 doAssert s.len == 20 and s.traceKeys(4).ensemble == 5
 s.close()
@@ -644,6 +644,21 @@ f.close()
   `bruteStack(f, float32, picked, binning, ...)`; a list is stacked in its own order.
 - 3D: `gridBinning` (a rotated grid of midpoints) or `inlineCrosslineBinning` (header
   numbers), and a 3D `VelocityField`.
+
+### Stack export and header fields
+
+`writeStack(path, res)` defaults to SEG-Y Rev 2.1. It writes a 3,600-byte file header,
+one 3,200-byte extended text record and 480 header bytes per trace, followed by big-endian
+IEEE float32 samples. Programs that read only Rev 0 or 1 require an older revision. The
+Rev 1 example above writes a 3,600-byte file header and 240 header bytes per trace with
+the same sample format. Rev 1 refuses intervals that are fractional or above 65,535 µs
+(for example, 31.25 µs or 70 ms), and traces above 65,535 samples. The writer silently
+rounds coordinates to fit the scaled 32-bit CDP X/Y fields at bytes 181–188. For example,
+512,383.1789 m becomes 512,383.18 m, small map coordinates can retain millimetres, and
+decimal degrees can round to 0.001° steps (19.124057° becomes 19.124°). Rev 2.1 also
+stores float64 coordinates in its trace extension. Rev 1 silently clamps CDP numbers
+to the signed 32-bit range (3,000,000,000 becomes 2,147,483,647). For software that reads
+positions from source and receiver fields, see the [field-stack example](field-stack.md#a-line-you-can-make-yourself).
 
 ### Correct single traces before the stack
 

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The field-stack program writes SEG-Y Rev 1 for older readers when the sample interval and
+  count fit. It reports the revision and where it wrote the CDP positions. If the sample axis
+  needs Rev 2.1, it says why before stacking.
 - [Larger-than-memory stack](docs/proof.md#larger-than-memory-stack): 20 million traces, 30 GB,
   stacked in about 560 MB of memory, how to estimate the memory of your own job, and what has
   not been measured. A test holds the whole process to a quarter of its file's size.

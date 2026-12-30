@@ -940,11 +940,16 @@ proc writeStack*[T](path: string, res: StackResult[T],
   ## `SegyOutputOptions(revision: ...)` still says stack). `openSeismic`
   ## reads the keys back. Each trace is `stackKeys` with `stackOverrides`.
   ##
+  ## By default writes SEG-Y Rev 2.1 with a 3,600-byte file header, one
+  ## 3,200-byte extended text record and two 240-byte headers per trace,
+  ## followed by big-endian IEEE float32 samples.
+  ##
   ## Returns the writer's diagnostics, which hold warnings only: every failure
-  ## raises. Raises `ValueError` for `opts` the writer refuses or an empty stack,
-  ## `SegFormatError` for a value the sample format cannot hold, `IOError` when
-  ## the output cannot be created, written or moved into place; no output is
-  ## left on a raise.
+  ## raises. Raises `ValueError` for an empty or inconsistent stack, refused
+  ## options, or a sample interval or count the selected revision cannot hold.
+  ## Raises `SegFormatError` for a value the sample format cannot hold and
+  ## `IOError` when the output cannot be created, written or moved into place.
+  ## No output is left on a raise.
   if res.data.rank != 2 or res.data.size == 0 or res.fold.shape != res.data.shape:
     raise newException(ValueError, "writeStack: an empty or inconsistent stack")
   let bins = res.data.shape[0]
