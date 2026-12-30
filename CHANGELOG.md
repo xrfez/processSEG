@@ -9,6 +9,8 @@
   window, and the modified energy ratio beside a velocity guide. Explicit picker choices keep
   their results, and `plan.params.pickMethod` gives the resolved method. To keep the former
   default without a guide, set `pmEnergyRatio`.
+- With a search window and no velocity guide, the new default reads more samples around the
+  window: 60 instead of 25 on each side at 2 ms. `plan.requiredMargin` gives the number.
 - `pmAuto` is the last value of `PickMethod`, so stored numbers 0 to 2 keep their meaning. Code
   that lists the methods has to act: a `case` without `else` needs a `pmAuto` branch, and an
   array literal indexed by `PickMethod` a fourth entry. A loop over the enum now also visits
