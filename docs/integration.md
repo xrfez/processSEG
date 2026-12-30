@@ -883,7 +883,11 @@ processSEG's QC modules score this automatically (experimental for land data):
 - `initFirstBreakPlan(T, params, dtMs, samples)` and `plan.pickInto(samples, meta,
   picks, ws)` (`qc/firstbreak`): STA/LTA, modified energy ratio or modified Coppens, after an
   optional minimum-phase band-pass, in a fixed or LMO-guided window, with an SNR-based
-  confidence per pick. The input samples are not changed: a plan with a band-pass filters
+  confidence per pick. `FirstBreakParams()` selects STA/LTA with no velocity guide, even in
+  a fixed window, and the energy ratio with a velocity guide. The plan resolves `pmAuto`
+  once and reports the method in `plan.params.pickMethod`. Viewers that name both methods
+  keep those methods and results. See [the two-round workflow](guide/qc.md#pick-a-record-without-a-velocity)
+  to use a fitted line without supplying a velocity. A plan with a band-pass filters
   `iirLanes` (24) rows at a time into copies in the workspace (`plan.workspaceSize` holds
   them), one without picks from the rows in place. A plan is shareable, one `Workspace`
   per thread. Picks for the overlay are `picks[row].timeMs`. On a 2000-trace shot, picking

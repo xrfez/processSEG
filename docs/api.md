@@ -8338,7 +8338,9 @@ Raises ValueError.
 PickMethod = enum
   pmStaLta,                 ## Trailing STA over the LTA before it.
   pmEnergyRatio,            ## Modified energy ratio: after over before, times |x|.
-  pmCoppens                  ## Modified Coppens: trailing window over cumulative energy.
+  pmCoppens,                ## Modified Coppens: trailing window over cumulative energy.
+  pmAuto ## Uses `pmStaLta` without a guide because its long window blunts later events.
+         ## Uses `pmEnergyRatio` beside a velocity guide to follow a weak first swing.
 ```
 
 The picker (see the module documentation).
@@ -8347,7 +8349,7 @@ The picker (see the module documentation).
 
 ```nim fragment
 FirstBreakParams = object
-  pickMethod*: PickMethod = pmEnergyRatio ## Attribute whose peak selects the pick.
+  pickMethod*: PickMethod = pmAuto ## How to select the pick within the search window.
   windowMs*: float64 = 20.0  ## STA, energy-ratio and Coppens window.
   ltaMs*: float64 = 100.0    ## `pmStaLta`: the long window.
   stabilization*: float64 = 0.2 ## `pmCoppens`: β, relative to the mean window energy.
@@ -8423,7 +8425,7 @@ A plan picking with `params` on traces of up to `samples` samples at `dtMs`. Sup
 func params[T](plan: FirstBreakPlan[T]): lent FirstBreakParams
 ```
 
-What the plan was built from.
+What the plan was built from, with `pickMethod` resolved to the method it uses.
 
 Raises nothing.
 

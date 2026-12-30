@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Automatic first-break picking uses STA/LTA without a velocity guide, including in a fixed
+  search window. It uses the modified energy ratio beside a velocity guide. Explicit picker
+  choices keep their results, and `plan.params.pickMethod` gives the resolved method.
+- The field QC example fits a line to confident first breaks, picks again beside it, and
+  judges high RMS outside the source's exclusion area.
 - `amplitudeUnits` now also gives `paRelative` for AGC or normalization without a
   calibration in effect. Viewers that use it for the amplitude axis show "relative" for
   those flows. Flow results are unchanged.
