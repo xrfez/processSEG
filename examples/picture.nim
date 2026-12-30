@@ -107,7 +107,7 @@ proc cellAverage(section: StackResult[float32]; x, y, bins, samples: int): float
 proc writePicture*(path: string; section: StackResult[float32]): float32 =
   ## Writes the PNG, CDP numbers across and time in ms down, and returns its symmetric
   ## 99th-percentile display clip.
-  ## Each pixel is the mean of the samples it covers, so a long trace does not alias.
+  ## Each pixel is the mean of the samples it covers, which reduces aliasing without removing it.
   let (bins, samples) = (section.data.shape[0], section.data.shape[1])
   var raw = newString(Height * (Width + 1))
   template pixel(x, y: int): untyped = raw[(y) * (Width + 1) + 1 + (x)]

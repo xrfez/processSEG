@@ -98,10 +98,10 @@ proc datumFor(joined: seq[TraceKeys]; o: Options; output: File): DatumStatics =
     heights.sort()
     z = if heights.len == 0: 0.0 else: heights[heights.len div 2]
     output.writeLine(&"Assumed datum: {z:g} m, the median over the live traces of the mean of " &
-      "source and receiver elevation; set --datum=<m>.")
+      "source and receiver elevation; set it with --datum=120m.")
   if v.isNaN:
     v = 2000
-    output.writeLine("Assumed replacement velocity: 2000 m/s; set --replacement=<m/s>.")
+    output.writeLine("Assumed replacement velocity: 2000 m/s; set it with --replacement=2000m/s.")
   datumStatics(z, v)
 proc userVelocities(given: string; bins: Binning; dt, tMaxMs: float64;
     output: File): VelocityField =
@@ -113,7 +113,9 @@ proc userVelocities(given: string; bins: Binning; dt, tMaxMs: float64;
     else: readFile(given))
   if picks.len == 0: raise newException(ValueError, &"{given} holds no velocity.")
   for p in picks:
-    if p.cdp < 1 or p.cdp > float64(bins.len) or p.cdp != trunc(p.cdp):
+    if p.cdp != trunc(p.cdp):
+      raise newException(OtherInput, &"Velocity CDP {p.cdp:g} is not a whole number.")
+    if p.cdp < 1 or p.cdp > float64(bins.len):
       raise newException(OtherInput, &"Velocity CDP {p.cdp:g} is outside CDPs 1..{bins.len}.")
   result = initVelocityField(picks, dt, tMaxMs)
   result.checkSuits(bins)
@@ -242,14 +244,14 @@ proc stackLine(args: openArray[string]; o: Options; output: File) =
     raise newException(OtherInput, "The input survey coordinates are not in metres.")
   if not survey.gridUnit.known and f.index.segy.binary.measurementSystem == 2:
     raise newException(OtherInput, "The SEG-Y header says feet and the SPS files do not.")
-  if survey.sourceCount < 2:
-    raise newException(OtherInput, "A stack needs at least two shot positions.")
   output.writeLine("Stacking one 2-D land line with the velocities given.")
   for d in survey.log: output.writeLine(d)
-  let spacing = surveyGrid(survey).crosslineSpacing
   let joined = f.joinLine(survey, not o.noStatics, output)
   if not joined.anyIt(it.live):
     raise newException(ValueError, "No live traces joined to the SPS survey.")
+  if shots.countIt(joined[it.traces].anyIt(it.live)) < 2:
+    raise newException(OtherInput, "A stack needs at least two shot positions.")
+  let spacing = surveyGrid(survey).crosslineSpacing
   let bins = fitLine(joined, shots, spacing, o.offLine, output)
   var datum: DatumStatics
   if not o.noStatics: datum = datumFor(joined, o, output)
@@ -259,7 +261,7 @@ proc stackLine(args: openArray[string]; o: Options; output: File) =
   output.writeLine(&"{bins.len} CDPs at {spacing:.3f} m, azimuth {bins.azimuthDeg:.3f}°; " &
     (if survey.gridUnit.known: "metres" else: "SPS units unstated, assuming metres"))
   output.writeLine(&"Mute {MutePad:g}+{MuteTaper:g} ms; AGC {not o.noGain}; statics " &
-    &"{not o.noStatics}; NMO stretch {Stretch:g}; mean fold")
+    &"{not o.noStatics}; NMO stretch {Stretch:g}")
   let field = userVelocities(args[5], bins, dt, (ns - 1).float64 * dt, output)
   var columns = newSeqWith(bins.len, newSeq[float64](ns))
   for i, v in columns.mpairs: field.vrmsInto(float64(i + 1), 0, dt, v)
@@ -285,10 +287,11 @@ proc stackLine(args: openArray[string]; o: Options; output: File) =
     &"{edits.bad} bad amplitudes, {edits.failed} decode failures, {edits.noPick} no mute pick")
   output.writeLine("PNG display clip ±", writePicture(prefix & ".png", section))
   whereToLook(places, ns, dt, nmo, prefix & "-velocity.png", output)
-func number(arg, name: string; value: var float64): bool =
-  ## Whether `arg` is `name` and one finite number, which it leaves in `value`.
-  arg.len > name.len and arg.startsWith(name) and
-    parseFloat(arg, value, name.len) == arg.len - name.len and abs(value) < Inf
+func number(arg, name: string; value: var float64; unit = ""): bool =
+  ## Whether `arg` is `name`, one finite number and then `unit` or nothing; sets `value`.
+  let text = if arg.endsWith(unit): arg[0 ..< arg.len - unit.len] else: arg
+  text.len > name.len and text.startsWith(name) and
+    parseFloat(text, value, name.len) == text.len - name.len and abs(value) < Inf
 proc run*(args: openArray[string]; output = stdout; errors = stderr): int =
   ## Returns 1 for processing errors, 2 for bad usage and 3 for another input kind.
   const usage = "Usage: linestack input.sgy input.sps input.rps input.xps output-prefix " &
@@ -301,12 +304,15 @@ proc run*(args: openArray[string]; output = stdout; errors = stderr): int =
     result = 2
   elif parseFloat(args[5], bare) == args[5].len:
     errors.writeLine(&"Velocity {args[5]} has no unit: write {args[5]}m/s."); result = 2
+  elif args[5].endsWith("m/s") and parseFloat(args[5], bare) != args[5].len - 3:
+    errors.writeLine(&"Velocity {args[5]} is not a number directly followed by m/s."); result = 2
   else:
     for i in 6..<args.len:
       if args[i] == "--no-statics": o.noStatics = true
       elif args[i] == "--no-gain": o.noGain = true
-      elif not (args[i].number("--off-line=", o.offLine) or args[i].number("--datum=", o.datum) or
-          args[i].number("--replacement=", o.replacement)): result = 2
+      elif not (args[i].number("--off-line=", o.offLine) or
+          args[i].number("--datum=", o.datum, "m") or
+          args[i].number("--replacement=", o.replacement, "m/s")): result = 2
     if result == 2: errors.writeLine(usage)
     else:
       try: stackLine(args, o, output)

@@ -21,6 +21,13 @@
 ## Bin centres as positions, or no midpoints added, move the written CDP X/Y on the bent line.
 ## Gathering one bin each side, or judging from two traces, changes the counts and "not judged".
 ## Feeding the largest semblance to the stack flattens the 2600 m/s event the 2000 m/s run leaves.
+## Printing "mean fold" without a number, or leaving the assumptions in a form the options refuse,
+## changes the report lines checked below.
+## Reading `2000 m/s` as a file, or CDP 1.5 as outside the line, changes its sentence and exit.
+## Refusing `--replacement=2000m/s` or `--datum=120m` as usage changes the run that must stack.
+## Dropping the guard on a shot without a positive velocity gives it a second round: the count of
+## traces with no mute pick changes from 2.
+## Counting shot positions by SPS sources instead of joined records lets one shot stack.
 import std/[assertions, math, os, sequtils, strformat, strutils, tempfiles]
 import parseSEG, processSEG
 import ../examples/linestack
@@ -63,7 +70,7 @@ proc midpoints(shape: Shape; shotCount = Shots; channels = Channels): tuple[x, y
 proc fixture(args: seq[string]; repeated = false; delayed = false; units = "Metres";
     missing = false; twoSources = false; measure = 1; shape = shStraight; shotCount = Shots;
     blankElev = false; channels = Channels; reversed = false; noiseAlone = false;
-    fooled = false) =
+    fooled = false; spareSource = false; inverted = false) =
   let half = channels div 2
   var sources, receivers, relations: SpsFile
   if units.len > 0:
@@ -76,7 +83,7 @@ proc fixture(args: seq[string]; repeated = false; delayed = false; units = "Metr
     let (east, north) = shape.station(r, false)
     (k.easting, k.northing, k.elevation) = (east, north, elevation(r))
     receivers.points.add k
-  for s in 0..<shotCount:
+  for s in 0..<shotCount + int(spareSource): # a source point no shot of the file was shot at
     var k = initSpsPoint(pkSource)
     (k.line, k.point) = (1.0, s.float64 + 1)
     let (east, north) = shape.station(s, true)
@@ -105,9 +112,11 @@ proc fixture(args: seq[string]; repeated = false; delayed = false; units = "Metr
       else:
         trace.addNoise(0.003, seed = 1 + ch + s * Channels)
         if not noiseAlone:
-          trace.addOnset(Dt, 70 + offset / 3.2 + late, 10, amp = 2.0, decayMs = 45)
+          # Shot 3 of `inverted`: its breaks fall with the offset, so its fit has no velocity.
+          trace.addOnset(Dt, (if inverted and s == 3: 400 - offset / 3.2 else: 70 + offset / 3.2) +
+            late, 10, amp = 2.0, decayMs = 45)
           let early = int(round(nmoTime(offset, 2000, 80) / Dt))
-          if early in 0..<Samples: trace.addSpike(early, 8.0)
+          if early in 0..<Samples and not (inverted and s == 3): trace.addSpike(early, 8.0)
           trace.addRicker(Dt, nmoTime(offset, 2000, 500) + late, 28)
           trace.addRicker(Dt, nmoTime(offset, 2600, dip(midpoint)) + late, 28, amp = 0.7)
           if offset >= 700: trace.addRicker(Dt, nmoTime(offset, 2000, 300), 28, amp = 6.0)
@@ -232,6 +241,9 @@ proc main*() =
     "the stack mixes the ground over that width." in first.log, first.log
   doAssert "Assumed datum: 100 m, the median" in first.log and
     "Assumed replacement velocity: 2000 m/s" in first.log, first.log
+  doAssert "set it with --datum=120m." in first.log and
+    "set it with --replacement=2000m/s." in first.log, first.log
+  doAssert "mean fold" notin first.log, first.log
 
   # Where to look: every live trace of the fullest bin of each third and of two bins each side.
   var folds = newSeq[int](47)
@@ -291,7 +303,11 @@ proc main*() =
   let stated = runExample(args.to("stated") & @[csv, "--datum=100", "--replacement=2000"], dir)
   doAssert stated.code == 0 and "Assumed" notin stated.log, stated.errors & stated.log
   doAssert readFile(dir / "stated.sgy") == readFile(dir / "typed.sgy")
-  let raised = runExample(args.to("raised") & @[csv, "--datum=120"], dir)
+  let unitForms = runExample(args.to("unit-forms") & @[csv, "--datum=100m",
+    "--replacement=2000m/s"], dir)
+  doAssert unitForms.code == 0 and readFile(dir / "unit-forms.sgy") == readFile(dir / "typed.sgy"),
+    unitForms.errors & unitForms.log
+  let raised = runExample(args.to("raised") & @[csv, "--datum=120m"], dir)
   doAssert raised.code == 0 and "Assumed datum" notin raised.log and
     "Assumed replacement velocity: 2000 m/s" in raised.log, raised.errors & raised.log
   let later = eventMs(dir / "raised.sgy", 15, 500).ms
@@ -312,8 +328,11 @@ proc main*() =
       hint in none.errors and none.log.len == 0, $none
   let bare = runExample(args & @["2000"], dir)
   doAssert bare.code == 2 and bare.errors == "Velocity 2000 has no unit: write 2000m/s.", $bare
+  let spaced = runExample(args & @["2000 m/s"], dir)
+  doAssert spaced.code == 2 and
+    spaced.errors == "Velocity 2000 m/s is not a number directly followed by m/s.", $spaced
   for options in [@["--unrecognized"], @["--datum=high"], @["--off-line="],
-      @["--replacement=2000m/s"], @["--datum=100", "--datum="]]:
+      @["--replacement=2000mm/s"], @["--datum=100m/s"], @["--datum=100", "--datum="]]:
     let usage = runExample(args & @["2000m/s"] & options, dir)
     doAssert usage.code == 2 and usage.errors.startsWith("Usage: linestack") and
       hint notin usage.errors, $usage
@@ -384,6 +403,12 @@ proc main*() =
   doAssert fooled.code == 0 and "0 no mute pick" in fooled.log, fooled.errors & fooled.log
   let leftover = eventMs(dir / "fooled.sgy", 16, 80).amp
   doAssert leftover < 0.12, "the fooled trace kept its first break: " & $leftover
+
+  # Shot 3 has no positive velocity (its breaks fall with the offset): it takes no second round,
+  # so the two traces it has no first pick for keep none, and the count says so.
+  fixture(args.to("inverted"), fooled = true, inverted = true)
+  let inverted = runExample(args.to("inverted") & @[csv, "--no-gain"], dir)
+  doAssert inverted.code == 0 and "2 no mute pick" in inverted.log, inverted.errors & inverted.log
 
   # Too few traces to judge: every cell says so, and the section is still written.
   fixture(args.to("thin"), shotCount = 2, channels = 3)
@@ -467,6 +492,10 @@ proc main*() =
   fixture(args.to("one-shot"), shotCount = 1)
   let single = runExample(args.to("one-shot") & @["2000m/s"], dir)
   doAssert single.code == 3 and "at least two shot positions" in single.errors, $single
+  # Two SPS source points, one shot in the file: still one shot position to stack.
+  fixture(args.to("spare"), shotCount = 1, spareSource = true)
+  let spare = runExample(args.to("spare") & @["2000m/s"], dir)
+  doAssert spare.code == 3 and "at least two shot positions" in spare.errors, $spare
 
   fixture(args.to("no-elev"), blankElev = true)
   let noElev = runExample(args.to("no-elev") & @[csv], dir)
@@ -482,6 +511,7 @@ proc main*() =
     $outsideCdp
   writeFile(dir / "fraction.csv", "cdp,tMs,vrms\n1.5,500,2000\n")
   let fraction = runExample(args & @[dir / "fraction.csv"], dir)
-  doAssert fraction.code == 3 and "1.5" in fraction.errors, $fraction
+  doAssert fraction.code == 3 and fraction.errors == "Velocity CDP 1.5 is not a whole number.",
+    $fraction
 
 when isMainModule: main()
