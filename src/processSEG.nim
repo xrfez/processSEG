@@ -24,6 +24,7 @@
 ## - `processSEG/fft/hilbert`: `HilbertPlan`, the Hilbert transform and the envelope of a trace;
 ## - `processSEG/fft/spectrogram`: `SpectrogramPlan`, short-time Fourier amplitudes (time-frequency);
 ## - `processSEG/fft/fk`: `FkPlan`, the f-k amplitude of a gather;
+## - `processSEG/fft/dipfilter`: `DipPlan`, a velocity fan applied to one whole gather;
 ## - `processSEG/filter/design`: `FilterSpec`, cos² trapezoid, Butterworth and notch responses;
 ## - `processSEG/filter/apply`: `FilterPlan`, zero-phase FFT filtering with edge handling;
 ## - `processSEG/filter/geophone`: `GeophonePlan`, velocity response correction;
@@ -122,7 +123,7 @@
 
 import processSEG/core/[types, rows, workspace, basic, mute, shift, timeshift, units, calibrate]
 import processSEG/core/leaptime
-import processSEG/fft/[plan, spectrum, hilbert, spectrogram, fk]
+import processSEG/fft/[plan, spectrum, hilbert, spectrogram, fk, dipfilter]
 import processSEG/filter/[design, apply, iir]
 import processSEG/filter/geophone
 import processSEG/decon/[predictive, whiten]
@@ -144,7 +145,7 @@ import processSEG/survey/midpoints
 import processSEG/synth
 import processSEG/nodes/[frame, heading, rotate]
 export types, rows, workspace, basic, mute, plan, spectrum, hilbert, spectrogram, fk,
-    timeshift, design,
+    dipfilter, timeshift, design,
     apply, iir, gain, curves, stats, pipeline, adapters, pool, shift, model,
     formats, moveout, elevation, weathering,
     nmo, binning, stack, batch, geometry, firstbreak, snr,

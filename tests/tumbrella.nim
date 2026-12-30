@@ -6,6 +6,7 @@
 ## Without the wave-step export, WaveStepParams was undeclared.
 ## Without the carried-pick export, CarryParams was undeclared.
 ## With the correlation kernel exposed, the lagPeaks exclusion assertion failed.
+## Without the dip filter export, DipPlan was undeclared.
 
 import std/assertions
 {.warning[UnusedImport]: off.}
@@ -63,5 +64,12 @@ proc main*() =
     doAssert CarryParams().places == 50
     doAssert declared(carryPicks) and declared(CarriedPick) and declared(CarryRun)
     doAssert not declared(lagPeaks), "the correlation kernel stays in the QC modules"
+  block dip_filter:
+    let cut: DipCut = fanCut(1500, 2250)
+    let p: DipPlan[float32] = initDipPlan(float32, cut, 2, 5, 1001, 120)
+    var ws = initWorkspace()
+    ws.reserve(p)
+    doAssert ws.fits(p.workspaceSize) and aliasHz(300, 25) == 6
+    doAssert declared(filterDips) and declared(DipEvidence)
 
 when isMainModule: main()

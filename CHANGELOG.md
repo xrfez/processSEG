@@ -29,6 +29,10 @@
 - The field QC example fits a line to confident first breaks, picks again beside it, and
   judges high RMS outside the source's exclusion area. It prints how many traces were judged
   and how many were left out, by reason.
+- Use `fanCut`, `initDipPlan`, and `filterDips` to remove slow arrivals from one
+  whole gather. The caller supplies receiver positions, the full trace count and
+  a workspace. Unusable traces keep their original samples, and cancellation
+  before writeback leaves the gather unchanged.
 - `amplitudeUnits` now also gives `paRelative` for AGC or normalization without a
   calibration in effect. Viewers that use it for the amplitude axis show "relative" for
   those flows. Flow results are unchanged.

@@ -4,6 +4,7 @@
 ## Without the heading export, the node example failed with undeclared ShotMotion.
 ## Without the wave-step export, WaveStep was undeclared.
 ## Without the carried-pick export, CarriedPick was undeclared.
+## Without the dip filter export, fanCut and initDipPlan were undeclared.
 
 import std/[assertions, math, os, strutils]
 import parseSEG, processSEG
@@ -181,6 +182,28 @@ proc main*() =
         doAssert abs(cols[r] - (ticks[r] - gm.t0Ms(r)) / gm.dtMs) < 1e-9
     doAssert not ticks[^1].isNaN, "line.sg2 should have offsets"
     doAssert tag == g.keysRevision # nothing changed the keys
+
+  # Filter the whole gather from the file before a viewer takes a window.
+  block dip_filter:
+    var line = openSeismic(demoDir() / "line.sg2", keys = true)
+    let gathers = line.gathers()
+    doAssert gathers.len == 1
+    let span = gathers[0].traces
+    var samples = zeros[float32](span.len, line.maxSamples(span))
+    var failed: seq[int]
+    discard line.readTracesInto(span, samples, failed)
+    let raw = samples.clone
+    let meta = chunkMeta(line, span, failed)
+    var positions = newSeq[float64](span.len)
+    for r in 0..<span.len: positions[r] = meta.keys(r).rcvX
+    let cut = fanCut(1000, 1500, 80)
+    let p = initDipPlan(float32, cut, meta.dtMs, 2, samples.shape[1], span.len)
+    var ws = initWorkspace()
+    ws.reserve(p)
+    let ev: DipEvidence = p.filterDips(rowBlock(samples), meta, positions, span.len, ws)
+    doAssert ev.filtered == span.len and ev.empty == 0
+    doAssert maxAbsDiff(samples, raw) > 0
+    line.close()
 
   # 6. display-gain stats and a spectrum of a selection ------------------------
   block stats_spectrum:
