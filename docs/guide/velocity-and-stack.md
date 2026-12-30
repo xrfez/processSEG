@@ -541,7 +541,10 @@ describes its results and parseSEG writes them.
 
 For a very large file, open without stored keys to keep the index at 24 bytes per trace
 instead of 208 bytes. The decode workers read header keys into reusable buffers and
-process each run of rows with a common sample interval and channel set. If the headers
+process each run of rows with a common sample interval and channel set. A second sample
+interval is then refused when its chunk is reached, and a selection with no trace in the
+binning after the last trace. The longest selected trace, dead or auxiliary ones included,
+sets the stack's length unless you set `opts.samples`. If the headers
 supply no binning geometry, open with `keys = true` and join the survey with `applySurvey`.
 
 ```nim

@@ -71,6 +71,8 @@ For a 400 GB survey of 94 million traces, that is about 2.3 GB or 19.6 GB respec
 before stack buffers and parseSEG's 64 MiB read cache per unmapped file.
 `bruteStackMemory` estimates the stack and its working buffers, including the key
 buffers shared with the caller.
+Without stored keys the stack starts before all headers are read, so a second sample
+interval or a selection outside the binning is refused during or after the work.
 
 An address-space limit such as `ulimit -v` must allow the file's full size, even with
 unmapped reads. Allow additional address space for the index, stack and other buffers.

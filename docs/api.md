@@ -287,7 +287,9 @@ BruteStackOptions = object
                               ## statics and `TraceCorrection.staticMs`.
   nmo*: NmoParams            ## NMO interpolation and stretch mute.
   norm*: FoldNorm            ## Normalization of the stack.
-  samples*: int              ## Stack samples; 0: the longest input trace's.
+  samples*: int ## Stack samples; 0: those of the longest live trace with an
+                ## interval, or of the longest selected trace in a file
+                ## opened without stored keys.
   startMs*: float64          ## Time of the stack's sample 0.
   workers*: int              ## Threads for prefetch and processing.
   chunkTraces*: int          ## Traces per prefetch chunk.
@@ -392,7 +394,7 @@ proc bruteStackInto[T](acc: var StackAccumulator[T]; f: SeismicFile;
                        progress: Progress = nil)
 ```
 
-Adds the selected traces in list order. A default accumulator takes its shape from the first call. Keep the same binning for all calls. An empty `corrections` leaves traces unchanged. Otherwise pass one `TraceCorrection` per list position and keep the array unchanged until the call returns. Repeats with equal corrections count once per occurrence. Progress counts selected positions in this call, including repeats. Raises `ValueError` as `bruteStack`, also before adding for conflicting corrections to a repeated trace (two NaN statics agree), bad polarity, an infinite static, a bad correction count, or a different bin count, sample count, interval or start. If a first call is cancelled or raises before stacking a trace, a default accumulator stays unshaped. Otherwise cancellation or an error after reading starts keeps completed chunks. Discard the accumulator or start from a copy made before the call. Pass the normalization and line-bin position choice to `finishBruteStack`.
+Adds the selected traces in list order. A default accumulator takes its shape from the first call. Keep the same binning for all calls. An empty `corrections` leaves traces unchanged. Otherwise pass one `TraceCorrection` per list position and keep the array unchanged until the call returns. Repeats with equal corrections count once per occurrence. Progress counts selected positions in this call, including repeats. Raises `ValueError` as `bruteStack`, also before adding for conflicting corrections to a repeated trace (two NaN statics agree), bad polarity, an infinite static, a bad correction count, or a different bin count, sample count, interval or start. If a first call is cancelled or raises before stacking a trace, a default accumulator stays unshaped. Otherwise cancellation or an error after reading starts keeps completed chunks. Without stored keys two refusals come that late: a second interval keeps the chunks before the one that holds it, and a selection with no trace in the binning keeps the sums already held and adds its traces to the skipped and failed counts. Discard the accumulator or start from a copy made before the call. Pass the normalization and line-bin position choice to `finishBruteStack`.
 
 ### `bruteStackInto`
 
@@ -425,7 +427,7 @@ proc bruteStack(f: SeismicFile; T: typedesc[SampleType]; traces: Slice[int];
     T]
 ```
 
-A brute stack of the traces `traces` into the bins of `binning`, with NMO velocities from `velocity` at each bin (a 2D field by the bin's CDP, which a 2D binning gives; a 3D field by its inline and crossline). Enable `opts.meanMidpoints` for line bins to use their traces' mean midpoints as the output positions. Uses `opts.workers` prefetch threads to decode samples, read any unstored keys, and apply statics, the flow and NMO. The calling thread sums traces in selection order, so worker count leaves the result bit-identical. `progress(done, total)` counts traces on the calling thread. Returning false while `done < total` raises `SegCancelledError`. With keys read from headers, raises `ValueError` with survey-join advice when none of the selected traces falls in the binning. Also raises `ValueError` when a trace is outside the file, the live traces have no single sample interval, the field does not suit the binning or ends before the stack's last sample (`field.tMaxMs`), an option is invalid or the flow does not compile.
+A brute stack of the traces `traces` into the bins of `binning`, with NMO velocities from `velocity` at each bin (a 2D field by the bin's CDP, which a 2D binning gives; a 3D field by its inline and crossline). Enable `opts.meanMidpoints` for line bins to use their traces' mean midpoints as the output positions. Uses `opts.workers` prefetch threads to decode samples, read any unstored keys, and apply statics, the flow and NMO. The calling thread sums traces in selection order, so worker count leaves the result bit-identical. `progress(done, total)` counts traces on the calling thread. Returning false while `done < total` raises `SegCancelledError`. With keys read from headers, raises `ValueError` with survey-join advice after the last trace when none of the selected ones falls in the binning. Also raises `ValueError` when a trace is outside the file, the live traces have no single sample interval, the field does not suit the binning or ends before the stack's last sample (`field.tMaxMs`), an option is invalid or the flow does not compile.
 
 ### `bruteStack`
 

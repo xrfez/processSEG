@@ -15,13 +15,11 @@
   Without `retryFrom` the lines are those of 0.28.0.
 - `Trimmed.minConfidence` gives the confidence cutoff of a line from `fitBreakLine` or
   `chooseByLine`, NaN without a trusted line.
-- `bruteStack` and `bruteStackInto` can read trace keys in chunks from files opened
-  without stored keys. This keeps the file index at 24 bytes per trace. For missing
-  header geometry, open with `keys = true` and join the survey with `applySurvey`.
 - `bruteStack` and `bruteStackInto` take a file opened without stored keys: the index then
   needs 24 bytes a trace instead of 208, 2.3 GB instead of 19.6 for 400 GB of data. The
-  workers read each chunk's header keys themselves. When the headers hold no geometry, open
-  with `keys = true` and join the survey with `applySurvey`.
+  workers read each chunk's header keys themselves, so the stack starts at once and refuses
+  a second sample interval, or a file with no trace in the binning, when it gets there. When
+  the headers hold no geometry, open with `keys = true` and join the survey with `applySurvey`.
 - `fitLineBinning` fits an orthogonal least-squares line through trace midpoints,
   with bins, a count, and median and maximum perpendicular distances. It returns a
   reason when the midpoints do not determine a direction.

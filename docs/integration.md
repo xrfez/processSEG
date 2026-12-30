@@ -1125,11 +1125,14 @@ trace's first and last non-zero samples, so muted zeros do not count.
   normalization when keys are read from headers. The calling thread owns the one
   `StackAccumulator` and adds chunks in selection order.
 - **Geometry:** Open without stored keys to stack from header geometry. If no selected trace
-  falls in the binning and the headers lack geometry, open with `keys = true` and join the
-  survey with `applySurvey`.
+  falls in the binning, the call raises `ValueError` after the last trace: open with
+  `keys = true` and join the survey with `applySurvey`.
+- **Second interval:** Without stored keys, live traces of another sample interval raise
+  `ValueError` when their chunk is reached; with stored keys, before any work.
 - **Progress and cancel:** `progress(done, total)` (parseSEG's `Progress`) after every
   chunk, on the calling thread; returning false stops the workers and raises
-  `SegCancelledError`.
+  `SegCancelledError`. Without stored keys it is also asked, with `done == 0`, after each
+  `opts.chunkTraces` headers read to find the first live trace with an interval.
 - **Thread contract:** Both stack calls block the caller, so a viewer runs them on a background
   thread of its own (`progress` is called on that thread, and the result belongs to it
   until it hands it over). The job only reads the file: its map, its index and its keys.
@@ -1182,6 +1185,7 @@ across files. The storage needed on top of the held stack for each call is estim
 - Keep the same bins in the same order. A default accumulator takes the first file's axis.
   A different bin count, output length (`opts.samples`, or the longest selected live trace
   with an interval when zero), interval or start time raises `ValueError` before any addition.
+  Without stored keys, a zero `opts.samples` takes the longest selected trace of any status.
   Intervals agree by `sameInterval` and start times within 1e-9 of a sample.
 - Omit `corrections` or pass one `TraceCorrection` per range or list position. Keep the
   array unchanged throughout the call. On the decode worker, before the statics, the
@@ -1205,8 +1209,9 @@ across files. The storage needed on top of the held stack for each call is estim
   A per-panel flow still depends on chunk boundaries, including file boundaries.
   Progress restarts for each file. If a first call is cancelled or raises before stacking
   a trace, a default accumulator stays unshaped. Otherwise cancellation or an error after
-  reading starts keeps completed chunks. Discard the accumulator or start from a copy made
-  before the call.
+  reading starts keeps completed chunks. Without stored keys, so does the refusal of a second
+  interval, and one for no trace in the binning adds to the skipped and failed counts.
+  Discard the accumulator or start from a copy made before the call.
 
 The viewer shows the result as an in-memory dataset; processSEG describes results and
 parseSEG writes them: `stackKeys(res, bin)` and `stackOverrides(res, bin)` give each
