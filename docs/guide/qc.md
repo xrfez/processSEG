@@ -429,8 +429,10 @@ doAssert jumps.len == 1 and jumps[0].jumpMs == 20
 ```
 
 Pairs that cannot be judged are not listed, so a short list does not show that the
-picks agree with the waves. On one public vibrator line, about half or more of the
-jumps between sure picks were not listed.
+picks agree with the waves. On one public vibrator line (12 records with hand-set times),
+23 to 32% of the jumps between sure picks were listed, and 51 to 78% of the listed pairs
+were jumps, over three ways of picking. Of the neighbours with sure picks, 19 to 26% could
+not be judged.
 
 ## A refraction fit per shot
 
