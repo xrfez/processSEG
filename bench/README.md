@@ -567,6 +567,8 @@ The carried-pick rows use one pick at the centre, model steps from the same
 gather and reused output buffers. The 201-row gather carries to 100 traces
 on each side. The 4,000-row gather carries to every row. Both use 1,501 samples
 per trace, 2 ms sampling, and the same build command above.
+They ran with the former defaults, a window of 30 + 10 ms and a reach of 10 ms. The present
+ones (20 + 20 ms, reach 20 ms) take about 1.4 to 2 times as long.
 
 Three runs with 15 timed batches each gave these medians and ranges in ms per gather.
 The table gives the median of the three run medians and their range. The 1-, 5- and

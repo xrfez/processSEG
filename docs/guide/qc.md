@@ -492,9 +492,10 @@ not be judged.
 
 ### Carry one pick along the line
 
-In `carryPicks`, put NaN in `givenMs` where there is no pick, `-1` in `order` at gaps and one
-time per trace in `modelMs`. With no model, fewer traces get a time and `firstStepMs`
-must exceed the first step.
+`carryPicks` finds the wave you picked on the other traces of a line. Each trace is compared
+with the picked trace itself. Put NaN in `givenMs` where there is no pick and `-1` in `order`
+at gaps. `modelMs` takes one expected time per trace, such as `modelMs` of a `fitShot` result.
+With no model, fewer traces get a time and `firstStepMs` must exceed the first step.
 
 **The window must end on the peak of the wave's first big swing or up to 10 ms after it.** A
 small swing ahead of the big one does not count. Pick on the first movement: use the defaults.
@@ -537,8 +538,9 @@ doAssert ended.stopped and ended.last == 2 # ask for the next pick at order[3]
 ```
 
 A carry can also end at the order boundary, a gap or `places`. With several picks, scan
-`order` for stretches without a time and ask for a pick there. Where carries meet, the trace
-keeps the nearer time and shows the other in `otherMs`. The run gives `disagreeMs`.
+`order` for stretches of more than `maxSkipped` places without a time and ask for a pick
+there. Where carries meet, the trace keeps the nearer time and shows the other in `otherMs`.
+The run gives `disagreeMs`.
 `coOpposite` is alike upside down, `coDead` unusable, `coNone` unreached and `coUnlike`
 unjudged. Below `minLikeness` the fit is weak. At or above it the fit was at the search's
 edge, where a larger `maxStepMs` may help.
@@ -546,23 +548,26 @@ edge, where a larger `maxStepMs` may help.
 Measured on 12 hand-timed records of a
 [public vibrator line](https://zenodo.org/records/25550039) (25 m, 2 ms, 20 to 24 ms period):
 the share of traces with a time 10 and 20 places from the pick. The first row's picks sit on
-the zero crossing ahead of the peak; its ranges are two sets of starting places. The peak
-rows also give the line thinned to 75 m. Every run had the shot's model.
+the zero crossing ahead of the peak. Ranges are two sets of starting places, and 75 m is the
+same line thinned. Every run had the shot's model. The defaults were chosen on this one
+line and may not fit a line with much wider spacing or a longer wave.
 
 | Pick and window (ms before + after) | 25 m, reach 20 | 75 m, reach 10 | 75 m, reach 20 |
 |---|---|---|---|
-| First movement, 20 + 20 (defaults) | 75.1–75.5%, 74.2–78.8% | | |
-| Peak, 30 + 10 (custom) | 75%, 81% | 54%, 35% | 78%, 70% |
-| Peak, 30 + 20 (custom) | 64%, 49% | | |
+| First movement, 20 + 20 (defaults) | 75%, 74–79% | 42–52%, 25–33% | 62–78%, 48–67% |
+| Peak, 30 + 10 | 75–78%, 75–81% | 43–54%, 23–35% | 62–78%, 47–70% |
+| Peak, 30 + 20 | 64–65%, 49–55% | | |
 
-Likeness ranks matches. For default carries in the first ten places, the bins compare
-times with available zero crossings for the same arrival.
+Likeness ranks the matches. For the defaults and the first ten places:
 
 | Likeness | Within 6 ms of the zero crossing | More than 12 ms from it |
 |---|---:|---:|
 | 0.90 and above | 88.8–91.6% | 1.3–2.8% |
 | 0.80 to below 0.90 | 72.1–78.3% | 8.8–8.9% |
 | 0.75 to below 0.80 | 58.9–72.2% | 3.1–24.7% |
+
+A zero crossing is itself uncertain by some ms. Against the steps between hand-timed peaks,
+96–97%, 84–87% and 66–88% of the same times lie within 6 ms.
 
 Known weakness: a pick on the next peak can slide back to the first peak on some traces.
 

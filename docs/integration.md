@@ -969,7 +969,7 @@ processSEG's QC modules score this automatically (experimental for land data):
   one on the peak. For a single-pick call with a `coGiven` result, start the last timed place
   at the pick and walk `order` in each direction, stopping before leaving the order, at a
   gap (`-1`) or at `coNone`, and ask for a pick farther along when more than `maxSkipped`
-  visited places follow the last time. With several picks, scan `order` for stretches
+  visited places follow the last time. With several picks, scan `order` for stretches of more than `maxSkipped` places
   without a time and ask for a pick there.
   See [carry one pick along the line](guide/qc.md#carry-one-pick-along-the-line).
 - `fitShot([samples,] meta, picks, params, fit)` (`qc/shotfit`), per shot (a `meta.sub`
