@@ -329,6 +329,8 @@ proc initFirstBreakPlan*(T: typedesc[SampleType], params: FirstBreakParams,
 
 func params*[T](plan: FirstBreakPlan[T]): lent FirstBreakParams {.inline, raises: [].} =
   ## What the plan was built from, with `pickMethod` resolved to the method it uses.
+  ## A plan built from these params keeps that method: set `pickMethod` back to `pmAuto`
+  ## before you add or remove the guide.
   plan.params
 
 func dtMs*[T](plan: FirstBreakPlan[T]): float64 {.inline, raises: [].} =

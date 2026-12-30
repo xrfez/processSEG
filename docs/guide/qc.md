@@ -119,7 +119,11 @@ proc pickTwoRounds(samples: Tensor[float32]; meta: ChunkMeta; picks: var seq[Fir
 ```
 
 The first picks stand when the fit has no finite positive velocity or a row has no usable
-model time. If the line misses a branch of the arrival or follows a later one, use the
+model time. `fit.used` is the number of picks the line rests on. The code follows a line
+through very few picks, even three or four, and such a line can miss the arrival: in noisy
+records it can then make the second picks worse than the first. When `fit.used` is small for
+the record, compare both rounds on the overlay and keep the first picks where the line is
+off. If the line misses a branch of the arrival or follows a later one, use the
 first picks there and inspect the record. Check the overlay and `fit.residualMs` across
 the offset range before trusting the line. Confidence measures the local SNR and is set
 to zero when an earlier onset was found. A coherent later arrival can still pick with high

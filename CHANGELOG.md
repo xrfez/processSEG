@@ -2,11 +2,18 @@
 
 ## Unreleased
 
-- Automatic first-break picking uses STA/LTA without a velocity guide, including in a fixed
-  search window. It uses the modified energy ratio beside a velocity guide. Explicit picker
-  choices keep their results, and `plan.params.pickMethod` gives the resolved method.
+- `FirstBreakParams.pickMethod` now defaults to the new `pmAuto`; the default was
+  `pmEnergyRatio`. `pmAuto` uses STA/LTA without a velocity guide, including in a fixed search
+  window, and the modified energy ratio beside a velocity guide. Explicit picker choices keep
+  their results, and `plan.params.pickMethod` gives the resolved method. To keep the former
+  default without a guide, set `pmEnergyRatio`.
+- `pmAuto` is the last value of `PickMethod`, so stored numbers 0 to 2 keep their meaning. Code
+  that lists the methods has to act: a `case` without `else` needs a `pmAuto` branch, and an
+  array literal indexed by `PickMethod` a fourth entry. A loop over the enum now also visits
+  `pmAuto`, which runs one of the other methods again.
 - The field QC example fits a line to confident first breaks, picks again beside it, and
-  judges high RMS outside the source's exclusion area.
+  judges high RMS outside the source's exclusion area. It prints how many traces were judged
+  and how many were left out, by reason.
 - `amplitudeUnits` now also gives `paRelative` for AGC or normalization without a
   calibration in effect. Viewers that use it for the amplitude axis show "relative" for
   those flows. Flow results are unchanged.

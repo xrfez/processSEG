@@ -81,7 +81,7 @@ warning unsupportedRevision [exampleFiles/line001/Line_001.RPS]: no SPS revision
 warning unsupportedRevision [exampleFiles/line001/Line_001.XPS]: no SPS revision in H00; read as 1.0 from the column layout (set SpsOptions.revision to choose)
 XPS 231 (by FFID 231, traces by channel): 282 expected, 282 present (282 live), 0 missing in 0 ranges, 0 unlisted, 0 duplicated; traces 284: 282 live, 0 dead, 2 aux, 0 failed
   record 231 channel 222 {noisy}
-  first breaks confident=214->201 line=usable SNR=18.11 dB rows=201
+  first breaks confident=214->201 SNR=18.11 dB rows=201
 …
 Records=251 matched=251 traces=71284 present=70782 expected-in-matched=70782 unknown negative-channel auxiliary=502
 Missing records: 0 of 251
@@ -96,6 +96,7 @@ dead traces=0
 …
 weak traces=5
 noisy traces=156
+…
 Header positions: none
 Fold planned=70782 live=70782 differing bins=0 outside=0/0 no position=0/0 grid=25x1281 along/across=12.506098512337/25.151789200815 azimuth=81.514429236919 origin=(686263.284682472236, 3838588.754972676281) unit not stated
 Worst records by measurable SNR
@@ -110,8 +111,12 @@ Elapsed 4877 ms
 On an AMD Ryzen 9 3950X with Nim 2.4.4 and `-d:release`, the Linux process took
 4.941 s wall time and peaked at 455,064 KiB RSS, measured with the operating
 system's child-process resource usage. `noiseQc` flagged 156 traces after
-applying the source exclusion. There were five weak flags and no dead traces.
-All 251 records supplied a usable shot line. The number of picks with confidence
+applying the source exclusion. It left 36,344 of the 70,782 live traces (51 %) without
+a noise verdict because they are near the shot, 154 of 282 on record 231. A noisy trace
+among them is not counted. The report prints the judged and left-out counts under the
+noisy count, in lines the extract above leaves out. There were five weak flags and no
+dead traces.
+A line with a finite positive velocity was fitted to all 251 records. The number of picks with confidence
 of at least 0.5 rose from 55,154 to 56,838 after the second pass. The SNR compares
 windows around those final picks. The five lowest measurable SNRs identify records
 to inspect on the trace overlay.
