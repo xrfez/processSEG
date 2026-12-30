@@ -27,7 +27,13 @@
 ## were a guess up to 125 m long in `no_time_without_a_near_pick`. An untrusted fit
 ## without a time per row raised in `untrusted_fit_goes_to_noise_qc`. A cutoff that
 ## follows sigma, or samples, failed `automatic_choice_has_one_cutoff`.
-import std/[assertions, math, random]
+## Seen fail: the 0.5-only fit left the clean correlated sweep without a line.
+## Forcing the retry replaces the trusted line. Ignoring the retry's trust loses
+## the first fit's diagnostics. Ignoring coverage takes a wrong line at 15% noise
+## or with a reflection four times as strong as the first arrival.
+## Accepting half the mask or including masked or subthreshold picks changes the trim.
+## Routing either choice through the retry changes the line it sees.
+import std/[assertions, math, random, sequtils]
 import parseSEG, processSEG
 import utils/[allocs, synth]
 
@@ -155,16 +161,13 @@ proc fitWithValueError(meta: ChunkMeta; picks: openArray[FirstBreakPick];
     mask: openArray[bool]): ShotFit {.raises: [ValueError].} =
   result = fitBreakLine(meta, picks, mask).fit
 
-proc check(meta: ChunkMeta; picks: seq[FirstBreakPick]; mask: seq[bool]; label: string):
-    tuple[trimmed: Trimmed; fit: ShotFit] =
-  result = fitBreakLine(meta, picks, mask)
-  let want = reference(meta, picks, mask)
-  let (a, b) = (result.trimmed, want.trimmed)
+proc checkTrim(a, b: Trimmed; label: string) =
   doAssert a.trusted == b.trusted and a.used == b.used and a.rounds == b.rounds and a.kept == b.kept,
     label & ": trim selection differs"
   doAssert sameBits(a.model, b.model) and sameBits(a.sigmaMs, b.sigmaMs),
     label & ": trimmed model differs"
-  let (f, g) = (result.fit, want.fit)
+
+proc checkShot(f, g: ShotFit; label: string) =
   doAssert f.model == g.model and f.used == g.used and f.suspect == g.suspect,
     label & ": fit selection differs"
   doAssert sameBits(f.interceptMs, g.interceptMs) and sameBits(f.v1, g.v1) and
@@ -174,6 +177,17 @@ proc check(meta: ChunkMeta; picks: seq[FirstBreakPick]; mask: seq[bool]; label: 
     sameBits(f.residualMs, g.residualMs) and sameBits(f.localMs, g.localMs) and
     sameBits(f.lagMs, g.lagMs) and sameBits(f.coherence, g.coherence),
     label & ": fit diagnostics differ"
+
+proc check(meta: ChunkMeta; picks: seq[FirstBreakPick]; mask: seq[bool]; label: string):
+    tuple[trimmed: Trimmed; fit: ShotFit] =
+  result = fitBreakLine(meta, picks, mask)
+  let want = reference(meta, picks, mask)
+  checkTrim(result.trimmed, want.trimmed, label)
+  checkShot(result.fit, want.fit, label)
+  if want.trimmed.trusted:
+    doAssert result.trimmed.minConfidence == 0.5, label & ": the trusted first fit was replaced"
+  else:
+    doAssert result.trimmed.minConfidence.isNaN, label & ": an absent line has a cutoff"
 
 proc firstBreakRecord(n: int; step = 10.0; crossover = Inf): tuple[keys: seq[TraceKeys];
     counts: seq[int]; picks: seq[FirstBreakPick]; mask: seq[bool]] =
@@ -296,6 +310,43 @@ func shares(picks: seq[FirstBreakPick]; truth: seq[float64]): tuple[wrong, right
       if abs(p.timeMs - truth[i]) <= 14: inc result.right
       else: inc result.wrong
 
+proc correlatedSweep(noise, later, amplitude: float64; n: int; dtMs: float64; seed: int):
+    tuple[gather: SynthGather[float32]; truth: seq[float64]] =
+  const
+    half = 800
+    tableStepMs = 0.25
+  # Cosine sum over the 6–60 Hz band with 10% cosine tapers at both ends.
+  var wavelet: array[half + 1, float64]
+  for bin in 24..240:
+    let hz = float64(bin) / 4
+    let edge = min(hz - 6, 60 - hz)
+    let weight = 0.5 - 0.5 * cos(PI * min(1.0, edge / 5.4))
+    for j in 0..half:
+      wavelet[j] += weight * cos(2 * PI * hz * float64(j) * tableStepMs / 1000)
+  let peak = wavelet[0]
+  for v in wavelet.mitems: v /= peak
+  func wave(timeMs: float64): float64 =
+    let q = abs(timeMs) / tableStepMs
+    let j = int(q)
+    if j < half: result = wavelet[j] + (q - float64(j)) * (wavelet[j + 1] - wavelet[j])
+    elif q == float64(half): result = wavelet[half]
+  let offsets = endOn(n, 25, 25)
+  result.gather = shotGather[float32](0, offsets, int(2000 / dtMs), dtMs)
+  result.truth = newSeq[float64](offsets.len)
+  var rng = initRand(seed)
+  for i, offset in offsets:
+    let onset = 20 + offset / 2.5
+    let reflection = sqrt(400.0^2 + (offset / 3.5)^2)
+    result.truth[i] = onset
+    for j in 0..<result.gather.cols:
+      let t = float64(j) * dtMs
+      result.gather.data[i, j] = float32(amplitude * wave(t - onset - 20) +
+        later * wave(t - reflection - 20) + rng.gauss(0, noise))
+
+func nearOnset(model, truth: openArray[float64]; toleranceMs: float64): int =
+  for i, t in model:
+    if abs(t - truth[i]) <= toleranceMs: inc result
+
 proc main*() =
   block fit_effects:
     let d = firstBreakRecord(16)
@@ -314,6 +365,88 @@ proc main*() =
       else:
         doAssert tr.trusted and fit.v2.isNaN and fit.crossover == Inf
         doAssert abs(fit.v1 - 1500) < 1e-5
+
+  block correlated_sweep_lines:
+    let params = FirstBreakParams(pickMethod: pmStaLta, windowMs: 14, ltaMs: 46)
+    var ws = initWorkspace()
+    for (noise, later, amplitude, n, dtMs, seed) in [(0.02, 0.0, 1.0, 24, 4.0, 3),
+        (0.02, 4.0, 1.0, 40, 2.0, 5), (0.15, 0.0, 1.0, 24, 4.0, 3),
+        (0.15, 0.0, 0.0, 24, 4.0, 3)]:
+      let (gather, truth) = correlatedSweep(noise, later, amplitude, n, dtMs, seed)
+      let meta = initChunkMeta(gather.rows, gather.dtMs)
+      let plan = initFirstBreakPlan(float32, params, gather.dtMs, gather.cols)
+      ws.reserve(plan)
+      var picks = newSeq[FirstBreakPick](gather.len)
+      plan.pickInto(gather.data, meta, picks, ws)
+      let before = picks
+      let mask = newSeqWith(gather.len, true)
+      let original = reference(meta, picks, mask)
+      let (trim, fit) = fitBreakLine(meta, picks, mask)
+      for i, p in picks: doAssert sameBits(p, before[i]), "line fitting changed a pick"
+      if amplitude == 0:
+        doAssert not trim.trusted, "noise alone got a line"
+      elif noise == 0.02 and later == 0:
+        doAssert not original.trimmed.trusted, "clean fixture already has a line at 0.5"
+        doAssert trim.trusted and 10 * nearOnset(trim.model, truth, 18) >= 9 * n and
+          sameBits(fit.modelMs, trim.model), "the second fit did not follow the clean sweep"
+        doAssert trim.minConfidence == 0.25, "the clean line has the wrong cutoff"
+      else:
+        var eligible = picks
+        for p in eligible.mitems:
+          if p.confidence >= 0.25: p.confidence = 1
+        let retry = reference(meta, eligible, mask).trimmed
+        doAssert not original.trimmed.trusted and retry.trusted and
+          10 * nearOnset(retry.model, truth, 12) < 9 * n,
+          "fixture must offer a wrong line without the majority check"
+        let label = if later > 0: "sweep with a strong later arrival" else: "noisy sweep"
+        doAssert not trim.trusted, "the second fit accepted the " & label & " without a majority"
+        checkTrim(trim, original.trimmed, label & " kept first trim")
+        checkShot(fit, original.fit, label & " kept first fit")
+        doAssert trim.minConfidence.isNaN
+
+  block trusted_fit_has_precedence:
+    var d = firstBreakRecord(30)
+    let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2)
+    for i in 14..<d.picks.len: d.picks[i].confidence = 0.25
+    let (trim, _) = check(meta, d.picks, d.mask, "first fit with eligible lower-confidence picks")
+    doAssert trim.trusted and trim.used == 14
+
+  block majority_of_masked_traces:
+    var d = firstBreakRecord(28)
+    let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2)
+    for i, p in d.picks.mpairs:
+      p.confidence = if i < 10 or i >= 20: 0.25 else: 0.24
+      d.mask[i] = i < 20
+    let (half, _) = check(meta, d.picks, d.mask, "exactly half of the mask")
+    doAssert not half.trusted
+    d.mask[19] = false
+    let (majority, fit) = fitBreakLine(meta, d.picks, d.mask)
+    doAssert majority.trusted and majority.used == 10 and fit.used == 10,
+      "ten picks at 0.25 should cover a mask of nineteen"
+    for i in 3..<19: d.mask[i] = false
+    let (few, _) = check(meta, d.picks, d.mask, "three available traces")
+    doAssert not few.trusted
+
+  block a_failed_second_fit_keeps_first_diagnostics:
+    var d = firstBreakRecord(40)
+    let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2)
+    for p in d.picks.mitems:
+      p.confidence = 0.25
+      p.timeMs = 400 - p.timeMs
+    let (trim, _) = check(meta, d.picks, d.mask, "second fit has no rising line")
+    doAssert not trim.trusted and trim.used == 0
+
+  block choose_uses_only_confident_lines:
+    var d = soundPicks(28)
+    for p in d.picks.mitems: p.confidence = 0.25
+    d.doubt(0, lineMs(0) - 40, lineMs(0), earlierDb = 10, laterDb = 10)
+    let before = d
+    for prefer in PreferredLine:
+      let choice = d.choose(prefer = prefer)
+      doAssert not choice.laterLine.trusted, "choice used the second fit for the later line"
+      doAssert not choice.earlierLine.trusted, "choice used the second fit for the earlier line"
+      doAssert choice.laterLine.minConfidence.isNaN and choice.earlierLine.minConfidence.isNaN
+      doAssert choice.verdict == lvNoLine and choice.chosen == 0 and sameBits(d, before)
 
   block segments:
     for beyond in [14, 15, 16]:
@@ -376,7 +509,7 @@ proc main*() =
     var d = firstBreakRecord(40)
     let failed = [5]
     let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2, failed = failed)
-    for p in d.picks.mitems: p.confidence = 0.25
+    for p in d.picks.mitems: p.confidence = 0.24
     let (tr, fit) = check(meta, d.picks, d.mask, "no confident pick")
     doAssert not tr.trusted and tr.used == 0 and allNan(fit.modelMs, 40)
     for p in d.picks.mitems: p.confidence = 1.0

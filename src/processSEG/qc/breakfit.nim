@@ -95,6 +95,9 @@ type
                          ## model empty).
     sigmaMs*: float64    ## The robust sigma of the kept picks' residuals; NaN for none.
     rounds*: int         ## Fits made.
+    minConfidence*: float64 = NaN
+      ## The confidence cutoff in `fitBreakLine` or `chooseByLine`. NaN without
+      ## a trusted line or when returned directly by `trimmedModel`.
 
 func median*(xs: openArray[float64]): float64 =
   ## The median of `xs`; NaN when empty. The middle value, or the mean of the

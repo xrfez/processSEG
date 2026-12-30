@@ -94,7 +94,8 @@
 ## linearly from `lowDb` (0) to `highDb` (1), clamped (the func
 ## `confidence`). The same measure
 ## serves every picker, so confidences compare across methods. Noise alone
-## gives about 0 dB, a clear break well above `highDb`.
+## gives about 0 dB. Side lobes of a zero-phase wavelet ahead of the pick
+## can count as noise, so an unsure pick can be right.
 ##
 ## **Earlier onset.** Every picker prefers a strong arrival to a weak one
 ## before it, and the SNR at the strong one is high. So the same picker runs

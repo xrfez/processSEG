@@ -63,24 +63,9 @@ func keepsBend(offs, times, confidence: openArray[float64]; use: openArray[bool]
           if abs(times[i] - fit.modelMs[i]) <= cut2: inc sup2
       result = sup2 >= sup1 + MinSecondPicks and s2 <= BendSigmaShare * s1
 
-proc fitBreakLine*(meta: ChunkMeta; picks: openArray[FirstBreakPick];
-    mask: openArray[bool]): tuple[trimmed: Trimmed; fit: ShotFit] {.gcsafe, raises: [ValueError].} =
-  ## Trims first-break picks in ms against absolute header offsets from `meta`.
-  ## The shot fit uses row live status and spread positions from the source and
-  ## receiver coordinates, with signed offsets, channels or row order as fallbacks.
-  ## Only picks marked by `mask` count. Leave dead and failed rows out of
-  ## `mask`, since the shot fit skips them but the straight-line fit can use them.
-  ## A bend must pass `keepSecond`, or have at least `MinSecondPicks` picks past
-  ## the crossover and that many more confident picks within the trim
-  ## cutoff, with a residual sigma within `BendSigmaShare` of the line's.
-  ## A single segment has `v2 = NaN` and `crossover = Inf`.
-  ## `trimmed.trusted` indicates a fit usable on rows with finite model times.
-  ## Both `trimmed.model` and `fit.modelMs` hold those times, with NaN at
-  ## unsupported rows (`trimmedModel` says which). A record that is not trusted
-  ## has an empty `trimmed.model`, and a `fit` that describes the last successful
-  ## fit, if any, with a NaN `modelMs` for every row. The diagnostics come from
-  ## `fitShot` before the straight-line fallback.
-  ## Raises `ValueError` unless all three inputs have the same row count.
+proc fitBreakLineAt(meta: ChunkMeta; picks: openArray[FirstBreakPick];
+    mask: openArray[bool]; minConfidence: float64):
+    tuple[trimmed: Trimmed; fit: ShotFit] {.gcsafe, raises: [ValueError].} =
   let n = meta.len
   if picks.len != n or mask.len != n:
     raise newException(ValueError, "fitBreakLine: " & $n & " rows, " & $picks.len &
@@ -89,7 +74,8 @@ proc fitBreakLine*(meta: ChunkMeta; picks: openArray[FirstBreakPick];
   for i in 0..<n:
     offs[i] = abs(meta.keys(i).offset)
     times[i] = picks[i].timeMs
-    confidence[i] = if mask[i]: picks[i].confidence else: 0.0
+    # The trim, bend support and shot fit use confidence only to admit a pick.
+    confidence[i] = float64(mask[i] and picks[i].confidence >= minConfidence)
   var candidate = @picks
   var last: ShotFit
   # A rejected restart in trimmedModel can request the first result's mask again.
@@ -122,7 +108,39 @@ proc fitBreakLine*(meta: ChunkMeta; picks: openArray[FirstBreakPick];
   {.cast(gcsafe), cast(raises: [ValueError]).}:
     result.trimmed = trimmedModel(offs, times, confidence, fitMask)
   result.fit = last
-  result.fit.modelMs = if result.trimmed.trusted: result.trimmed.model else: newSeqWith(n, NaN)
+  if result.trimmed.trusted:
+    result.trimmed.minConfidence = minConfidence
+    result.fit.modelMs = result.trimmed.model
+  else:
+    result.fit.modelMs = newSeqWith(n, NaN)
+
+proc fitBreakLine*(meta: ChunkMeta; picks: openArray[FirstBreakPick];
+    mask: openArray[bool]): tuple[trimmed: Trimmed; fit: ShotFit] {.gcsafe, raises: [ValueError].} =
+  ## Trims first-break picks in ms against absolute header offsets from `meta`.
+  ## The shot fit uses row live status and spread positions from the source and
+  ## receiver coordinates, with signed offsets, channels or row order as fallbacks.
+  ## Only picks marked by `mask` count. Leave dead and failed rows out of
+  ## `mask`, since the shot fit skips them but the straight-line fit can use them.
+  ## A bend must pass `keepSecond`, or have at least `MinSecondPicks` picks past
+  ## the crossover and that many more confident picks within the trim
+  ## cutoff, with a residual sigma within `BendSigmaShare` of the line's.
+  ## A single segment has `v2 = NaN` and `crossover = Inf`.
+  ## The first fit uses confidence at or above 0.5. If it gives no trusted
+  ## line, retry at 0.25 and take the retry if it is trusted and keeps more
+  ## than half the rows marked by `mask`. `trimmed.minConfidence` gives the
+  ## returned line's cutoff. Each pick keeps its SNR and confidence.
+  ## `trimmed.trusted` indicates a fit usable on rows with finite model times.
+  ## Both `trimmed.model` and `fit.modelMs` hold those times, with NaN at
+  ## unsupported rows (`trimmedModel` says which). A record that is not trusted
+  ## has an empty `trimmed.model`, and a `fit` that describes the last successful
+  ## fit at 0.5, if any, with a NaN `modelMs` for every row. The diagnostics come
+  ## from `fitShot` before the straight-line fallback.
+  ## Raises `ValueError` unless all three inputs have the same row count.
+  result = fitBreakLineAt(meta, picks, mask, ConfidentPick)
+  if not result.trimmed.trusted:
+    let retry = fitBreakLineAt(meta, picks, mask, 0.25)
+    if retry.trimmed.trusted and retry.trimmed.used > mask.count(true) div 2:
+      result = retry
 
 func isDoubtful(pick, onset: FirstBreakPick): bool {.inline.} =
   # Two different times and no confidence: what `pickInto` gives a pick behind
@@ -155,11 +173,11 @@ proc chooseByLine*(meta: ChunkMeta; picks, earlier: var openArray[FirstBreakPick
   ## `earlier` holds an onset at another time. No other trace is changed, and no
   ## pick moves to a time the picker did not find.
   ##
-  ## `fitBreakLine` fits two lines: one with every doubtful trace on its later
-  ## time, one with every doubtful trace on its earlier time, each with the
-  ## confidence its `snrDb` gives (`confidence(params, snrDb)`). A line is tight
-  ## when it is trusted and its sigma is at most 1.5 times the other's, or 3 ms
-  ## if that is more or the other is not trusted. The verdict is:
+  ## Fit two lines at a minimum confidence of 0.5. One puts every doubtful
+  ## trace on its later time and one puts every doubtful trace on its earlier
+  ## time, each with the confidence its `snrDb` gives (`confidence(params, snrDb)`).
+  ## A line is tight when it is trusted and its sigma is at most 1.5 times the
+  ## other's, or 3 ms if that is more or the other is not trusted. The verdict is:
   ##
   ## - `lvCompeting`: both are tight and support a doubtful trace where they lie
   ##   more than `max(TrimFloorMs, TrimSigmas * sigma)` apart, with the smaller sigma.
@@ -187,7 +205,7 @@ proc chooseByLine*(meta: ChunkMeta; picks, earlier: var openArray[FirstBreakPick
   ## Wrong when noise before the breaks lines up across the traces and only its
   ## line is tight: the noise is then chosen, with confidence.
   ##
-  ## Costs two calls of `fitBreakLine`, and none without a doubtful trace.
+  ## Costs two fits, and none without a doubtful trace.
   ## Raises `ValueError` unless all four inputs have the same row count.
   let n = meta.len
   if picks.len != n or earlier.len != n or mask.len != n:
@@ -207,8 +225,8 @@ proc chooseByLine*(meta: ChunkMeta; picks, earlier: var openArray[FirstBreakPick
       laterPicks[i].confidence = confidence(params, laterPicks[i].snrDb)
       earlierPicks[i].confidence = confidence(params, earlierPicks[i].snrDb)
   if doubtful.len > 0:
-    result.laterLine = fitBreakLine(meta, laterPicks, mask).trimmed
-    result.earlierLine = fitBreakLine(meta, earlierPicks, mask).trimmed
+    result.laterLine = fitBreakLineAt(meta, laterPicks, mask, ConfidentPick).trimmed
+    result.earlierLine = fitBreakLineAt(meta, earlierPicks, mask, ConfidentPick).trimmed
     let earlierTight = isTight(result.earlierLine, result.laterLine)
     result.verdict =
       if earlierTight and isTight(result.laterLine, result.earlierLine) and
