@@ -518,6 +518,29 @@ load ranges were 33.20–35.51, 33.98–34.45 and 34.49–34.64.
 Each cell gives the median of the five run medians and their range. This workload
 includes swapped picks, so the wide comparison can call the five-place check.
 
+### bbreakcycle: wave steps and pick jumps, 1,501 samples per trace
+
+2026-12-30, AMD Ryzen 9 3950X (32 threads), Linux/amd64, Nim 2.4.4, GCC 12.2.0,
+`-d:danger` and `-march=x86-64-v3`. Build from the repository root with
+`nim c -d:danger -d:benchFlags=-d:danger bench/bbreakcycle.nim` and run `bin/bbreakcycle`.
+
+Three runs, each with 15 timed batches after warm-up. The 1-, 5- and 15-minute load
+ranges were 96.31–107.14, 101.33–103.59 and 102.48–103.22. The table
+gives the median of the run medians and their range, in ms per gather.
+
+| Traces | Samples | `checkCycles` | `waveSteps` | `stepJumps` |
+|---:|---|---:|---:|---:|
+| 282 | float32 | 9.27 (5.79–37.91) | 0.87 (0.70–3.73) | 0.003 (0.003–0.010) |
+| 282 | float64 | 7.05 (5.10–8.39) | 1.37 (0.80–3.02) | 0.004 (0.003–0.004) |
+| 4000 | float32 | 83.41 (77.90–104.39) | 40.93 (21.29–107.26) | 0.16 (0.12–1.78) |
+| 4000 | float64 | 104.51 (87.06–113.02) | 68.47 (31.92–84.03) | 0.084 (0.072–1.003) |
+
+The three calls use the same 2 ms gather and reuse their outputs. The model windows
+are 50 ms before and 100 ms from the model time forward. `waveSteps` compares up to
+two later neighbours per row over ±30 ms. `stepJumps` ranks pairs after groups of four
+picks were moved 18 ms. The shared correlation loop accumulates lags in packed
+float64 lanes for both input types.
+
 ### Predictive deconvolution in a pipeline
 
 2026-12-26, AMD Ryzen 9 3950X (32 threads), Linux/amd64, Nim 2.4.4, GCC 12.2.0.

@@ -304,7 +304,8 @@ proc checkCycles*[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
   ## neighbours and a fresh check with five places each side both say so.
   ## Otherwise a candidate is `cvUnsure` (cannot judge). With `reach` of five
   ## or less, one check decides. The wide check supplies the period and all
-  ## other verdicts.
+  ## other verdicts. Two neighbours can step by up to 0.6 of a period and both
+  ## read `cvSame`.
   ##
   ## Fewer than eight usable neighbours give `cvUnsure`. Eight is a heuristic
   ## choice. A run joins consecutive places in `order` with the
@@ -315,12 +316,11 @@ proc checkCycles*[T: SampleType](b: RowBlock[T]; meta: ChunkMeta;
   ## Most picks can be late together, and half a line on another cycle can
   ## escape the check. Where about half the picks are on each cycle, the half named
   ## can be the earlier one. Where the breaks step by nearly the half width of a guided
-  ## search window, its edge cuts the picks and right ones are named. "On another
-  ## cycle" says a pick differs from its neighbours, not that it is the wrong one.
-  ## Where a stronger arrival closes in on the first, right picks can still be
-  ## named, with `pmCoppens` more often than with `pmEnergyRatio`. A real delay
-  ## and a whole lost cycle look the same. Tried on synthetic data and on one
-  ## real record only.
+  ## search window, its edge cuts the picks. Where a stronger arrival closes in on
+  ## the first, picks near the hand-set times can still be named, with `pmCoppens`
+  ## more often than with `pmEnergyRatio`. A real delay and a whole lost cycle look
+  ## the same. On one public vibrator line, the check flagged 27% of sure picks more
+  ## than 12 ms from the hand-set times and 15% of the other sure picks.
   ##
   ## Raises `ValueError` for mismatched row counts, repeated or out-of-range
   ## rows in `order`, or invalid parameters. After a raise `dst` holds no valid

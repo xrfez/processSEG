@@ -306,7 +306,8 @@ Read `dst.verdict[row]` as agreement (`cvSame`), on another cycle than its neigh
 five, “on another cycle” appears only when the wide check and a fresh check with five
 places on either side both say so. An unconfirmed candidate reads “cannot judge”
 (`cvUnsure`). A reach of five or less uses just one check. The wide check
-supplies the period and the other verdicts. Upside down can mean a half-cycle difference
+supplies the period and the other verdicts. Two neighbours can step by up to 0.6 of a
+period and both read `cvSame`. Upside down can mean a half-cycle difference
 or reversed polarity. To see `cvLate`, pass a trusted
 `fitBreakLine` model or your own model in ms. This verdict means the wave agrees within
 0.3 of the stack's period of the pick, and the pick's model residual, less the lag at which
@@ -360,16 +361,66 @@ for order in stationLines(line, point, mask):
 doAssert named == @[27, 25, 23, 21]     # in station order
 ```
 
-Tried on synthetic data and on one real record only.
+On one public vibrator line, the check flagged 27% of sure picks more than 12 ms
+from the hand-set times and 15% of the other sure picks.
 About eight or more picks that jump together can read “cannot judge”, as can jumps
 at the end of a line or beside dead traces. Most picks may be late together, and half a
-line on another cycle can escape the check. “On another cycle” says a pick differs
-from its neighbours, not that it is the wrong one. Where a stronger arrival closes in
-on the first, right picks can still be named, with `pmCoppens` more often than with
-`pmEnergyRatio`. Where about half the picks are on
-each cycle, the half named can be the earlier one. Where the breaks step
-by nearly the half width of a guided search window (`beforeMs`, `afterMs`), the window's edge
-cuts the picks at the step, and right picks are then named.
+line on another cycle can escape the check. “On another cycle” describes a pick's
+agreement with its neighbours. Where a stronger arrival closes in on the first,
+hand-aligned picks can still be named, with `pmCoppens` more often than with
+`pmEnergyRatio`. Where about half the picks are on each cycle, the half named can be the
+earlier one. Where the breaks step by nearly the half width of a guided search window
+(`beforeMs`, `afterMs`), the window's edge cuts the picks at the step.
+
+### Where two neighbours' picks jump and the wave does not
+
+Use `waveSteps` for two marked traces or for a receiver line, shot gather or CMP
+gather. Give the rows in the order you want them compared. Put `-1` at a gap or
+line boundary so pairs stay within each segment. Dead, failed and masked rows
+are skipped. Each row has `places` result slots for later neighbours, with
+`soNone` for unused slots or unavailable model windows.
+
+The windows are cut about each row's model time. `soStep` gives the difference
+in wave arrival times after subtracting each trace's own model time. `soOpposite`
+means the waves fit upside down. `soUnsure` covers weak or ambiguous fits and
+peaks at the search edge. Similar noise can also give a step.
+
+Pass the results to `stepJumps` for a list sorted by decreasing jump magnitude.
+Both picks must meet the confidence threshold. A jump flags the pair and leaves
+the choice of which pick to move to the user. For a positive jump, a viewer can
+offer to move the second pick earlier or the first pick later by the indicated
+amount. A negative jump reverses the offers. With adjacent pairs, a run of picks
+late together shows only at its ends.
+
+```nim
+import parseSEG, processSEG
+import processSEG/qc/breakstep
+
+const dt = 2.0
+const cols = 180
+let modelMs = [140.0, 150.0]
+var keys = [initTraceKeys(), initTraceKeys()]
+var samples = zeros[float32](2, cols)
+let b = rowBlock(samples)
+for r in 0..1:
+  keys[r].t0Ms = 0
+  keys[r].intervalUs = dt * 1000
+  keys[r].status = tsLive
+  b.row(r).addRicker(dt, modelMs[r] + 6.0 * float64(r), 18)
+let counts = [cols, cols]
+let meta = initChunkMeta(rowsOf(keys, counts), dt)
+let picks = [FirstBreakPick(timeMs: 140, confidence: 0.9),
+             FirstBreakPick(timeMs: 176, confidence: 0.9)]
+var steps: seq[WaveStep]
+waveSteps(b, meta, modelMs, [0, 1], [true, true], WaveStepParams(places: 1), steps)
+doAssert steps[0].outcome == soStep and steps[0].stepMs == 6
+var jumps: seq[StepJump]
+stepJumps(picks, modelMs, steps, dst = jumps)
+doAssert jumps.len == 1 and jumps[0].jumpMs == 20
+```
+
+On one public vibrator line, this comparison flagged 61 to 72% of the jumps
+between sure picks. Of the flags, 62 to 86% were jumps by the hand-set times.
 
 ## A refraction fit per shot
 

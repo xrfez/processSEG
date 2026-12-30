@@ -1,30 +1,25 @@
-## Steady-state cycle agreement on a synthetic 400-trace receiver line.
-## Build with `nim c -d:release -d:benchFlags=-d:release bench/bbreakcycle.nim`.
-##
-## Ryzen 9 3950X (32 threads), Linux x86-64-v3, Nim 2.4.4, GCC 12.2.0.
-## 15 timed batches per width. Load averages were 54.39, 59.86 and 59.51.
-## Float32 median 6.04 ms, minimum 5.88 ms.
-## Float64 median 4.50 ms, minimum 4.43 ms.
+## Steady-state cycle agreement, wave steps and jump ranking on a receiver line.
+## Build with `nim c -d:danger -d:benchFlags=-d:danger bench/bbreakcycle.nim`.
 
 import processSEG
+import processSEG/qc/breakstep
 import ../tests/utils/synth
 import ./benchutil
 
 const
-  Rows = 400
-  Cols = 1000
+  Cols = 1501
   Dt = 2.0
 
-proc measure[T: SampleType]() =
-  var samples = zeros[T](Rows, Cols)
+proc measure[T: SampleType](rows: static int) =
+  var samples = zeros[T](rows, Cols)
   let b = rowBlock(samples)
-  var keys: array[Rows, TraceKeys]
-  var counts, order: array[Rows, int]
-  var picks: array[Rows, FirstBreakPick]
-  var model: array[Rows, float64]
-  var mask: array[Rows, bool]
-  for r in 0..<Rows:
-    let onset = 200.0 + r.float64 * Dt
+  var keys: array[rows, TraceKeys]
+  var counts, order: array[rows, int]
+  var picks: array[rows, FirstBreakPick]
+  var model: array[rows, float64]
+  var mask: array[rows, bool]
+  for r in 0..<rows:
+    let onset = 200.0 + float64(r mod 1000) * Dt
     let time = onset + (if r mod 20 < 4: 18.0 else: 0.0)
     b.row(r).addOnset(Dt, onset, 27)
     keys[r] = stationKeys(0, 100 + 20 * r.float64, 0, 0, Dt)
@@ -34,12 +29,23 @@ proc measure[T: SampleType]() =
     model[r] = onset
     mask[r] = true
   let meta = initChunkMeta(rowsOf(keys, counts), Dt)
-  var dst: CycleCheck
-  let run = bench("checkCycles " & $T & " 400x1000", 0):
-    checkCycles(b, meta, picks, model, order, mask, CycleParams(), dst)
-  run.report()
+  let shape = " " & $T & " " & $rows & "x" & $Cols
+  var cycles: CycleCheck
+  var steps: seq[WaveStep]
+  var jumps: seq[StepJump]
+  let cycleRun = bench("checkCycles" & shape, 0):
+    checkCycles(b, meta, picks, model, order, mask, CycleParams(), cycles)
+  cycleRun.report()
+  let waveRun = bench("waveSteps" & shape, 0):
+    waveSteps(b, meta, model, order, mask, WaveStepParams(), steps)
+  waveRun.report()
+  let jumpRun = bench("stepJumps" & shape, 0):
+    stepJumps(picks, model, steps, dst = jumps)
+  jumpRun.report()
 
 when isMainModule:
-  printHeader("Cycle agreement on a receiver line")
-  measure[float32]()
-  measure[float64]()
+  printHeader("Cycle agreement, wave steps and pick jumps on a receiver line")
+  measure[float32](282)
+  measure[float64](282)
+  measure[float32](4000)
+  measure[float64](4000)
