@@ -348,23 +348,19 @@ both PNGs. Each PNG is 270,808 bytes. The display clip of the pictured section i
 
 ### Independent SEG-Y read
 
-Python's standard `struct` read the pictured output without parseSEG. It is
-big-endian Rev 2.1 with format 5 samples, one extended text block and one extra
-240-byte trace header. There are 1,281 traces with consecutive CDP numbers, zero
-offset and delay, and 1,501 samples at 2,000 µs. The sample count 1,501 is in the
-binary header and in each trace header. CDPs 1, 641 and 1281 are at
-(686336.00, 3838084.85), (694256.38, 3839263.68) and (702103.90, 3840858.35) m, the
-mean midpoints of their traces. Their header folds are 1, 71 and 1 (maximum on the
-line 73, at CDP 778). CDP 641 at 300 and 1,000 ms is −0.35651737 and 0.05059414.
+Python's standard `struct` read the stack of the four velocities without parseSEG. It is
+big-endian Rev 1 with format 5 samples, no extended text and one 240-byte header per
+trace. There are 1,281 traces with consecutive CDP numbers, zero offset and delay, and
+1,501 samples at 2,000 µs. CDPs 1, 641 and 1281 are at (686336.00, 3838084.85),
+(694256.38, 3839263.68) and (702103.90, 3840858.35) m. Their header folds are 1, 71 and 1
+(maximum on the line 73, at CDPs 778 and 781). CDP 641 at 300 and 1,000 ms is −0.35651737
+and 0.05059414.
 
-To read the numbers, take the interval and the sample count from binary-header
-offsets 16 and 20; the trace header repeats the count at offset 114. The extended
-text count and the maximum additional trace headers are at file offsets 3504 and
-3506 (zero-based). The first trace starts at 6800. Its stride is `480 + 4 * 1501`.
-Within the trace, unpack CDP and fold at offsets 20 and 32 as `>i` and `>H`. Read X
-and Y at offsets 180 and 184 as `>ii` and divide by the absolute value of the
-negative coordinate scalar at offset 70. The sample at index `j` is `>f` at offset
-`480 + 4*j`.
+To repeat it, take the offsets from `checkRev1` in [the test](../tests/tfieldstack.nim),
+which reads a stack of this layout from its bytes alone.
+
+On 2026-12-30 segyio 1.9.16 and ObsPy 1.5.2 opened the file: 1,281 traces of 1,501 samples,
+the same samples in both. Both refused a Rev 2.1 stack of the same line.
 
 ## Numerical agreement with NumPy and SciPy
 

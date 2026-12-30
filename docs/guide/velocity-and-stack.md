@@ -649,13 +649,14 @@ f.close()
 
 `writeStack(path, res)` defaults to SEG-Y Rev 2.1. It writes a 3,600-byte file header,
 one 3,200-byte extended text record and 480 header bytes per trace, followed by big-endian
-IEEE float32 samples. Programs that read only Rev 0 or 1 require an older revision. The
+IEEE float32 samples. Programs that read only Rev 0 or 1 may refuse it or show wrong traces. The
 Rev 1 example above writes a 3,600-byte file header and 240 header bytes per trace with
 the same sample format. Rev 1 refuses intervals that are fractional or above 65,535 µs
 (for example, 31.25 µs or 70 ms), and traces above 65,535 samples. The writer silently
-rounds coordinates to fit the scaled 32-bit CDP X/Y fields at bytes 181–188. For example,
-512,383.1789 m becomes 512,383.18 m, small map coordinates can retain millimetres, and
-decimal degrees can round to 0.001° steps (19.124057° becomes 19.124°). Rev 2.1 also
+rounds coordinates to fit the scaled 32-bit CDP X/Y fields at bytes 181–188, with one scalar
+for both. For example, an easting of 512,383.1789 m beside a northing of 5,712,345.6789 m
+becomes 512,383.18 m. Where both are below about 2,147,483 m they keep millimetres.
+Decimal degrees can round to 0.001° steps (19.124057° becomes 19.124°). Rev 2.1 also
 stores float64 coordinates in its trace extension. Rev 1 silently clamps CDP numbers
 to the signed 32-bit range (3,000,000,000 becomes 2,147,483,647). For software that reads
 positions from source and receiver fields, see the [field-stack example](field-stack.md#a-line-you-can-make-yourself).

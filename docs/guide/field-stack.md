@@ -215,9 +215,11 @@ The run writes `first.sgy`, a first section in `first.png`, and `first-velocity.
 the semblance of every live trace at three places on the line, trial velocity in m/s
 across and two-way time in ms down. Darker is a larger semblance.
 The program prints `Output SEG-Y Rev 1.` when the sample interval and sample count fit.
+Above 32,767 samples per trace it adds that the reader must take the count as unsigned.
 Otherwise it prints `Output SEG-Y Rev 2.1.`, gives the sample axis and Rev 1 limits, and
-warns that programs reading only Rev 0 or 1 will not open the file. The report locates
-the mean midpoints in CDP X/Y (trace bytes 181–188) with the scalar in bytes 71–72.
+warns that programs reading only Rev 0 or 1 may refuse the file or show wrong traces.
+Positions are the mean midpoints, in CDP X/Y (trace bytes 181–188) with the scalar in
+bytes 71–72. A CDP without traces is written at 0, 0, so leave it out of a map.
 The source and receiver fields are empty.
 
 ![Semblance panels at CDP 281, 778 and 977 of Line 001, velocity in m/s across and two-way time in milliseconds down](../images/line001-velocity.png)

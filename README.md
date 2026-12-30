@@ -19,8 +19,8 @@ reflections; a stack alone proves none. [Repeat it yourself](docs/proof.md#stack
   [surface waves](docs/guide/dip-filter.md), suppress [ringing](docs/guide/deconvolution.md), or
   convert counts to [physical units](docs/guide/calibration.md).
 - **[Pick first breaks](docs/guide/qc.md#first-breaks),** the first arrival on each trace.
-- **Find velocities and stack.** The [field-stack program](docs/guide/field-stack.md) writes SEG-Y
-  Rev 1 when the sample axis fits. Follow the [single steps](docs/guide/velocity-and-stack.md).
+- **Find velocities and stack.** Get a picture and a stack file that older software can open from
+  [one program](docs/guide/field-stack.md), or take [single steps](docs/guide/velocity-and-stack.md).
 - **Work with vibrators,** trucks that shake the ground in place of a blast.
   [Correlate and stack sweeps](docs/guide/vibroseis.md), and measure each vibrator's
   [phase, force and distortion](docs/guide/vibrator-qc.md).
