@@ -518,7 +518,7 @@ load ranges were 33.20–35.51, 33.98–34.45 and 34.49–34.64.
 Each cell gives the median of the five run medians and their range. This workload
 includes swapped picks, so the wide comparison can call the five-place check.
 
-### bbreakcycle: wave steps and pick jumps, 1,501 samples per trace
+### bbreakcycle: wave steps, pick jumps and carried picks, 1,501 samples per trace
 
 2026-12-30, AMD Ryzen 9 3950X (32 threads), Linux/amd64, Nim 2.4.4, GCC 12.2.0,
 `-d:danger` and `-march=x86-64-v3`. Build from the repository root with
@@ -540,6 +540,22 @@ are 50 ms before and 100 ms from the model time forward. `waveSteps` compares up
 two later neighbours per row over ±30 ms. `stepJumps` ranks pairs after groups of four
 picks were moved 18 ms. The shared correlation loop accumulates lags in packed
 float64 lanes for both input types.
+
+The carried-pick rows use one pick at the centre, model steps from the same
+gather and reused output buffers. The 201-row gather carries to 100 traces
+on each side. The 4,000-row gather carries to every row. Both use 1,501 samples
+per trace, 2 ms sampling, and the same build command above.
+
+Three runs with 15 timed batches each gave these medians and ranges in ms per gather.
+The 1-, 5- and 15-minute load ranges at the run boundaries were
+104.52–112.61, 108.99–110.67, 97.38–98.02.
+
+| Traces | Sample type | `carryPicks` (ms) |
+|---:|---|---:|
+| 201 | float32 | 0.055 (0.054–0.056) |
+| 201 | float64 | 0.061 (0.057–0.086) |
+| 4,000 | float32 | 9.138 (2.159–15.220) |
+| 4,000 | float64 | 2.181 (1.661–2.198) |
 
 ### Predictive deconvolution in a pipeline
 
