@@ -195,6 +195,112 @@ when its confidence is at least 0.5.
 Accuracy on the remaining records, polarity, physical amplitude and results on
 other surveys remain unverified.
 
+## Stacking Line 001
+
+[Build linestack](../examples/README.md#stack-a-2d-land-line) in release mode and
+[extract the verified Line 001 archive](#reproduce-the-run). Run the automatic
+velocity scan from the checkout root:
+
+```sh
+line=exampleFiles/line001
+./bin/linestack "$line/Line_001.sgy" "$line/Line_001.SPS" "$line/Line_001.RPS" \
+  "$line/Line_001.XPS" "$line/stack-auto"
+```
+
+For the picture below, save these two lines as `exampleFiles/line001/velocities.csv`:
+
+```csv
+cdp,tMs,vrms
+1,0,2200
+```
+
+```sh
+./bin/linestack "$line/Line_001.sgy" "$line/Line_001.SPS" "$line/Line_001.RPS" \
+  "$line/Line_001.XPS" "$line/stack" "$line/velocities.csv"
+```
+
+Use the equivalent [PowerShell command](../examples/README.md#stack-a-2d-land-line)
+on Windows and append the CSV path. For the statics and gain comparisons below,
+use the three rows from the automatic run's velocity table in the CSV and append
+`--no-statics` or `--no-gain`. Give each run its own output prefix.
+
+![Grayscale Line 001 stack with CDP across and two-way time in milliseconds down](images/line001-stack.png)
+
+The constant-velocity section has several nearly horizontal, slightly undulating bands
+between about 650 and 1,000 ms, including a band near 750 ms across roughly CDPs 500–900.
+These are reflection candidates. The stack alone cannot distinguish primaries from other
+coherent energy. The strongest shallow bands and the steep events at the ends need particular
+care. The tapered footprint follows the acquisition and the mute. Horizon identification
+and positioning would require further evidence, such as well ties and migration.
+
+Both runs read 251 shots, one shot at a time. SPS supplied geometry for all 70,782
+seismic traces. It supplied a different source-point number from the input header on all
+of them. The 502 negative-channel auxiliary traces were excluded. The binning projects
+midpoints onto a straight line at azimuth 81.514° with 12.506 m bins. The SPS files leave
+the grid unit unstated. The run assumes metres. The top mute used first-break picks and
+left 11,090 live traces without a confident pick unmuted. Elevation statics used the
+median of the trace-by-trace mean station elevations (47 m) and a replacement velocity of
+2,000 m/s. The NMO stretch limit was 30% with a 20 ms taper. There were no decode failures
+or traces flagged as dead, constant or non-finite.
+
+Automatic RMS velocities came from bracketed maxima of semblance panels on three
+CMP gathers of 71, 71 and 73 traces.
+
+| CDP | Time (ms) | RMS velocity (m/s) | Semblance |
+|---:|---:|---:|---:|
+| 281 | 1026.3 | 1329 | 0.148 |
+| 429 | 1186.4 | 1364 | 0.131 |
+| 977 | 679.8 | 1278 | 0.149 |
+
+Each panel yielded one usable peak. Those low scores and low velocities may be tracking
+surface energy. The estimated field produced an inferior deeper section here. The
+2,200 m/s constant was an explicit comparison value, and its higher score and more
+continuous bands make it the section shown above. This comparison has no independent
+velocity control. Under the stretch mute the automatic field contributed 50,956 traces
+in 1,199 bins, and the constant contributed all 70,782 in 1,281 bins.
+With Nim 2.4.4 in release mode on Linux x86-64 (AMD Ryzen 9 3950X), the automatic
+run took 8.812 s and peaked at 145,096 KiB RSS. The constant run took 9.152 s
+and peaked at 143,212 KiB. Both measurements include writing SEG-Y and PNG.
+The Windows x64 build under Wine produced the same PNG for the constant run.
+Its SEG-Y had the same ordinary CDP, centre, fold and sample axis headers.
+The largest sample difference was 4.8 × 10⁻⁷.
+
+The table uses zero-lag normalized dot products of successive stacked traces across CDPs
+300–1000, summed over the indicated time window before normalization. It measures lateral
+continuity and includes coherent noise. Changing velocity also changes the fold used in
+the score. Each toggle used the same automatic velocity CSV.
+
+| Section | 160–420 ms correlation | 650–1350 ms correlation | RMS ratio, 1200–2200 ms to 160–420 ms |
+|---|---:|---:|---:|
+| Automatic, statics and gain | 0.461 | 0.101 | 0.306 |
+| Automatic, statics disabled | 0.445 | 0.100 | 0.307 |
+| Constant 2,200 m/s, statics and gain | 0.147 | 0.505 | 0.304 |
+| Automatic, gain disabled | 0.125 | −0.025 | 0.036 |
+
+Keep the 500 ms RMS AGC for this display because it brings up the later weak events.
+It also brings up noise and changes amplitude ratios. On the automatic stack the elevation
+correction improved the shallow correlation slightly and barely changed the deeper one.
+This run does not validate a near-surface model or residual statics.
+
+### Independent SEG-Y read
+
+Python's standard `struct` read both outputs without parseSEG. They are big-endian
+Rev 2.1 with format 5 samples, one extended text block and one extra 240-byte trace header.
+There are 1,281 traces with consecutive CDP numbers, zero offset and delay, and 1,501
+samples at 2,000 µs. CDPs 1, 641 and 1281 are at
+(686307.82, 3838290.24), (694224.11, 3839471.30) and (702140.39, 3840652.35) m.
+Their header folds in the pictured stack are 1, 71 and 1 (maximum on the line 73).
+The pictured CDP 641 at 300 and 1,000 ms is −0.34217709 and 0.04483844.
+The automatic CDP 641 has fold 51 and samples −0.09763812 and −0.32759592.
+
+To read the numbers, take the interval and count from binary-header offsets 16 and 20
+and the extended text count and maximum additional trace headers from file offsets
+3504 and 3506 (zero-based). The first trace here starts at 6800. Its stride is
+`480 + 4 * 1501`. Within the trace, unpack CDP and fold at offsets 20 and 32
+as `>i` and `>H`. Read X and Y at offsets 180 and 184 as `>ii` and divide by
+the absolute value of the negative coordinate scalar at offset 70. The sample at
+index `j` is `>f` at offset `480 + 4*j`.
+
 ## Numerical agreement with NumPy and SciPy
 
 Two 512-sample synthetic records, at 2 ms and 1 ms, each contain seeded noise and two
