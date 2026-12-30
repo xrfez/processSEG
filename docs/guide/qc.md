@@ -83,10 +83,60 @@ A `FirstBreakPlan` picks every live row: an optional minimum-phase band-pass
 or one guided by a linear moveout (`guideVelocity`, `guideT0Ms`, `beforeMs`,
 `afterMs`). Each pick has a time (on the meta's time axis), the block's column it is on
 and a confidence from 0 to 1, mapped from the SNR around the pick (`lowDb` .. `highDb`), and
-0 when an earlier onset stands before it (below). A guided window has to open one and a half
-`windowMs` before the arrival for every picker to find that onset, so `beforeMs` needs that
-much plus the guide's error.
-The input samples are not changed: the workspace holds the filtered copy.
+0 when an earlier onset stands before it (below). The default, `pmAuto`, selects `pmStaLta`
+with no velocity guide, including when you give only a fixed search window. With a velocity
+guide it selects `pmEnergyRatio`. Set `pickMethod` to choose a picker yourself, and read
+`plan.params.pickMethod` to see what a compiled plan uses. The workspace holds the filtered copy.
+
+### Pick a record without a velocity
+
+Pick the whole record with STA/LTA. Fit the two-segment arrival line with `fitShot`, which
+uses live picks with confidence at least 0.5 by default. Pick again within 60 ms of the
+line on each trace. The second window is fixed about zero, so subtract the line's predicted
+time from each row's `t0Ms` when picking and add it back to the result.
+
+```nim
+import std/math
+import parseSEG, processSEG
+
+proc pickTwoRounds(samples: Tensor[float32]; meta: ChunkMeta; picks: var seq[FirstBreakPick];
+    fit: var ShotFit; ws: var Workspace) =
+  let rows = rowBlock(samples)
+  let first = initFirstBreakPlan(float32, FirstBreakParams(), meta.dtMs, rows.cols)
+  ws.reserve(first.workspaceSize)
+  picks.setLen(meta.len)
+  first.pickInto(rows, meta, picks, ws)
+  fitShot(meta, picks, ShotFitParams(), fit)
+  if fit.v1 > 0 and fit.v1 < Inf:
+    let window = FirstBreakParams(searchStartMs: -60, searchEndMs: 60)
+    let second = initFirstBreakPlan(float32, window, meta.dtMs, rows.cols)
+    ws.reserve(second.workspaceSize)
+    for r, modelMs in fit.modelMs:
+      let t0Ms = meta.sampleTimeMs(r, 0) - modelMs
+      if abs(t0Ms) < Inf:
+        picks[r] = second.pick(rows.row(r, meta.liveSamples(r, rows.cols)), ws, t0Ms = t0Ms)
+        picks[r].timeMs += modelMs
+```
+
+The first picks stand when the fit has no finite positive velocity or a row has no usable
+model time. If the line misses a branch of the arrival or follows a later one, use the
+first picks there and inspect the record. Check the overlay and `fit.residualMs` across
+the offset range before trusting the line. Confidence measures the local SNR and is set
+to zero when an earlier onset was found. A coherent later arrival can still pick with high
+confidence. On [Line 001](../proof.md#first-breaks-by-eye), STA/LTA alone was right on
+89.8 % of the hand-checked traces. Two rounds reached 92.5 %, with 3.8 % wrong and sure.
+
+### Pick beside a velocity you know
+
+Set `guideVelocity` in offset units per second and `guideT0Ms` in ms at zero offset. The
+default window opens 50 ms before the guide and closes 100 ms after it. Leave room for
+the guide's error plus one and a half `windowMs` before the arrival so the picker can
+find an earlier onset. A straight line cannot follow a bent arrival.
+On Line 001, a 2,400 m/s guide starting at 100 ms improved energy ratio picks from 51.5 %
+to 74.1 % right. Starting at 0 ms gave 32.2 %, and 2,000 m/s from 60 ms gave 45.4 %.
+Even the best straight lines missed the arrival by 83–102 ms somewhere on each checked
+record. A fixed 50–1,500 ms window gave energy ratio 62.2 % right. Without a reliable
+velocity, start with the two rounds above.
 
 ```nim
 import std/[math, random]
@@ -254,8 +304,8 @@ offset the band-passed picks therefore lag a few samples more at the far traces:
 for geometry QC, a bias for a velocity read from their slope. Filter only when the noise
 needs it, and compare picks of like SNR.
 
-**A weak first swing: keep `pmEnergyRatio`.** Where a weak first swing is followed half a
-period later by a strong one, `pmCoppens` can take the strong swing as the noise grows, and
+**A weak first swing in a narrow guided window: keep `pmEnergyRatio`.** Where a weak first swing
+is followed half a period later by a strong one, `pmCoppens` can take the strong swing, and
 `pmStaLta` with a `windowMs` of 40 nearly always does, late by about half a period. Those
 picks can look steadier from trace to trace than the energy ratio's; steadiness does not
 show that a pick is on the first movement. Share of synthetic traces picked on the strong
@@ -509,8 +559,8 @@ Use `fitBreakLine(meta, picks, mask)` to fit one record's first breaks in ms
 against absolute header offsets. The mask selects the traces whose picks can
 influence the fit. Exclude dead and failed rows. A doubtful pick has confidence 0
 and does not count: call `chooseByLine` first ([First breaks](#first-breaks)).
-The result gives the trimmed picks and the fitted line. Use `trimmed.trusted` to check for a usable
-model, and require a finite model time at each row before using it. The time is NaN at offsets
+The result gives the trimmed picks and the fitted line. `trimmed.trusted` concerns the picks the
+fit kept. Require a finite model time at each row before using it. The time is NaN at offsets
 before the first pick the line kept, and in 500 m bands where it dropped most confident picks: a
 slow layer near the shot whose picks the line does not hold gets no time, not a guess. Search a row
 without a time as if there were no line, without the window beside it. Between and beyond the picks

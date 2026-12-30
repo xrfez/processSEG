@@ -11,6 +11,7 @@ time, from an interactive viewer or a batch job.
 - Reuse scratch memory between calls and use a persistent process pool when you want to
   distribute traces across cores.
 - Measure geometry, first breaks, amplitudes and vibrator signals with evidence for each result.
+  Pick first breaks with STA/LTA without a velocity guide, then pick again beside a shot fit.
   Compare paired station positions for a feet/metres mismatch or a common shift.
   Use finite `fitBreakLine` model times to guide first-break picks at supported rows.
   Use `checkCycles` to compare picks with their neighbours. Above a reach of five,
