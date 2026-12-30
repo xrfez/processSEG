@@ -9,8 +9,8 @@ calls. To work in physical units, put `calibrateOp` first in the flow
 ([calibration.md](calibration.md#in-a-pipeline)).
 Use `plan.amplitudeUnits` to label the output axis. AGC, normalization and whitening
 set the level and give `paRelative`, as does a scale, gain, clip, gain curve or
-deconvolution after calibration.
-Other flows report `paCalibrated` or `paRecorded` according to their calibration steps.
+deconvolution of calibrated amplitudes. Other flows report `paCalibrated` or `paRecorded`
+according to their calibration steps.
 
 ## Build, compile, apply
 

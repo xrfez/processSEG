@@ -6,7 +6,8 @@ time, from an interactive viewer or a batch job.
 
 - Run a compiled flow in place or keep the raw samples in a separate buffer. A plan gives you
   the sample margin needed to filter a zoom window and reports relative amplitudes after AGC,
-  normalization, whitening or a gain on calibrated amplitudes.
+  normalization, whitening or a scale, gain, clip, gain curve or deconvolution of calibrated
+  amplitudes.
 - Reuse scratch memory between calls and use a persistent process pool when you want to
   distribute traces across cores.
 - Measure geometry, first breaks, amplitudes and vibrator signals with evidence for each result.

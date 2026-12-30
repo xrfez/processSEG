@@ -550,8 +550,8 @@ For the viewer:
   included (bench/README, "Calibration").
 - **Labels**: Use `plan.amplitudeUnits` for the amplitude axis, for input in recorded values.
   It gives `paRelative` after AGC, normalization or whitening sets the level, or after a
-  scale, gain, clip, gain curve or deconvolution of calibrated amplitudes. Other flows give `paCalibrated` or `paRecorded` according to their calibration
-  steps. For calibrated output,
+  scale, gain, clip, gain curve or deconvolution of calibrated amplitudes. Other flows give
+  `paCalibrated` or `paRecorded` according to their calibration steps. For calibrated output,
   `initCalibrationPlan(flow[0].calibration).resolveInto(meta, rows)` gives each row
   its unit (V, m/s, m/s², Pa or recorded), its factor, where each factor came from, and the
   counts of unresolved rows, conflicts and sensor-type mismatches to warn about. It touches
@@ -1209,7 +1209,8 @@ measurements. A `minValue` of 0.7 still lets noise in; set it above the measured
 4. Edit a `Pipeline` and `compile` it, once per sample interval and row width in the
    cache. To show physical units, fill each raw cache entry's `FileScale` column once
    (`fileScalesInto`), pass it to its metas (`chunkMeta(c, scales = ...)`), put
-   `calibrateOp(cal)` first, and label rows from `resolveInto` ("Physical units").
+   `calibrateOp(cal)` first, and label the axis from `plan.amplitudeUnits`, and rows from
+   `resolveInto` when it is `paCalibrated` ("Physical units").
 5. Create one `ProcessPool` at start-up (`newProcessPool(workers)`), then
    `pool.apply(plan, raw, processed, meta)` into a processed buffer allocated once per
    cached chunk, tag the result with `plan.generation`, and draw. (Or call `plan.apply` from your own threads,
