@@ -396,87 +396,72 @@ python3.11 -m venv .scratch/yardstick-venv &&
 
 ## Larger-than-memory stack
 
-The synthetic check writes 3,072 traces of 2,048 float32
-samples to one SEG-Y, 26,647,184 bytes on disk. With 1, 3 and 8 workers,
-`bruteStack` uses 16 traces per chunk and adds less than 6 MiB of RSS above the
-post-open baseline. The check also bounds the added peak by `bruteStackMemory`
-plus 2 MiB for the allocator, worker stacks and RSS accounting. On Linux it
-resets the high-water mark via `/proc/self/clear_refs` before each call and uses
-`VmRSS` and `VmHWM` from `/proc/self/status`. Windows leaves the RSS assertion
-out because it uses a different process counter. AddressSanitizer leaves it
-out because the sanitizer adds allocations and retains freed blocks.
-[Synthetic regression test](../tests/tbigfile.nim)
+To plan a job on a file read with `OpenOptions(access: faUnmapped)`:
 
-The baseline includes the keyed trace index and pages held by the unmapped
-reader's cache at open. The 6 MiB is a budget for additional RSS during
-`bruteStack`. The whole-file reference reads all samples into a tensor and
-applies datum statics, a Butterworth band-pass, RMS AGC and cubic NMO with a
-stretch mute before adding traces in file order. Its float32 sample bits and
-sample folds agree with all three worker counts and with two files accumulated
-in order through `bruteStackInto`.
+- **Memory:** 24 bytes a trace, or 208 when opened with `keys = true`, plus 80 MiB a file
+  for parseSEG's read cache (64 MiB kept, up to 16 MiB read ahead), plus 0.03% of the file's
+  size for the cache's block list, plus `bruteStackMemory(...)`.
+- **For a container, add up to 0.2% of the file's size** for page tables. They are not part of
+  a process's resident size, but a cgroup limit counts them.
+- **Address space:** the file's size, plus the memory above, plus room for thread stacks and
+  the allocator. An address limit (`ulimit -v`, `prlimit --as`) below the file's size stops
+  the open with `OSError: cannot reserve ... bytes of memory`.
 
-| Worker threads | Added peak RSS (KiB) | `bruteStackMemory` (KiB, rounded up) |
-|---:|---:|---:|
-| 1 | 1,572 | 2,593 |
-| 3 | 1,304 | 7,009 |
-| 8 | 2,968 | 18,050 |
+For 400 GB, 94 million traces of 1,001 float32 samples, stacked by 8 workers into 500,000 bins:
 
-The Linux debug run took 7.11 seconds including generation, the whole-file
-reference and the multi-file check. Its RSS baseline before the first call
-was 35,260 KiB. The same test passed with the process pinned to two logical
-CPUs, taking 10.08 seconds.
+| | Without stored keys | With stored keys |
+|---|---:|---:|
+| File index | 2.3 GB | 19.6 GB |
+| Read cache and its block list | 0.2 GB | 0.2 GB |
+| `bruteStackMemory` (8,008 bytes a bin) | 4.1 GB | 4.1 GB |
+| Page tables | 0.8 GB | 0.8 GB |
+| **Total** | **7.4 GB** | **24.7 GB** |
 
-On the two half-files, the progress callback declines at trace 768 out of 1,536
-with 1 and 8 workers. The observed return times were 0.175 ms and 6.479 ms.
-The test allows 2 seconds from the request to catching
-`SegCancelledError`. Linux also checks that the process returns to its original
-thread count. The file is closed and deleted. On Windows the test asks for an
-exclusive read open before deletion to check that shared handles were released.
-Cancellation can wait for a transform already running to finish its chunk, and
-also depends on I/O completion and scheduling. On a stalled filesystem,
-parseSEG can return from its close timeout while a worker blocked in a read
-still holds the file.
+So a 16 GB machine takes this job only when the file is opened without stored keys. A million
+bins would add another 4 GB.
 
-```sh
-XDG_CACHE_HOME="$PWD/.nimcache" nim c -r --hints:off --warnings:off tests/tester.nim tbigfile
-taskset -c 0,1 bin/alltests tbigfile
-```
+### Measured on 20 million traces
 
-### Large file and the process limit
+[`bbigfile`](../bench/README.md#seg-y-larger-than-memory) stacks 20,000,000 traces of 256
+samples, a 30,080,006,800-byte SEG-Y, into eight bins without stored keys. The planned column
+is the memory formula above, without the container's share.
 
-The benchmark writes 65,060 traces of 16,384 samples, or 4,295,007,760 bytes
-on disk. With a 1 GiB address-space limit from `prlimit --as`, it fails in
-parseSEG's `openReadCache` before stacking, with `OSError: cannot reserve
-4295032832 bytes of memory`. Even when
-`OpenOptions(access: faUnmapped)` uses positional reads, parseSEG reserves a
-file-sized virtual range for its cache. RSS can stay substantially below that
-reservation. A cgroup memory limit can impose a kernel-enforced memory cap
-including charged file-cache pages. This machine exposes a read-only cgroup
-filesystem. [Benchmark commands](../bench/README.md#seg-y-larger-than-4-gib)
-
-The throughput runs used a 6 GiB address-space cap, and a parent process
-sampled the child's RSS high-water mark every 100 ms with a 1 GiB stop
-threshold. The highest recorded process RSS was 168,704 KiB. The watchdog can
-react only after a breach. The test machine ran Linux
-7.3.10 on an AMD Ryzen 9 3950X with 16 cores, 32 logical CPUs and 31 GiB of
-RAM. The build used Nim 2.4.4, GCC 12.2.0, `-d:release` and x86-64-v3.
-
-| Workers | Index open (s) | Open and stack (s) | Input MB/s | Process peak RSS (KiB) | Stack added RSS (KiB) | Stack estimate (KiB) | Load (1, 5, 15 min) |
+| Workers | Open (s) | First progress (s) | Total (s) | Peak resident (KiB) | Planned (KiB) | Page tables (KiB) | Load (1, 5, 15 min) |
 |---:|---:|---:|---:|---:|---:|---:|---|
-| 1 | 4.619 | 39.979 | 107.43 | 100,364 | 20,744 | 13,569 | 87.50, 92.75, 90.46 |
-| 4 | 5.545 | 25.878 | 165.97 | 119,276 | 39,712 | 45,057 | 83.10, 90.71, 89.85 |
-| 8 | 11.747 | 33.752 | 127.25 | 132,180 | 52,512 | 87,042 | 90.96, 91.90, 90.27 |
-| 16 | 6.152 | 16.337 | 262.89 | 168,704 | 89,100 | 171,011 | 109.01, 96.51, 91.88 |
+| 1 | 57.7 | 57.8 | 213.0 | 561,224 | 565,360 | 8,380 | 69.38, 69.03, 70.10 |
+| 4 | 53.6 | 53.6 | 153.1 | 558,136 | 569,014 | 54,252 | 71.69, 67.60, 68.96 |
+| 8 | 63.2 | 63.3 | 155.4 | 559,056 | 573,886 | 58,468 | 72.51, 69.60, 70.53 |
+| 16 | 62.8 | 62.8 | 149.4 | 558,920 | 583,886 | 58,556 | 77.04, 68.26, 68.79 |
 
-At one worker the added peak RSS exceeded the estimate by 7,175 KiB.
-`bruteStackMemory` models the stack, prefetch ring and worker storage. Process
-RSS also reflects the reader's cache as pages are loaded and evicted.
+Each row is one pass on a busy machine (AMD Ryzen 9 3950X, 32 logical CPUs, 31 GiB of RAM,
+Linux 7.3.10, Nim 2.4.4, `-d:release`), so the times show the order of size and not a rate. No
+run used swap. The file has no fixed-length flag (binary header bytes 3503-3504), so the open
+walks every trace header. With traces this short, that reads the whole file once before the
+stack reads it again. parseSEG indexes a file with the flag from its size.
 
-These are single passes on a busy host with the OS page cache left in place.
-Performance on cold or slow disks and network folders remains unmeasured.
+With 8 workers and `prlimit --as` at 32 GiB, the same stack finished with 30,149,092 KiB of
+address space at its peak, 774,085 KiB more than the file. At 28 GiB, less than the file, the open
+failed.
 
-At survey scale, the file's keyed trace index adds another cost before the
-stack. At roughly 208 bytes per trace, 400 GB of SEG-Y with 1,001 float32 samples
-and a 240-byte header per trace needs about 19.6 GB for the index alone. At a
-16 GB machine budget, file partitioning and the number of keyed traces held at
-once matter separately from the stack's chunk size.
+The [regression test](../tests/tbigfile.nim) keeps the whole process under 104 MiB while it
+stacks a file four times that size, without stored keys and with 1, 3 and 8 workers. A run
+with stored keys may use 184 bytes a trace more. Every result has the same sample bits as a
+stack of the file held in memory.
+
+### Cancel
+
+Pass a `progress` callback to both calls and return false to stop. `openSeismic` asks while it
+walks the headers, and `bruteStack` asks after each chunk. Both raise `SegCancelledError`. The
+test stops an open, and stops a stack at its first report and halfway with 1 and 8 workers. It
+allows 2 seconds from the request to the exception. A worker finishes the chunk it is on
+first, so a read that hangs delays the stop.
+
+### Not shown
+
+- A cold or slow disk, and a network share.
+- Memory on Windows. The test checks the sample bits and the cancel there, not the budget.
+- A limit on memory in use, as a container sets it. The test machine does not allow one to be
+  set, so the runs above only had a limit on address space.
+- A mapped file, which is what plain `openSeismic(path)` gives on a local disk. The system's
+  page cache then takes the place of the 80 MiB, and resident size includes its pages.
+- A survey-size file with stored keys, and a stack of many bins.

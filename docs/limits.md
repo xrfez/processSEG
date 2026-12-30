@@ -68,10 +68,12 @@
 Open with `openSeismic(path)` to let the decode workers read header keys in chunks.
 The parseSEG index takes 24 bytes per trace, or 208 bytes with `keys = true`.
 For a 400 GB survey of 94 million traces, that is about 2.3 GB or 19.6 GB respectively,
-before stack buffers and parseSEG's 64 MiB read cache per unmapped file.
+before stack buffers and parseSEG's read cache, up to 80 MiB per unmapped file.
 `bruteStackMemory` estimates the stack and its working buffers, including the key
 buffers shared with the caller.
-Without stored keys the stack starts before all headers are read, so a second sample
+[Larger-than-memory stack](proof.md#larger-than-memory-stack) adds these up for a job, with what
+a container's memory limit counts besides.
+Without stored keys the stack starts before it has read all keys, so a second sample
 interval or a selection outside the binning is refused during or after the work.
 
 An address-space limit such as `ulimit -v` must allow the file's full size, even with
