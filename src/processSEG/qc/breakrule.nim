@@ -128,7 +128,11 @@ type
       ## only when `offsetAbs` has one entry per trace. Traces beyond it are counted separately
       ## and never judged. NaN gives no limit
     firstMs*, firstConf*: seq[float64]
-      ## the first (unguided) pass's pick and confidence per trace; empty: none
+      ## the first (unguided) pass's pick and confidence per trace; empty: none. Two pickers can
+      ## differ by a constant (one at the onset, one near the peak): take it off before the call,
+      ## as the median of first minus guided over the traces where both have confidence 0.5 or
+      ## more, within one record. With few such pairs, leave the times as they are. Never take
+      ## it against a given model: that would hide the model's own error.
     ownSigmaMs*: float64 = NaN
       ## `misfitSigmaMs` from `applyRule` over the record's own fit with `guideWindowMs` set to
       ## the first pass's half-window. This scatter sets the limits for any model. NaN uses the
