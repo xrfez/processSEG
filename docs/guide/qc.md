@@ -673,7 +673,8 @@ on that arrival, and nothing in the result says so:
 - The share of traces kept does not tell: its median is 0.83 for right and for wrong lines. The
   majority only keeps out lines through noise.
 
-A line at 0.5 can lie on such an arrival too: 163 of 1,728 fits. Check the line on the overlay.
+A line at 0.5 can lie on such an arrival too: 163 of 1,728 fits with STA/LTA, 278 of 864 with
+the energy ratio. Check the line on the overlay.
 Display each pick with its original confidence and SNR. The second fit is only in `fitBreakLine`.
 `chooseByLine` uses 0.5 and the two-round workflow above uses `fitShot`.
 

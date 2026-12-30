@@ -985,12 +985,9 @@ processSEG's QC modules score this automatically (experimental for land data):
   out unless the user says that the records are clean. Then pass 0.25, the measured value: where
   0.5 gives no trusted line, a second fit from 0.25 is taken if it is trusted and keeps more than
   half the masked traces. Do not pass it for records that may hold a later arrival stronger than
-  the first. The second line can lie on that arrival, and the share of traces it keeps does not
-  tell (median 0.83 for right and for wrong lines). The majority only keeps out lines through
-  noise. On short synthetic spreads with such an arrival, 529 of the 1,565 STA/LTA fits without
-  a line at 0.5 got one on the reflection. A second look within 60 ms of the lines then raised the
-  wrong and sure picks from 7,290 to 13,724 of 48,384. A line at 0.5 can lie there too (163 of
-  1,728 fits). So a line at 0.25 can guide a second pick only on records known to be clean.
+  the first: the second line can lie on that arrival, and nothing in the result says so
+  ([measured](guide/qc.md#a-trimmed-model-of-the-picks)). A line at 0.5 can lie there too, more
+  rarely. So a line at 0.25 can guide a second pick only on records known to be clean.
   A `retryFrom` that is NaN, 0 or less, or above 0.5 raises `ValueError`.
   Show `trimmed.minConfidence` as the cutoff of the line: 0.5, or the `retryFrom` you passed. When
   it is NaN there is no trusted line. Keep displaying each pick's own time, SNR and confidence.

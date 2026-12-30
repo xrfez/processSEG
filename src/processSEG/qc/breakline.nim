@@ -136,9 +136,7 @@ proc fitBreakLine*(meta: ChunkMeta; picks: openArray[FirstBreakPick];
   ##
   ## The second line can lie on a later arrival stronger than the first. The
   ## share of rows it keeps does not tell: keeping more than half only rules out
-  ## lines through noise. In 1,728 STA/LTA fits of short synthetic spreads with
-  ## such an arrival, 163 lines from 0.5 lay on it, and 692 with a second fit
-  ## from 0.25.
+  ## lines through noise. A line from 0.5 can lie there too, more rarely.
   ## `trimmed.minConfidence` gives the returned line's cutoff. Each pick keeps
   ## its SNR and confidence.
   ##
