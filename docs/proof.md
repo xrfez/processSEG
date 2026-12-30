@@ -415,11 +415,12 @@ had no memory limit. The estimated resident column uses the sum below and exclud
 | 8 | 63.2 | 63.3 | 155.4 | 559,056 | 573,886 | 58,468 | 72.51, 69.60, 70.53 |
 | 16 | 62.8 | 62.8 | 149.4 | 558,920 | 583,886 | 58,556 | 77.04, 68.26, 68.79 |
 
-Each row is one pass on a busy machine (AMD Ryzen 9 3950X, 32 logical CPUs, 31 GiB of RAM,
-Linux 7.3.10, Nim 2.4.4, `-d:release`). No run used swap. The file has no fixed-length flag
-(binary header bytes 3503-3504), so the open walks every trace header. With traces this short,
-that reads the whole file once before the stack reads it again. For an eligible Rev 1 file with
-the flag set, parseSEG can build the index from the file size after checking sampled trace headers.
+Each row is one pass on a busy machine (AMD Ryzen 9 3950X, 32 logical CPUs, 31 GiB of RAM, Linux
+7.3.10, Nim 2.4.4, `-d:release`), so the times show the order of size and not a rate. No run used
+swap. The file has no fixed-length flag (binary header bytes 3503-3504), so the open walks every
+trace header. With traces this short, that reads the whole file once before the stack reads it
+again. For an eligible Rev 1 file with the flag set, parseSEG can build the index from the file
+size after checking sampled trace headers.
 
 Page tables reached about 58 MiB on the 30 GB file (0.2% of the file). A container counts them
 toward its memory limit. No run used a container memory limit.
@@ -462,6 +463,7 @@ without stored keys is below 16 GB. Try the job on your file before relying on e
   worker's chunk alongside cached blocks.
 - A local file mapped by plain `openSeismic(path)`. Resident memory includes the mapped pages
   as they are brought into memory.
+- Traces longer than 256 samples, and flows with long filters.
 - A container memory limit, which also counts page tables.
 - Memory on Windows. The test checks sample bits and cancellation there.
 - Several files or views open at once.

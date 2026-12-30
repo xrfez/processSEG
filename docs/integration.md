@@ -1170,8 +1170,9 @@ trace's first and last non-zero samples, so muted zeros do not count.
   then includes one copy of the list and, with corrections, its trace-to-correction
   lookup table. The caller owns the corrections. For a range, use `listedTraces = 0`.
   The estimate includes the reusable key buffers for chunks read without stored keys.
-  See [Larger-than-memory stack](proof.md#larger-than-memory-stack) for measured memory use
-  and a worked estimate that includes the file index and reader.
+  Add 24 bytes per trace for the file index (208 with stored keys) and the reader's share:
+  [Larger-than-memory stack](proof.md#larger-than-memory-stack) has measured memory use and a
+  worked estimate.
 
 For **several files**, start with `var acc: StackAccumulator[float32]` or use
 `initStackAccumulator` to choose the axis up front. Call

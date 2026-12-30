@@ -79,10 +79,10 @@ echo f.len, " traces written to line-filtered.sgy"
 ```
 
 For your file, change the two names and the four frequencies, and keep these below half the sampling
-rate (250 Hz at 2 ms). Every trace, dead ones too, needs the same known sample interval.
-See [large-file memory measurements and estimates](docs/proof.md#larger-than-memory-stack).
-`agcOp` hides true amplitude differences. `gainDbOp(6)` in its place roughly doubles live samples.
-Keep `st1` for floating-point output, since the AGC brings samples to about 1.
+rate (250 Hz at 2 ms). Every trace, dead ones too, needs the same known sample interval. This example's
+index takes 208 bytes of memory per trace; see [large files](docs/proof.md#larger-than-memory-stack).
+`agcOp` hides true amplitude differences. `gainDbOp(6)` in its place roughly doubles live samples. Keep
+`st1` for floating-point output, since the AGC brings samples to about 1.
 
 ## Install
 

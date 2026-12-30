@@ -67,7 +67,8 @@
 
 Plain `openSeismic(path)` maps a local file by default. For unmapped reads, use
 `openSeismic(path, opts = OpenOptions(access: faUnmapped))`. Both calls leave keys
-for the stack's decode workers to read in chunks.
+for the stack's decode workers to read in chunks. Stored keys make the index almost nine
+times as large. A mapped open counts file pages in resident memory.
 `bruteStackMemory` estimates the stack and its working buffers, including the key
 buffers shared with the caller.
 [Larger-than-memory stack](proof.md#larger-than-memory-stack) gives the measured memory use

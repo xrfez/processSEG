@@ -223,9 +223,9 @@ func bruteStackMemory*(T: typedesc[SampleType], bins, samples, inSamples,
   ## - The list copy (one `int` per trace) and, with corrections, the table
   ##   mapping trace indices to positions (three `int`s per slot).
   ##
-  ## Outside the estimate are the file index, the reader, and the ring's
-  ## failed-row lists (24 bytes per row of each chunk). See the large-file memory
-  ## measurements and worked estimate at
+  ## Outside the estimate are the file index (24 bytes per trace, 208 with stored
+  ## keys), the reader, and the ring's failed-row lists (24 bytes per row of each
+  ## chunk). See the large-file memory measurements and worked estimate at
   ## https://github.com/xrfez/processSEG/blob/HEAD/docs/proof.md#larger-than-memory-stack
   ##
   ## A flow with several long filters may need more scratch. `plan.workspaceSize`

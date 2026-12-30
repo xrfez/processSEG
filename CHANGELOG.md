@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- [Larger-than-memory stack](docs/proof.md#larger-than-memory-stack): 20 million traces, 30 GB,
+  stacked in about 560 MB of memory, how to estimate the memory of your own job, and what has
+  not been measured. A test holds the whole process to a quarter of its file's size.
+
 ## 0.29.0
 
 - Built and tested with Nim 2.4.4 and against parseSEG 0.33.0, as 0.28.0 was. `requires`
