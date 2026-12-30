@@ -96,3 +96,47 @@ A record with no eligible window, or with zero noise power after the mean is rem
 is listed after the five worst with that reason, and its SNR is not a number. See the
 [survey QC](../docs/guide/survey-qc.md) and [first-break and SNR](../docs/guide/qc.md)
 guides for the methods.
+
+# Stack a 2D land line
+
+linestack takes one correlated land SEG-Y in shot order with a common zero-start
+sample axis, plus its S (source), R (receiver) and X (record/channel relation) files
+in metres. It writes one zero-offset trace per midpoint bin and a grayscale PNG.
+The [field-stack guide](../docs/guide/field-stack.md) explains the steps and links to
+the public Line 001 result.
+
+Prepare a fresh checkout using the [development guide](../docs/guide/development.md).
+Run from the checkout root on Linux:
+
+```sh
+nim c -d:release --path:src --out:bin/linestack examples/linestack.nim
+./bin/linestack survey/line.sgy survey/line.sps survey/line.rps survey/line.xps survey/stack
+```
+
+On Windows in PowerShell:
+
+```powershell
+nim c -d:release --path:src --out:bin/linestack.exe examples/linestack.nim
+.\bin\linestack.exe survey\line.sgy survey\line.sps survey\line.rps survey\line.xps survey\stack
+```
+
+Use an output prefix in an existing directory. The suffixes `.sgy` and `.png`
+are added automatically. Read the report for the output bin size, the replacement
+velocity, the input and edit counts, and the RMS velocities used. The reported
+source-point differences compare the SEG-Y numbers with the SPS numbers. Verify
+the assignments against the observer's records if the numbering is unexpected.
+
+To choose the velocities yourself, put a CSV path after the output prefix.
+Copy the printed `cdp,tMs,vrms` table or start with the following single constant
+velocity in m/s and edit it for your line. Use the CDP numbers printed by the
+example, with increasing time in ms within each CDP.
+
+```csv
+cdp,tMs,vrms
+1,0,2200
+```
+
+Append `--no-statics` or `--no-gain` to compare the output with that step disabled.
+Use another output prefix to preserve the earlier result. A trace without a usable
+first-break pick is left without a top mute and counted. The program exits 3 for
+another kind of input, 2 for bad usage, and 1 for read or processing errors.
