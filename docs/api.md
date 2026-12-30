@@ -7554,7 +7554,8 @@ edit its parameters through the matching accessors, for example
 - `iir` selects the Butterworth response, phase and trend removal for `opIir`.
 - `agc` sets the centred window in ms and the target level for `opAgc`.
 - `norm` sets the statistic, target and trace or panel scope for `opNormalize`.
-- `gainCurve` sets the gain in dB over a time interval in ms for `opGainCurve`.
+- `gainCurve` sets the time-variant gain in dB for `opGainCurve` and the interval in ms
+  to tabulate. The curve also applies outside it.
 - `calibration` specifies the per-row conversion for `opCalibrate` and `opUncalibrate`.
 - `geophone` sets the sensor table, per-trace selection, low cutoff in Hz and limit in dB.
 - `decon` holds the predictive deconvolution design for `opDecon`.
@@ -7594,7 +7595,8 @@ func factor(op: Op): lent float64
 ```
 
 The op's parameters of this name, to read. Raises `ValueError` for an
-op of another kind, in every build mode.
+op of another kind, in every build mode. `Op` lists each accessor's
+meaning and unit.
 
 Raises ValueError.
 
@@ -7616,7 +7618,8 @@ func dB(op: Op): lent float64
 ```
 
 The op's parameters of this name, to read. Raises `ValueError` for an
-op of another kind, in every build mode.
+op of another kind, in every build mode. `Op` lists each accessor's
+meaning and unit.
 
 Raises ValueError.
 
@@ -7638,7 +7641,8 @@ func clip(op: Op): lent ClipParams
 ```
 
 The op's parameters of this name, to read. Raises `ValueError` for an
-op of another kind, in every build mode.
+op of another kind, in every build mode. `Op` lists each accessor's
+meaning and unit.
 
 Raises ValueError.
 
@@ -7660,7 +7664,8 @@ func mute(op: Op): lent MuteParams
 ```
 
 The op's parameters of this name, to read. Raises `ValueError` for an
-op of another kind, in every build mode.
+op of another kind, in every build mode. `Op` lists each accessor's
+meaning and unit.
 
 Raises ValueError.
 
@@ -7682,7 +7687,8 @@ func filter(op: Op): lent FilterParams
 ```
 
 The op's parameters of this name, to read. Raises `ValueError` for an
-op of another kind, in every build mode.
+op of another kind, in every build mode. `Op` lists each accessor's
+meaning and unit.
 
 Raises ValueError.
 
@@ -7704,7 +7710,8 @@ func iir(op: Op): lent IirParams
 ```
 
 The op's parameters of this name, to read. Raises `ValueError` for an
-op of another kind, in every build mode.
+op of another kind, in every build mode. `Op` lists each accessor's
+meaning and unit.
 
 Raises ValueError.
 
@@ -7726,7 +7733,8 @@ func agc(op: Op): lent AgcParams
 ```
 
 The op's parameters of this name, to read. Raises `ValueError` for an
-op of another kind, in every build mode.
+op of another kind, in every build mode. `Op` lists each accessor's
+meaning and unit.
 
 Raises ValueError.
 
@@ -7748,7 +7756,8 @@ func norm(op: Op): lent NormalizeParams
 ```
 
 The op's parameters of this name, to read. Raises `ValueError` for an
-op of another kind, in every build mode.
+op of another kind, in every build mode. `Op` lists each accessor's
+meaning and unit.
 
 Raises ValueError.
 
@@ -7770,7 +7779,8 @@ func gainCurve(op: Op): lent GainCurveParams
 ```
 
 The op's parameters of this name, to read. Raises `ValueError` for an
-op of another kind, in every build mode.
+op of another kind, in every build mode. `Op` lists each accessor's
+meaning and unit.
 
 Raises ValueError.
 
@@ -7792,7 +7802,8 @@ func calibration(op: Op): lent Calibration
 ```
 
 The op's parameters of this name, to read. Raises `ValueError` for an
-op of another kind, in every build mode.
+op of another kind, in every build mode. `Op` lists each accessor's
+meaning and unit.
 
 Raises ValueError.
 
@@ -7814,7 +7825,8 @@ func geophone(op: Op): lent GeophoneParams
 ```
 
 The op's parameters of this name, to read. Raises `ValueError` for an
-op of another kind, in every build mode.
+op of another kind, in every build mode. `Op` lists each accessor's
+meaning and unit.
 
 Raises ValueError.
 
@@ -7836,7 +7848,8 @@ func decon(op: Op): lent DeconSpec
 ```
 
 The op's parameters of this name, to read. Raises `ValueError` for an
-op of another kind, in every build mode.
+op of another kind, in every build mode. `Op` lists each accessor's
+meaning and unit.
 
 Raises ValueError.
 
@@ -7858,7 +7871,8 @@ func whiten(op: Op): lent WhitenParams
 ```
 
 The op's parameters of this name, to read. Raises `ValueError` for an
-op of another kind, in every build mode.
+op of another kind, in every build mode. `Op` lists each accessor's
+meaning and unit.
 
 Raises ValueError.
 

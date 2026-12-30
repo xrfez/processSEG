@@ -208,7 +208,8 @@ type
     ## - `iir` selects the Butterworth response, phase and trend removal for `opIir`.
     ## - `agc` sets the centred window in ms and the target level for `opAgc`.
     ## - `norm` sets the statistic, target and trace or panel scope for `opNormalize`.
-    ## - `gainCurve` sets the gain in dB over a time interval in ms for `opGainCurve`.
+    ## - `gainCurve` sets the time-variant gain in dB for `opGainCurve` and the interval in ms
+    ##   to tabulate. The curve also applies outside it.
     ## - `calibration` specifies the per-row conversion for `opCalibrate` and `opUncalibrate`.
     ## - `geophone` sets the sensor table, per-trace selection, low cutoff in Hz and limit in dB.
     ## - `decon` holds the predictive deconvolution design for `opDecon`.
@@ -295,7 +296,8 @@ template accessors(name, field: untyped, T: typedesc, kinds: set[OpKind],
     what: string) =
   func name*(op: Op): lent T {.inline.} =
     ## The op's parameters of this name, to read. Raises `ValueError` for an
-    ## op of another kind, in every build mode.
+    ## op of another kind, in every build mode. `Op` lists each accessor's
+    ## meaning and unit.
     if op.tag notin kinds: wrongKind(op.tag, what)
     op.field
 
