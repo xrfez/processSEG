@@ -194,3 +194,31 @@ when its confidence is at least 0.5.
 
 Accuracy on the remaining records, polarity, physical amplitude and results on
 other surveys remain unverified.
+
+## Numerical agreement with NumPy and SciPy
+
+Two 512-sample synthetic records, at 2 ms and 1 ms, each contain seeded noise and two
+pilot-shaped arrivals. [The Nim test](../tests/tyardstick.nim) reads the committed float64
+answers and runs the public operations in float32 and float64. Each number below is the
+largest absolute sample difference divided by the reference peak in the compared range,
+maximized over both records and the tested Linux build modes (debug, danger,
+AddressSanitizer and baseline CPU). The comparison checks numerical agreement for the same
+definition on these inputs. Survey parameters still need to be chosen for the data.
+
+| Operation | Reference | Float32 | Float64 | Tolerance | Samples left out and why |
+|---|---|---:|---:|---:|---|
+| FFT band-pass | [NumPy real FFT](https://numpy.org/doc/2.2/reference/routines.fft.html) and cos² ramps after linear detrending and zero padding | 7.12e-06 | 7.07e-06 | 1e-5 | 17 at each end, the filter's impulse length on these inputs. The NumPy grid is longer than the processSEG grid. |
+| Zero-phase Butterworth | SciPy `butter`, low-cut then high-cut in one SOS cascade, and [`sosfiltfilt`](https://docs.scipy.org/doc/scipy/reference/generated/scipy.signal.sosfiltfilt.html) | 4.88e-08 | 6.59e-10 | 1e-5 | 70 at each end, the distance for the slowest SciPy pole to decay below 1e-8. SciPy uses odd reflection. processSEG removes a fitted line and starts the passes from rest for this band-pass. |
+| Predictive deconvolution | SciPy [`solve_toeplitz`](https://docs.scipy.org/doc/scipy-1.15.3/reference/generated/scipy.linalg.solve_toeplitz.html) on the whole-trace autocorrelation with diagonal loading | 1.95e-07 | 1.80e-15 | 1e-4 | None. Both use zero history before the trace. |
+| Pilot correlation | SciPy direct [`correlate`](https://docs.scipy.org/doc/scipy-1.15.3/reference/generated/scipy.signal.correlate.html) divided by pilot energy | 1.13e-07 | 6.62e-16 | 1e-5 | Lags outside the default listen time, which keeps 0 through `recordSamples − pilot.len − 1` by the output-length convention. |
+| RMS AGC | NumPy window RMS plus the trace-scaled floor | 1.31e-07 | 3.77e-16 | 1e-5 | None. The window clips to live samples at both ends. |
+
+From the checkout root, regenerate the [answers](../tests/yardstick/answers.json) with
+CPython 3.11 on Linux x86-64. The requirements pin wheel hashes for Linux and Windows x86-64.
+Python is needed only to regenerate the answers.
+
+```sh
+python3.11 -m venv .scratch/yardstick-venv &&
+  .scratch/yardstick-venv/bin/python -m pip --no-cache-dir install --only-binary=:all: --require-hashes -r tests/yardstick/requirements.txt &&
+  .scratch/yardstick-venv/bin/python tests/yardstick/generate.py
+```
