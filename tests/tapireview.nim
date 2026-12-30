@@ -10,6 +10,13 @@ import parseSEG, processSEG
 import utils/[demo, allocs]
 
 proc main*() =
+  block line_fit_from_midpoints:
+    let fit = fitLineBinning([1002.0, 1028, 1054], [2010.0, 2012, 2014], 25)
+    doAssert fit.kind == lfFitted and fit.used == 3
+    doAssert fit.maxOffLine < 1e-9
+    let loc = fit.binning.location(0)
+    doAssert abs(loc.x - 1002) < 1e-9 and abs(loc.y - 2010) < 1e-9
+
   type
     CacheEntry = object
       first, count: int

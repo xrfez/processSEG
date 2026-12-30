@@ -15,6 +15,11 @@ proc main*() =
   block umbrella_imports:
     doAssert declared(processSEG), "the umbrella module should be importable"
 
+  block midpoint_fit:
+    let fit: LineFit = fitLineBinning([0.0, 1], [0.0, 0], 1)
+    let kind: LineFitKind = fit.kind
+    doAssert kind == lfFitted and fit.binning.len == 2
+
   block first_break_rule:
     let geometry = RuleGeometry(guideWindowMs: guideWindowMs(2.0))
     let rule: BreakRule = applyRule([100.0], [1.0], [100.0], geometry)

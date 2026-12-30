@@ -294,6 +294,7 @@ BruteStackOptions = object
                              ## columns, one per bin it met last (8 MiB;
                              ## 0: one column). A bin’s column is reused while
                              ## it is cached. Cache size leaves results unchanged.
+  meanMidpoints*: bool       ## Use mean midpoints as the output positions of line bins.
 ```
 
 The processing and the job's resources. Start from `initBruteStackOptions` and change fields.
@@ -385,7 +386,7 @@ proc bruteStackInto[T](acc: var StackAccumulator[T]; f: SeismicFile;
                        progress: Progress = nil)
 ```
 
-Adds the selected traces in list order. A default accumulator takes its shape from the first call. Keep the same binning for all calls. An empty `corrections` leaves traces unchanged. Otherwise pass one `TraceCorrection` per list position and keep the array unchanged until the call returns. Repeats with equal corrections count once per occurrence. Progress counts selected positions in this call, including repeats. Raises `ValueError` as `bruteStack`, also before adding for conflicting corrections to a repeated trace (two NaN statics agree), bad polarity, an infinite static, a bad correction count, or a different bin count, sample count, interval or start. If a first call is cancelled or raises before stacking a trace, a default accumulator stays unshaped. Otherwise cancellation or an error after reading starts keeps completed chunks. Discard the accumulator or start from a copy made before the call. Choose the normalization once at `finishBruteStack` (`opts.norm` is unused here).
+Adds the selected traces in list order. A default accumulator takes its shape from the first call. Keep the same binning for all calls. An empty `corrections` leaves traces unchanged. Otherwise pass one `TraceCorrection` per list position and keep the array unchanged until the call returns. Repeats with equal corrections count once per occurrence. Progress counts selected positions in this call, including repeats. Raises `ValueError` as `bruteStack`, also before adding for conflicting corrections to a repeated trace (two NaN statics agree), bad polarity, an infinite static, a bad correction count, or a different bin count, sample count, interval or start. If a first call is cancelled or raises before stacking a trace, a default accumulator stays unshaped. Otherwise cancellation or an error after reading starts keeps completed chunks. Discard the accumulator or start from a copy made before the call. Pass the normalization and line-bin position choice to `finishBruteStack`.
 
 ### `bruteStackInto`
 
@@ -404,10 +405,19 @@ As the list form, with corrections starting at the first trace of the range.
 
 ```nim fragment
 proc finishBruteStack[T](acc: var StackAccumulator[T]; binning: Binning;
+                         meanMidpoints: bool; norm = fnFold): StackResult[T]
+```
+
+Applies `norm` once across all accumulated files, allocates per-bin metadata and moves the tensors into the result. Resets `acc` for a new stack. Pass the binning used for every file. Raises `ValueError` for a different bin count. With `meanMidpoints` enabled, `stackKeys` and `writeStack` use the mean midpoint of the traces stacked into each line bin as its position. The mean of an empty bin is unknown.
+
+### `finishBruteStack`
+
+```nim fragment
+proc finishBruteStack[T](acc: var StackAccumulator[T]; binning: Binning;
                          norm = fnFold): StackResult[T]
 ```
 
-Applies `norm` once across all accumulated files, allocates per-bin metadata and moves the tensors into the result. Resets `acc` for a new stack. Pass the binning used for every file. Raises `ValueError` for a different bin count.
+Finishes the stack as the other overload does, using bin centres as the output positions of line bins.
 
 ### `bruteStack`
 
@@ -418,7 +428,7 @@ proc bruteStack(f: SeismicFile; T: typedesc[SampleType]; traces: Slice[int];
     T]
 ```
 
-A brute stack of the traces `traces` into the bins of `binning`, with NMO velocities from `velocity` at each bin (a 2D field by the bin's CDP, which a 2D binning gives; a 3D field by its inline and crossline). Blocks while `opts.workers` prefetch threads apply the statics, flow and NMO. The calling thread sums traces in selection order, so worker count leaves the result bit-identical. `progress(done, total)` counts traces on the calling thread. Returning false cancels while `done < total`. Raises `ValueError` when the file has no keys, a trace is outside the file, the live traces have no single sample interval, the field does not suit the binning or ends before the stack's last sample (`field.tMaxMs`), an option is invalid or the flow does not compile, and `SegCancelledError` when `progress` cancels.
+A brute stack of the traces `traces` into the bins of `binning`, with NMO velocities from `velocity` at each bin (a 2D field by the bin's CDP, which a 2D binning gives; a 3D field by its inline and crossline). Enable `opts.meanMidpoints` for line bins to use their traces' mean midpoints as the output positions. Blocks while `opts.workers` prefetch threads apply the statics, flow and NMO. The calling thread sums traces in selection order, so worker count leaves the result bit-identical. `progress(done, total)` counts traces on the calling thread. Returning false cancels while `done < total`. Raises `ValueError` when the file has no keys, a trace is outside the file, the live traces have no single sample interval, the field does not suit the binning or ends before the stack's last sample (`field.tMaxMs`), an option is invalid or the flow does not compile, and `SegCancelledError` when `progress` cancels.
 
 ### `bruteStack`
 
@@ -487,7 +497,7 @@ The largest per-sample fold of bin `bin`; 0 for a bin nothing was stacked into. 
 proc stackKeys[T](res: StackResult[T]; bin: int): TraceKeys
 ```
 
-The keys of bin `bin`'s stacked trace: the CDP number (or the 1-based bin index for 3D bins), inline and crossline, as the midpoint the bin centre (line and grid binnings) or the mean midpoint of the bin's traces (`cmpX`, `cmpY`: header CDP and inline/crossline binnings; NaN for an empty bin), offset 0, `startMs` as `t0Ms`, `intervalUs` as the interval (`dtMs · 1000` when it is 0), and `tsDead` for a bin with no fold, else `tsLive`; every other key unknown. Pass them, with `stackOverrides`, to parseSEG's `writeTrace(w, keys, samples, overrides)` to write a stack your own way (other options, extra overrides, a selection of bins); `writeStack` does exactly that for every bin. Raises `ValueError` as `maxFold`.
+The keys of bin `bin`'s stacked trace: the CDP number (or the 1-based bin index for 3D bins), inline and crossline. CDP X/Y is the bin centre for line and grid binnings by default. Header bins and line bins with `meanMidpoints` enabled use the mean of their traces' midpoints (`cmpX`, `cmpY`, NaN for an empty bin). Keys also include offset 0, `startMs` as `t0Ms`, `intervalUs` as the interval (`dtMs · 1000` when it is 0), and `tsDead` for a bin with no fold, else `tsLive`; every other key unknown. Pass them, with `stackOverrides`, to parseSEG's `writeTrace(w, keys, samples, overrides)` to write a stack your own way (other options, extra overrides, a selection of bins); `writeStack` does exactly that for every bin. Raises `ValueError` as `maxFold`.
 
 ### `stackOverrides`
 
@@ -504,7 +514,7 @@ proc writeStack[T](path: string; res: StackResult[T];
                    opts = SegyOutputOptions(traceSorting: 4)): DiagLog
 ```
 
-Writes a stack as SEG-Y at `path`, one trace per bin in bin order, for a stack of any input standard (parseSEG's writer of traces from `TraceKeys`; `opts` sets the revision, byte order, sample format and textual header). Each trace holds its bin's location (CDP number, or the 1-based bin index for 3D bins; inline and crossline; the bin centre, or for bins of header numbers the mean midpoint of their traces, as the CDP X/Y), offset 0, `startMs` as the delay, the interval (`intervalUs`, exact for the input's whole microseconds), and as the fold (`numHorzStacked`, bytes 33-34) the largest per-sample fold; a bin with no fold is a dead trace (code 2). The binary header's trace sorting is `opts.traceSorting`, and 4 (CDP stack) when that is 0 (so `SegyOutputOptions(revision: ...)` still says stack). `openSeismic` reads the keys back. Each trace is `stackKeys` with `stackOverrides`.
+Writes a stack as SEG-Y at `path`, one trace per bin in bin order, for a stack of any input standard (parseSEG's writer of traces from `TraceKeys`; `opts` sets the revision, byte order, sample format and textual header). Each trace holds its bin's location (CDP number, or the 1-based bin index for 3D bins, inline and crossline), the CDP X/Y from `stackKeys`, offset 0, `startMs` as the delay, the interval (`intervalUs`, exact for the input's whole microseconds), and as the fold (`numHorzStacked`, bytes 33-34) the largest per-sample fold; a bin with no fold is a dead trace (code 2). The binary header's trace sorting is `opts.traceSorting`, and 4 (CDP stack) when that is 0 (so `SegyOutputOptions(revision: ...)` still says stack). `openSeismic` reads the keys back. Each trace is `stackKeys` with `stackOverrides`.
 
 Returns the writer's diagnostics, which hold warnings only: every failure raises. Raises `ValueError` for `opts` the writer refuses or an empty stack, `SegFormatError` for a value the sample format cannot hold, `IOError` when the output cannot be created, written or moved into place; no output is left on a raise.
 
@@ -9758,6 +9768,32 @@ BinLocation = object
 
 What a bin stands for; NaN where the binning does not define it.
 
+### `LineFitKind`
+
+```nim fragment
+LineFitKind = enum
+  lfTooFew,                 ## Fewer than two distinct midpoints.
+  lfNoDirection,            ## The scatter is equally wide along both principal axes.
+  lfFitted                   ## A line and its departures are available.
+```
+
+Whether the midpoints determine a line.
+
+### `LineFit`
+
+```nim fragment
+LineFit = object
+  used*: int                 ## Midpoints supplied, counting repeats.
+  case kind*: LineFitKind
+  of lfFitted:
+    binning*: Binning        ## Bins along the fitted line.
+    medianOffLine*, maxOffLine*: float64 ## Perpendicular distances in coordinate units.
+  of lfTooFew, lfNoDirection:
+    nil
+```
+
+The result of an orthogonal least-squares fit to trace midpoints.
+
 ### `cdpBinning`
 
 ```nim fragment
@@ -9883,6 +9919,16 @@ func azimuthDeg(b: Binning): float64
 The azimuth in degrees clockwise from north (+y), as passed to `lineBinning` or `gridBinning` or as `surveyGrid` measured it. NaN for header binnings.
 
 Raises nothing.
+
+### `fitLineBinning`
+
+```nim fragment
+proc fitLineBinning(x, y: openArray[float64]; binSize: float64): LineFit
+```
+
+Fits a line by minimizing squared perpendicular distances through the centroid of the supplied live-trace midpoints. Each midpoint has equal weight. Bin 0 is centred at the projected end nearest the first midpoint. Bins cover all supplied midpoints, starting at CDP 1 with step 1 and unlimited off-line distance. The azimuth is clockwise from north in [0, 360) degrees. Returns `lfTooFew` for fewer than two distinct points and `lfNoDirection` when the covariance eigenvalues differ by at most 1e-12 times their sum. Raises `ValueError` for unequal lengths, non-finite coordinates, a non-finite or non-positive `binSize`, or geometry whose bins or perpendicular distances cannot be represented at that size.
+
+Raises ValueError.
 
 ### `binAt`
 

@@ -26,6 +26,8 @@ time, from an interactive viewer or a batch job.
   sample interval.
 - Query the offset class and azimuth sector for individual traces. Find a cutoff for unusually
   low record scores with `lowOutlierLimit`.
+- Fit a line through trace midpoints with `fitLineBinning` and measure departures from it.
+  Write line stacks at the mean midpoint of each bin by enabling `meanMidpoints`.
 
 An FFT band-pass over 2,000 traces of 2,001 float32 samples took **3.15 ms on four
 workers** in the recorded benchmark. See the [benchmark program](bench/bfilter.nim)

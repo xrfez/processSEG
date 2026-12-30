@@ -189,6 +189,29 @@ doAssert line.locationOf(keys[0]).cdp == 2
 doAssert abs(ticks[0] - nmoTime(50, 3000, 1000)) < 1e-9
 ```
 
+When the line's origin and bearing come from the live traces, pass their midpoint
+coordinates to `fitLineBinning`. The returned line minimizes squared perpendicular
+distances. On `lfFitted`, use `binning` for the stack and read `used`,
+`medianOffLine` and `maxOffLine` for the count and departures. The distances and
+bin size use the coordinates' unit. Bin 0 is centred at the projected end nearest
+the first midpoint, and the bins cover all supplied midpoints.
+
+```nim
+import processSEG
+
+let fit = fitLineBinning([0.0, 25, 50], [0.0, 0, 0], binSize = 25)
+case fit.kind
+of lfTooFew: echo "Fewer than two distinct midpoints"
+of lfNoDirection: echo "Midpoints have no preferred direction"
+of lfFitted:
+  doAssert fit.binning.azimuthDeg == 90
+  doAssert fit.used == 3
+  echo fit.medianOffLine, " ", fit.maxOffLine
+```
+
+Pass equally long coordinate arrays of finite values. The two refusal values
+describe too few distinct midpoints or equal spread along both principal axes.
+
 To flatten first breaks on the display, `applyLmo(samples, meta, velocity, biasMs)`
 shifts every live row up by `1000·|x|/v − biasMs` ms in place, and `removeLmo` shifts it
 back (apart from what moved out of the row). It is a display transform, not a pipeline
@@ -588,9 +611,11 @@ f.close()
 - `res.skipped` counts live traces outside every bin or with a NaN offset or `t0Ms`, a
   non-finite static sum, no interval, non-finite samples, or a full stretch mute.
 - `res.binTraces[bin]` is the number of traces stacked into each bin (a fold map), and
-  `res.cmpX[bin]`, `res.cmpY[bin]` their mean midpoint: with `cdpBinning` or
-  `inlineCrosslineBinning` that is where the bin lies on a map, and what `stackKeys` and
-  `writeStack` give as its CDP X/Y (line and grid bins keep their centre).
+  `res.cmpX[bin]`, `res.cmpY[bin]` their mean midpoint. `stackKeys` and `writeStack` use
+  that mean as the CDP X/Y for header bins and use the bin centre for line and grid bins
+  by default. For line bins, set `BruteStackOptions.meanMidpoints` in `bruteStack` or
+  pass `meanMidpoints = true` to `finishBruteStack` to use the mean. An empty bin's
+  mean midpoint is unknown.
 - Memory: one stack of bins × samples × (sizeof(T) + 4) bytes, whatever the number of
   workers (the sums are normalized in place and become the result), plus the prefetch
   ring and each worker's scratch and velocity columns (`opts.velocityCacheBytes`, 8 MiB:

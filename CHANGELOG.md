@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `fitLineBinning` fits an orthogonal least-squares line through trace midpoints,
+  with bins, a count, and median and maximum perpendicular distances. It returns a
+  reason when the midpoints do not determine a direction.
+- Enable `meanMidpoints` to write a line stack at the mean midpoint of each bin's
+  traces. Line stacks use bin centres by default.
 - `carryPicks` finds the wave at a user's pick along a caller-ordered gather and gives
   its likeness, source and carried time where the samples support one. It keeps the
   given times and shows both carries and their disagreement where two picks meet.

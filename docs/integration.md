@@ -1188,8 +1188,9 @@ their input (`openSeismicWriter(path, like = f)`) with `writeTrace(w, f, i, samp
 standards; the guide has an example (velocity-and-stack, "Processed pre-stack traces"). As a convenience, `writeStack(path, res, opts)` saves
 it as SEG-Y, whatever the input standard, one trace per bin (patch F3: headers built from
 `TraceKeys`, no template trace): the bin's CDP number (3D: its 1-based index), inline and
-crossline, as CDP X/Y its centre (line and grid binnings) or the mean midpoint of its
-traces (bins of header numbers), offset 0, `startMs` and `dtMs`, the largest per-sample fold
+crossline, as CDP X/Y its centre (line and grid binnings by default) or the mean
+midpoint of its traces (header bins or line bins with `meanMidpoints` enabled),
+offset 0, `startMs` and `dtMs`, the largest per-sample fold
 in `numHorzStacked`, and a dead trace for a bin with no fold. `opts` is parseSEG's
 `SegyOutputOptions` (revision, byte order, sample format, textual header; trace sorting 4
 by default). `openSeismic` reads the keys back.
