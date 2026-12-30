@@ -72,7 +72,7 @@ Set-Location ..\..
 
 The line is of the kind lineqc is for: 251 runs of 284 traces, each with a field record
 number of its own and one source point, all at 2 ms. A Linux x86-64 release build
-produced 2,940 lines. The excerpt omits
+produced 695 lines. The excerpt omits
 repeated trace flags, record lines and zero counts.
 
 ```text
@@ -80,9 +80,8 @@ warning unsupportedRevision [exampleFiles/line001/Line_001.SPS]: no SPS revision
 warning unsupportedRevision [exampleFiles/line001/Line_001.RPS]: no SPS revision in H00; read as 1.0 from the column layout (set SpsOptions.revision to choose)
 warning unsupportedRevision [exampleFiles/line001/Line_001.XPS]: no SPS revision in H00; read as 1.0 from the column layout (set SpsOptions.revision to choose)
 XPS 231 (by FFID 231, traces by channel): 282 expected, 282 present (282 live), 0 missing in 0 ranges, 0 unlisted, 0 duplicated; traces 284: 282 live, 0 dead, 2 aux, 0 failed
-  record 231 channel 138 {noisy}
-…
-  first breaks confident=161 line-chosen=24 moved=24 verdict=lvEarlier SNR=10.41 dB rows=185
+  record 231 channel 222 {noisy}
+  first breaks confident=214->201 line=usable SNR=18.11 dB rows=201
 …
 Records=251 matched=251 traces=71284 present=70782 expected-in-matched=70782 unknown negative-channel auxiliary=502
 Missing records: 0 of 251
@@ -90,35 +89,32 @@ Header source points unlike the survey's, joined by record and channel: 251 of 2
 …
 Station joins by record number=70782
 …
-First breaks confident=42095 line-chosen=4442 moved=3974
-  Confidence is not accuracy: the default picker runs without a guide here. Check picks by eye; SNR and the worst records rest on them.
+First breaks confident=55154->56838
+  Local SNR sets confidence. A later arrival can score high. Check the overlay.
 …
 dead traces=0
 …
 weak traces=5
-noisy traces=2401
+noisy traces=156
 Header positions: none
 Fold planned=70782 live=70782 differing bins=0 outside=0/0 no position=0/0 grid=25x1281 along/across=12.506098512337/25.151789200815 azimuth=81.514429236919 origin=(686263.284682472236, 3838588.754972676281) unit not stated
 Worst records by measurable SNR
-  record 456 SNR=1.07 dB
-  record 280 SNR=4.77 dB
-  record 385 SNR=5.62 dB
-  record 277 SNR=5.70 dB
-  record 334 SNR=5.94 dB
-Elapsed 28823 ms
+  record 396 SNR=11.17 dB
+  record 450 SNR=11.47 dB
+  record 346 SNR=12.25 dB
+  record 344 SNR=12.28 dB
+  record 363 SNR=12.38 dB
+Elapsed 4877 ms
 ```
 
 On an AMD Ryzen 9 3950X with Nim 2.4.4 and `-d:release`, the Linux process took
-28.890 s wall time and peaked at 455,864 KiB RSS, measured with the operating
-system's child-process resource usage. Other work was running on the machine:
-the same run took between 15 and 29 s. All 2,401
-high-RMS flags fell within 12 channels of nominal source channel 141.
-Near-source energy can raise whole-trace RMS. There were five weak flags and
-no dead traces. The record line gave 4,442 doubtful picks a choice, moving
-3,974 times, and found competing fits on 80 records. The SNR compares the
-windows around the resulting positive-confidence picks. Its lowest five
-records are starting points for review. Both rest on the picks, which the
-[eye check](#first-breaks-by-eye) below found poor.
+4.941 s wall time and peaked at 455,064 KiB RSS, measured with the operating
+system's child-process resource usage. `noiseQc` flagged 156 traces after
+applying the source exclusion. There were five weak flags and no dead traces.
+All 251 records supplied a usable shot line. The number of picks with confidence
+of at least 0.5 rose from 55,154 to 56,838 after the second pass. The SNR compares
+windows around those final picks. The five lowest measurable SNRs identify records
+to inspect on the trace overlay.
 
 An independent read of the SEG-Y and the survey files found 251 distinct FFIDs
 (231 through 481), 284 headers per FFID, and 502 traces with identification
@@ -157,7 +153,7 @@ Five records spaced across the line were examined as grey-scale shot panels,
 with receivers in channel order and the first 1.5 seconds on the vertical
 axis. Fifty seismic channels were sampled in each shot, at
 `1 + round(i × 281 / 49)` for `i = 0..49`.
-The default energy-ratio picks were overlaid after inspecting the unmarked
+The former default energy-ratio picks were overlaid after inspecting the unmarked
 panels. A pick counted only when it sat on the leading wavelet of the first
 laterally coherent arrival. Later cycles, unclear edge traces and marks
 outside the displayed early arrivals received no credit. The counts use the
@@ -171,10 +167,23 @@ initial picks, before the record's line can choose between two times.
 | 419 | 29 | 4 |
 | 481 | 22 | 6 |
 
-The first arrival forms a split-spread event. The default picker missed it
+The first arrival forms a split-spread event. The former default missed it
 often, especially near the outside channels with strong coherent energy
 and on some traces near the shot. It landed on the judged first arrival
 on 121 of 250 traces. Of the 143 positive-confidence picks, 28 missed it.
-These are coarse visual judgements on selected shots. The exercise leaves
-pick accuracy over the rest of the line, the line-choice accuracy, polarity,
-physical amplitude, and deployment on other surveys unverified.
+These are coarse visual judgements on selected shots.
+
+The Line 001 study scored 2,954 traces with hand-set arrival times across 12
+records. We reproduced its comparison using the [guide's two-round code](guide/qc.md#first-breaks).
+It accepts either marked arrival where two are visible and scores picks within
+12 ms after correcting each method's median lag. A wrong pick counts as sure
+when its confidence is at least 0.5.
+
+| Picker | Right | Wrong and sure |
+|---|---:|---:|
+| Former default, energy ratio | 51.5% | 3.0% |
+| Current default, one STA/LTA pass | 89.8% | 4.5% |
+| STA/LTA in two rounds with a shot fit | 92.5% | 3.8% |
+
+Accuracy on the remaining records, polarity, physical amplitude and results on
+other surveys remain unverified.

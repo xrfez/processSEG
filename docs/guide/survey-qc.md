@@ -313,6 +313,11 @@ or choose the experimental trend of the first-break picks along each line (`acTr
 line is a second finding (`res.louder`). The hydrophone is its own group, unrotated node
 geophones are judged per node on their summed energy, rotated components one group each.
 
+The [lineqc example](../../examples/README.md) passes its first-round shot fit and
+the resulting picks to `noiseQc` on the same shot. The report's noisy flags come
+from the levels outside that shot's exclusion area. See the
+[two rounds of first-break picking](qc.md#pick-a-record-without-a-velocity).
+
 ```nim
 import std/[math, random]
 import parseSEG, processSEG

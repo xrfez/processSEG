@@ -77,13 +77,16 @@ fold differ and gives the survey's stated grid unit if available. If the grid
 cannot be made, the other checks still run and fold reports `not checked`.
 The bracket is the library's reason; an option it names is `surveyGrid`'s. lineqc takes none.
 
-**First breaks.** Confidence is not accuracy. The default picker is called without
-a guide velocity, so check picks by eye. The SNR and the list of worst records
-rest on them.
+**First breaks.** STA/LTA picks the record, `fitShot` fits the confident picks,
+and STA/LTA picks again within 60 ms of the line. The report gives the number
+of picks with confidence at least 0.5 in each round. A line is usable as a search
+guide when the fit has a finite positive velocity. Otherwise the first picks stand.
+Confidence measures the local SNR. A later arrival can score high. Check the arrival times
+and line by eye.
 
-The amplitude flags use the samples in their recorded units. A noisy flag
-means the RMS is high for the record. Check the offset before editing a trace.
-SNR compares the summed window powers around positive-confidence picks.
+The amplitude flags use the samples in their recorded units. `noiseQc` uses the
+shot's fit and picks to judge high RMS outside the source's exclusion area.
+SNR compares the summed window powers around picks with confidence at least 0.5.
 NaN means the record had no usable window-power estimate. Such records are listed
 after the five worst. See the
 [survey QC](../docs/guide/survey-qc.md) and [first-break and SNR](../docs/guide/qc.md)

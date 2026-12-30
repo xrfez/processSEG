@@ -1,10 +1,8 @@
-## lineqc is for one SEG-Y file of shot records, one record number per shot, and the S, R and X
-## files of its survey; it takes the SEG-Y as the whole survey. It tests that first, from the
-## headers alone: for another kind of file it prints one sentence that says which, and exits 3.
-## For each check it then prints what it counted, or one line `not checked: <reason>`. Where two
-## numbers disagree it prints both and calls neither wrong. It exits 1 when a file cannot be read
-## and 2 for bad usage.
-import std/[algorithm, math, monotimes, sequtils, strformat, strutils, sugar, tables, times]
+## Checks one SEG-Y line of shot records with one record number per shot and its S, R and X files.
+## Reports each count or the reason a check was skipped, and prints both values at a disagreement.
+## A source is counted by station, with index 0 unknown and positions left out.
+## `noiseQc` uses the shot line and picks to judge high RMS outside the source's exclusion area.
+import std/[algorithm, math, monotimes, sequtils, sets, strformat, strutils, sugar, tables, times]
 import parseSEG, processSEG
 when isMainModule: import std/cmdline
 const
@@ -21,29 +19,33 @@ type
     ranking: seq[tuple[snr, ffid: float64]]
     unranked, otherSources: seq[string]
     ws: Workspace
-    inferredAux, positioned, pointsCompared, confident, changed, chosen: int
+    inferredAux, positioned, pointsCompared, firstConfident, confident: int
     joins: array[JoinMatch, int]
     flags: array[AmplitudeFlag, int]
 
 func num(x: float64): string = ($x).dup(removeSuffix(".0"))
-
+func recordCount(n: int): string = $n & (if n == 1: " record" else: " records")
 func text(s: StationKey): string =
   &"{num(s.line)}/{num(s.point)}" & (if s.index > 1: &".{s.index}" else: "")
-
-proc inferAuxiliary(k: var TraceKeys; f: SeismicFile; row: int): bool =
-  # A negative raw channel without a status is auxiliary even if its channel key is missing.
-  result = k.status == tsUnknown and k.channel.isNaN and
-    f.traceField(row, "trace.traceNumberInField").intVal < 0
-  if result: k.status = tsAuxiliary
-
+func sourceCount(keys: openArray[TraceKeys]): int =
+  var stations: Table[StationKey, HashSet[int16]]
+  for k in keys:
+    if k.isSeismic and not k.srcPoint.isNaN:
+      let line = if k.srcLine.isNaN: Inf else: k.srcLine
+      stations.mgetOrPut(stationKey(line, k.srcPoint, 0), default(HashSet[int16])).incl k.srcIndex
+  for indices in stations.values:
+    result += indices.len - int(indices.len > 1 and 0'i16 in indices)
 proc preconditions(g: SurveyGeometry; f: SeismicFile): seq[Shot] =
   template refuse(sentence: string) = raise newException(NotForThisFile, sentence)
   var seen: Table[string, string]
   for s in f.gathers:
     let (id, traces) = (num(f.traceKeys(s.traces.a).record), &"{s.traces.a + 1}-{s.traces.b + 1}")
-    if s.kind notin {gkUnknown, gkShot, gkOther}: refuse &"the file is sorted as {s.kind} gathers"
-    if s.sources > 1:
-      refuse &"traces {traces} are not one shot ({s.sources} sources under record number {id})"
+    let sources = sourceCount(f.traceKeys(s.traces))
+    if s.kind notin {gkUnknown, gkShot, gkOther} and
+        (s.kind != gkReceiver or s.sources <= 1 or f.index.segy.binary.traceSorting == 6):
+      refuse &"the file is sorted as {s.kind} gathers"
+    if sources > 1:
+      refuse &"traces {traces} are not one shot ({sources} sources under record number {id})"
     if id in seen: refuse &"record number {id} comes twice (traces {seen[id]} and {traces})"
     seen[id] = traces
     let stated = f.traceKeys(s.traces).mapIt(it.intervalUs).filterIt(it > 0).deduplicate
@@ -63,18 +65,10 @@ proc preconditions(g: SurveyGeometry; f: SeismicFile): seq[Shot] =
   if both.len > 0:
     refuse &"record {num(both[0].fieldRecord)} is source {both[0].xpsSource.text} by its number " &
       &"and {both[0].source.text} by its header, both shots of this survey ({both.len} of " &
-      &"{result.len} records so); nothing says which is right"
-
-proc records(g: SurveyGeometry; meta: ChunkMeta; match: RecordMatch; r: var Report; output: File) =
-  # Needs the failed rows and the keys before `clearOtherSource`. `match` is the check's.
-  let check = recordCompleteness(g, meta, match)
-  r.checks.add check
-  output.writeLine(check)
-  for station in check.missingStations: output.writeLine("  missing station ", station)
-
-proc clearOtherSource(keys: var openArray[TraceKeys]; check: RecordCompleteness; r: var Report) =
-  # A header source unlike the X record's finds no station: without it the traces join by record
-  # and channel. A point without a line is a whole-number field, which holds 99.5 as 100.
+      &"{recordCount(result.len)} so); nothing says which is right"
+proc sourcePoints(g: SurveyGeometry; keys: var openArray[TraceKeys]; check: RecordCompleteness;
+    r: var Report; output: File) =
+  # Clear a differing header source to join by record and channel. A bare point is rounded.
   let known = keys.filterIt(it.isSeismic and not it.srcPoint.isNaN)
   if known.len > 0 and check.xpsRecord >= 0:
     inc r.pointsCompared
@@ -83,9 +77,6 @@ proc clearOtherSource(keys: var openArray[TraceKeys]; check: RecordCompleteness;
       let header = if k.srcLine.isNaN: num(k.srcPoint) else: check.source.text
       r.otherSources.add &"record {num(k.record)}: header {header}, X file {x.text}"
       for k in keys.mitems: (k.srcLine, k.srcPoint, k.srcIndex) = (NaN, NaN, 0'i16)
-
-proc sourcePoints(g: SurveyGeometry; keys: var openArray[TraceKeys]; r: var Report; output: File) =
-  # Needs `clearOtherSource` on these keys. A meta that borrows them sees the joined stations.
   for k in keys.mitems:
     r.positioned += int(k.hasSourceXY or k.hasReceiverXY or not (k.cmpX.isNaN or k.cmpY.isNaN))
     if k.isSeismic:
@@ -94,47 +85,59 @@ proc sourcePoints(g: SurveyGeometry; keys: var openArray[TraceKeys]; r: var Repo
       inc r.joins[joined]
       discard k.applySurvey(g, overwrite = true)
       if joined in {jmConflict, jmAmbiguous, jmUnmatched}:
-        output.writeLine(&"record {k.record:g} channel {k.channel:g} station join: ", joined)
+        output.writeLine(&"record {num(k.record)} channel {k.channel:g} station join: ", joined)
 
-proc amplitudes(samples: Tensor[float32]; meta: ChunkMeta; keys: var openArray[TraceKeys];
+proc traceQc(samples: Tensor[float32]; meta: ChunkMeta; keys: var openArray[TraceKeys];
     r: var Report; output: File) =
-  # Needs the decoded samples. meta borrows `keys`: a trace marked dead here is dead to the rest.
-  r.ws.reserve(max(traceAmplitudeWorkspace(samples.shape[1]), recordAmplitudeWorkspace(meta.len)))
+  const amp = AmplitudeParams()
+  let b = rowBlock(samples)
+  r.ws.reserve(max(traceAmplitudeWorkspace(b.cols), noiseWorkspace(meta.len)))
   var amps = newSeq[TraceAmplitude](meta.len)
-  samples.traceAmplitudeInto(meta, AmplitudeParams(), amps, r.ws)
-  for flag, n in recordAmplitude(amps, AmplitudeParams(), r.ws).counts: r.flags[flag] += n
+  b.traceAmplitudeInto(meta, amp, amps, r.ws)
+  for i, a in amps:
+    if afDead in a.flags: keys[i].status = tsDead # meta sees the edits to keys.
+  let plan = initFirstBreakPlan(float32, FirstBreakParams(), meta.dtMs, b.cols)
+  r.ws.reserve(plan)
+  var picks = newSeq[FirstBreakPick](meta.len)
+  plan.pickInto(b, meta, picks, r.ws)
+  let first = picks.countIt(it.confidence >= 0.5)
+  var fit: ShotFit
+  fitShot(meta, picks, ShotFitParams(), fit)
+  let usable = fit.v1 < Inf # fitShot returns a positive velocity or NaN.
+  if usable:
+    let second = initFirstBreakPlan(float32,
+      FirstBreakParams(searchStartMs: -60, searchEndMs: 60), meta.dtMs, b.cols)
+    r.ws.reserve(second)
+    for i, modelMs in fit.modelMs:
+      let t0Ms = meta.sampleTimeMs(i, 0) - modelMs
+      if abs(t0Ms) < Inf:
+        picks[i] = second.pick(b.row(i, meta.liveSamples(i, b.cols)), r.ws, t0Ms = t0Ms)
+        picks[i].timeMs += modelMs
+  var roles = newSeq[TraceRole](meta.len)
+  var noise: NoiseResult
+  meta.traceRolesInto(gdCommonSource, [], roles)
+  noiseQc(meta, amps, picks, fit, roles, amp, ExclusionParams(), gdCommonSource, noise, r.ws)
   for i, a in amps:
     let k = meta.keys(i)
+    for flag in a.flags: inc r.flags[flag]
     if a.flags != {} or k.status == tsDead or meta.isFailed(i):
-      output.writeLine(&"  record {k.record:g} channel {k.channel:g} {a.flags}",
-        (if meta.isFailed(i): " decode failed" elif k.status == tsDead: " header dead" else: ""))
-    if afDead in a.flags: keys[i].status = tsDead
-
-proc firstBreaksAndSnr(samples: Tensor[float32]; meta: ChunkMeta; r: var Report; output: File) =
-  # Needs `sourcePoints` for the offsets and `amplitudes` for the dead traces in meta's keys.
-  let plan = initFirstBreakPlan(float32, FirstBreakParams(), meta.dtMs, samples.shape[1])
-  r.ws.reserve(plan.workspaceSize)
-  var picks, earlier = newSeq[FirstBreakPick](meta.len)
-  plan.pickInto(samples, meta, picks, earlier, r.ws)
-  let (first, live) = (picks, (0..<meta.len).mapIt(meta.isLive(it)))
-  let choice = chooseByLine(meta, picks, earlier, live, plan.params)
-  let changed = zip(first, picks).countIt(it[1].confidence > 0 and it[1].timeMs != it[0].timeMs)
-  let confident = first.countIt(it.confidence > 0)
-  let refs = picks.mapIt(if it.confidence > 0: it.timeMs else: NaN)
+      output.writeLine(&"  record {num(k.record)} channel {k.channel:g} {a.flags}",
+        (if meta.isFailed(i): " decode failed"
+          elif k.status == tsDead and afDead notin a.flags: " header dead" else: ""))
+  let refs = picks.mapIt(if it.confidence >= 0.5: it.timeMs else: NaN)
   var w = newSeq[WindowPowers](meta.len)
   samples.windowPowersInto(meta, WindowSnrParams(), refs, w)
   let used = toSeq(0..<w.len).filterIt(w[it].signal.abs < Inf and w[it].noise.abs < Inf)
   let (snr, ffid) = (unitSnrDb(w, used), meta.keys(0).record)
   if abs(snr) < Inf: r.ranking.add (snr, ffid)
-  else: r.unranked.add &"{ffid:g}"
+  else: r.unranked.add num(ffid)
+  let confident = picks.countIt(it.confidence >= 0.5)
+  r.firstConfident += first
   r.confident += confident
-  r.changed += changed
-  r.chosen += choice.chosen
-  output.writeLine(&"  first breaks confident={confident} line-chosen={choice.chosen} " &
-    &"moved={changed} verdict={choice.verdict} SNR={snr:.2f} dB rows={used.len}")
+  output.writeLine(&"  first breaks confident={first}->{confident} line=",
+    (if usable: "usable" else: "unavailable"), &" SNR={snr:.2f} dB rows={used.len}")
 
 proc fold(g: SurveyGeometry; actual: FoldMap; output: File) =
-  # Needs every shot added to `actual` after `sourcePoints` and `amplitudes`. Borrows nothing.
   let (grid, origin) = (actual.binning, actual.binning.location(0))
   let planned = preplotFold(g, grid, maxBins = MaxBins)
   var different = 0
@@ -151,12 +154,10 @@ proc fold(g: SurveyGeometry; actual: FoldMap; output: File) =
     &"{planned.noCoordinates}/{actual.noCoordinates} grid={grid.inlines}x{grid.crosslines} " &
     &"along/across={grid.crosslineSpacing:.12f}/{grid.inlineSpacing:.12f} " &
     &"azimuth={grid.azimuthDeg:.12f} origin=({origin.x:.12f}, {origin.y:.12f}) {unit}")
-
 func recordRanges(ids: openArray[int64]): string =
   for i, id in ids:
     if i == 0 or ids[i - 1] != id - 1: result.add (if i > 0: ", " else: "") & $id
     elif i == ids.high or ids[i + 1] != id + 1: result.add "-" & $id
-
 proc summarizeReport(g: SurveyGeometry; traces: int; r: Report; output: File) =
   let s = summarize(g, r.checks)
   output.writeLine(&"Records={s.records} matched={s.matched} traces={traces} present={s.present} " &
@@ -165,14 +166,13 @@ proc summarizeReport(g: SurveyGeometry; traces: int; r: Report; output: File) =
   if s.xpsWithoutData.len > 0: output.writeLine("  ", recordRanges(s.xpsWithoutData))
   let allDiffer = r.pointsCompared > 1 and r.otherSources.len == r.pointsCompared
   output.writeLine("Header source points unlike the survey's, joined by record and channel: ",
-    &"{r.otherSources.len} of {r.pointsCompared} records",
+    &"{r.otherSources.len} of {recordCount(r.pointsCompared)}",
     if allDiffer: &", all of them, as in {r.otherSources[0]}" else: "")
   if not allDiffer:
     for differs in r.otherSources: output.writeLine("  source differs: ", differs)
   for kind in jmStations..jmUnmatched: output.writeLine("Station joins ", kind, "=", r.joins[kind])
-  output.writeLine(&"First breaks confident={r.confident} line-chosen={r.chosen} moved={r.changed}")
-  output.writeLine("  Confidence is not accuracy: the default picker runs without a guide here. " &
-    "Check picks by eye; SNR and the worst records rest on them.")
+  output.writeLine(&"First breaks confident={r.firstConfident}->{r.confident}")
+  output.writeLine("  Local SNR sets confidence. A later arrival can score high. Check the overlay.")
   for flag in AmplitudeFlag: output.writeLine(flag, " traces=", r.flags[flag])
   output.writeLine("Header positions: ", if r.positioned == 0: "none"
     else: &"not checked: lineqc does not compare them ({r.positioned} traces carry one; " &
@@ -191,7 +191,7 @@ proc inspect(args: openArray[string]; output: File) =
   let shots = preconditions(g, f)
   let silent = shots.filterIt(f.traceKeys(it.traces).allIt(it.intervalUs <= 0))
   if silent.len > 0: output.writeLine(&"Sample interval: {num(silent[0].dtMs)} ms from the " &
-    &"binary header (the traces of {silent.len} records state none)")
+    &"binary header (the traces of {recordCount(silent.len)} state none)")
   for diagnostic in g.log: output.writeLine(diagnostic)
   var actual: FoldMap
   try: actual = initFoldMap(surveyGrid(g, maxBins = MaxBins), maxBins = MaxBins)
@@ -202,26 +202,28 @@ proc inspect(args: openArray[string]; output: File) =
   for shot in shots:
     var keys = f.traceKeys(shot.traces)
     let counts = f.index.entries[shot.traces].mapIt(int(it.numSamples))
-    for i, k in keys.mpairs: r.inferredAux += int(inferAuxiliary(k, f, shot.traces.a + i))
+    for i, k in keys.mpairs:
+      if k.status == tsUnknown and k.channel.isNaN and
+          f.traceField(shot.traces.a + i, "trace.traceNumberInField").intVal < 0:
+        k.status = tsAuxiliary
+        inc r.inferredAux
     var samples = newTraceTensor[float32](keys.len, max(counts))
     discard f.readTracesInto(shot.traces, samples, failed)
-    # meta borrows keys, counts and failed. Later edits to keys intentionally show through it.
-    let meta = initChunkMeta(rowsOf(keys, counts), shot.dtMs, failed = failed)
-    records(g, meta, shot.check.recordMatch, r, output)
-    clearOtherSource(keys, shot.check, r)
-    sourcePoints(g, keys, r, output)
-    amplitudes(samples, meta, keys, r, output)
-    firstBreaksAndSnr(samples, meta, r, output)
+    let meta = initChunkMeta(rowsOf(keys, counts), shot.dtMs, failed = failed) # Borrows keys.
+    r.checks.add recordCompleteness(g, meta, shot.check.recordMatch)
+    output.writeLine(r.checks[^1])
+    for station in r.checks[^1].missingStations: output.writeLine("  missing station ", station)
+    sourcePoints(g, keys, shot.check, r, output)
+    traceQc(samples, meta, keys, r, output)
     actual.addFold(meta) # Without a grid it bins nothing.
   summarizeReport(g, f.len, r, output)
   if actual.binning.inlines > 0: fold(g, actual, output)
   output.writeLine("Worst records by measurable SNR")
   for (db, ffid) in r.ranking.sorted[0..<min(r.ranking.len, WorstRecords)]:
-    output.writeLine(&"  record {ffid:g} SNR={db:.2f} dB")
+    output.writeLine(&"  record {num(ffid)} SNR={db:.2f} dB")
   if r.unranked.len > 0:
     output.writeLine("  no SNR (no live trace or no usable pick): records ", r.unranked.join(", "))
   output.writeLine(&"Elapsed {(getMonoTime() - started).inMilliseconds} ms")
-
 proc run*(args: openArray[string]; output = stdout; errors = stderr): int =
   ## Returns 1 for input errors, 2 for bad usage and 3 for files of another kind.
   if args.len != 4:
@@ -235,5 +237,4 @@ proc run*(args: openArray[string]; output = stdout; errors = stderr): int =
     except CatchableError as e:
       errors.writeLine("lineqc: ", e.msg)
       result = 1
-
 when isMainModule: quit(run(commandLineParams()))
