@@ -496,8 +496,12 @@ Give `carryPicks` one pick to find that wave along the receiver line. A click su
 one reference window. For a drag, pass the points as given picks if you want to see each
 one alongside the carry from its neighbour. Use NaN for rows without a given pick and
 `-1` in the order at a gap. Each comparison uses the picked trace's 30 ms before and
-10 ms after the pick. The model supplies an expected step. Pass an empty model to use
-the last carried step.
+10 ms after the pick. The model's times (`modelMs`, one per trace) give the expected step
+from trace to trace, and the search runs within `maxStepMs` of it. Without a model (an
+empty `modelMs`), the carry projects the last carried step instead, and fewer traces get a
+time: on the public vibrator line below, the share with a time falls from 75% to 61% at
+20 places and from 64% to 45% at 50 places. For the other ten picks it falls from 69% to 61%
+and from 47% to 34%.
 
 ```nim
 import std/math
@@ -528,10 +532,21 @@ doAssert carried[2].outcome == coCarried and carried[2].timeMs == 148
 ```
 
 `coGiven` keeps the user's time. `coCarried` gives a time with its source row and
-likeness. `coUnlike` means the wave couldn't be judged because of weak likeness
-or an edge fit. `coOpposite` means the windows are alike upside down. `coDead` covers dead, failed
-or masked traces and windows outside the usable samples or without energy.
-`coNone` means the trace was omitted or the carry never reached it.
+likeness. `coUnlike` means the wave couldn't be judged: its likeness is below
+`minLikeness`, or the fit is on the search edge. `coOpposite` means the windows are
+alike upside down. `coDead` covers dead, failed or masked traces and windows outside
+the usable samples or without energy. `coNone` means the trace was omitted or the carry
+never reached it.
+
+The reaches are in whole samples. `maxStepMs` (10 ms by default) is the search either side
+of the expected time, and a step must be at least one sample under it, since an edge fit is
+refused. At 4 ms the default reaches 2 samples, so only steps within 4 ms of the model's are
+found: an 8 ms step gets no time. On the public line thinned to 4 ms, the share with a time at
+20 places fell to 63% and 51% (75% and 69% at 2 ms). Use `maxStepMs: 12` at 4 ms: it brings
+them back to 73% and 69%. `firstStepMs` (30 ms by default) is the reach of the first step
+from the pick when the model gives no step for it. That reach must exceed the step between
+stations: on a synthetic 67 m line at 1,800 m/s the first step is 37 ms, beyond the default,
+and no trace gets a time.
 
 If two carries meet, the row shows the nearer pick's time and the other in
 `otherMs`. For example, “these two picks differ by 22 ms along the run” reports
@@ -540,7 +555,9 @@ each with its own time. A run without overlap gives NaN for the disagreement.
 
 On one public vibrator line at 25 m spacing and 2 ms sampling, the first ten
 places from a pick gave these rates among carried times, with likeness allowed
-down to 0.6. Use likeness to rank the matches.
+with `minLikeness` at 0.6. Use likeness to rank the matches. The default `minLikeness` is
+0.75: at the defaults a carry gives a time only at 0.75 and above, so of the table only the
+top half of the 0.70 row and the rows above it are in use.
 [Public line data](https://zenodo.org/records/25550039).
 
 | Likeness | Within 6 ms of the hand time | More than 12 ms from it |
@@ -551,6 +568,11 @@ down to 0.6. Use likeness to rank the matches.
 | 0.60 to below 0.70 | 67% | 21% |
 
 A pick on the next peak can slide back to the first peak on some traces.
+
+The defaults (`CarryParams()`: a 30 ms window before and 10 ms after the pick, `maxStepMs` 10 ms,
+`firstStepMs` 30 ms and `minLikeness` 0.75) were chosen on that one line only: 25 m spacing, a
+20 to 24 ms period and 2 ms sampling. They may not fit a wide node line. Check the carried
+times on your own data before you rely on them.
 
 ## A refraction fit per shot
 
