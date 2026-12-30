@@ -184,6 +184,12 @@ proc description(htmlOrRaw: JsonNode): string =
   else:
     htmlOrRaw.getStr.plain
 
+proc unescaped(description: string): string =
+  ## Decodes the entities that `nim jsondoc --raw` still writes into a module description.
+  ## One pass, so `&amp;lt;` reads back as `&lt;`, as the author wrote it.
+  description.multiReplace(("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"),
+    ("&amp;", "&"))
+
 proc firstSentence(description: string): string =
   let paragraph = description.split("\n\n", 1)[0].splitWhitespace.join(" ")
   let stop = paragraph.find(". ")
@@ -208,7 +214,7 @@ proc section(title: string; entries: seq[JsonNode]; lines: seq[string];
         comment = templateComment(lines, line, code)
     if comment.len > 0:
       result.add "\n" & comment & "\n"
-    elif "## " notin code:
+    elif entry["type"].getStr != "skType" or "## " notin code:
       bare.add name
     if raises.len > 0:
       result.add "\n" & raises & "\n"
@@ -330,7 +336,7 @@ proc apiText*(root: string; bare: var seq[string]): string =
     let anchor = title.toLowerAscii.replace("/", "")
     let summary =
       if title.startsWith("std/"): "Names from Nim's standard library."
-      else: docs[sources[title]]{"moduleDescription"}.description.firstSentence
+      else: docs[sources[title]]{"moduleDescription"}.description.unescaped.firstSentence
     result.add "- [" & title & "](#" & anchor & ")"
     if summary.len > 0:
       result.add " " & summary

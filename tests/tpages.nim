@@ -14,6 +14,10 @@
 ## in the page.
 ## A missing public comment, a disabled source fallback, and HTML in place of raw comments
 ## each fail the API checks.
+##
+## The module sentence holds a quote and an `&lt;`: the contents must show them as written,
+## not as HTML entities. A routine whose only `##` is on a parameter, and a const whose
+## string holds "## ", both lack a doc comment, so both must be listed as undocumented.
 
 import std/[algorithm, os, sets, strutils, tables, uri]
 from std/unicode import Rune, `$`, runes, size, toLower
@@ -102,7 +106,7 @@ proc last*(): int =
   1
 """)
   writeFile(src / "a.nim", """
-## The first sentence belongs in the contents. The rest stays in the module.
+## The first sentence has a "quote" and an &lt; sign. The rest stays in the module.
 
 import c
 export transitive
@@ -116,6 +120,10 @@ proc exposed*(): int =
   1
 proc privateProc*(): int = 2
 proc alsoPrivate*(): int = 3
+proc parameterOnly*(first: int, ## The first row.
+    last: int): int =
+  last - first
+const Heading* = "## Usage"
 
 type Window* = object
   ## A time window.
@@ -168,8 +176,8 @@ proc unused*(): int = 2
     "a qualified export must select only the requested name"
   doAssert "Borrows an element from the sequence." in api,
     "a lent return type hides its doc comment"
-  doAssert "- [a](#a) The first sentence belongs in the contents.\n" in api,
-    "a module's first sentence is missing from the contents"
+  doAssert "- [a](#a) The first sentence has a \"quote\" and an &lt; sign.\n" in api,
+    "a module's first sentence is missing from the contents or is HTML-escaped"
   for name in ["opening", "closing"]:
     doAssert "func " & name & "(w: Window): lent float64\n```\n\nReads the bound.\n" in api,
       "a template-made reader lacks its plain signature or comment: " & name
@@ -186,7 +194,8 @@ proc unused*(): int = 2
   doAssert "### `last`" in api, "a name declared in the umbrella is missing"
   doAssert "### `transitive`" in api and "### `unused`" notin api,
     "a transitive single-name export must select only the requested name"
-  doAssert bare == @["undocumented"], "wrong list of undocumented symbols: " & $bare
+  doAssert bare == @["parameterOnly", "Heading", "undocumented"],
+    "wrong list of undocumented symbols: " & $bare
 
 proc main*() =
   let root = currentSourcePath().parentDir.parentDir
