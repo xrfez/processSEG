@@ -3379,7 +3379,7 @@ DipEvidence = object
   filtered*: int             ## Rows filtered, or `Stopped` on cancellation.
   left*: int                 ## Rows left bit for bit, including unusable rows.
   empty*: int                ## Places without a usable trace, filled only for the transform.
-  maxOffset*: float64        ## Largest distance from a grid place, as a fraction of the spacing.
+  maxOffset*: float64        ## Largest distance of a used row from its grid place, as a fraction of the spacing.
 ```
 
 What a call did to the gather.
@@ -3411,7 +3411,11 @@ proc initDipPlan(T: typedesc[SampleType]; cut: DipCut; dtMs, spacing: float64;
                  samples, places: int): DipPlan[T]
 ```
 
-Plan for `samples` columns at `dtMs` ms and `places` grid places spaced in metres. Time is padded by at least 1.25× and space by at least 2×. Raises `ValueError` for an invalid cut, a nonpositive or nonfinite interval or spacing, or invalid sizes.
+Plan for `samples` columns at `dtMs` ms and `places` grid places `spacing` metres apart. `places` counts stations, not traces: the distance from the first to the last trace to filter, divided by `spacing`, rounded, plus 1. That is more than the trace count where stations are missing; auxiliary and dead traces need no place.
+
+A small error in `spacing` adds up along the line: 25 m on the ground is 24.99 m in projected coordinates at a scale of 0.9996, which is half a spacing after 1250 stations, and `filterDips` then refuses traces as off their places. Take `spacing` from the positions: the distance between two far traces divided by the difference of their station numbers.
+
+Time is padded by at least 1.25× and space by at least 2×. Raises `ValueError` for an invalid cut, a nonpositive or nonfinite interval or spacing, or invalid sizes.
 
 ### `workspaceSize`
 
@@ -3431,7 +3435,13 @@ proc filterDips[T: SampleType](p: DipPlan[T]; b: RowBlock[T]; meta: ChunkMeta;
                                ws: var Workspace; stop: StopCheck = nil): DipEvidence
 ```
 
-Filter one complete gather in place. Supply its full trace count and one receiver position in metres per row, in any order. The smallest position anchors the grid. Usable rows are balanced by RMS for the transform and restored to their own scale. Dead, auxiliary, failed, zero and nonfinite rows and padding past trace ends keep their bits. Raises `ValueError` before writing any samples for a partial gather, a trace window, multiple records, duplicate or off-grid places, more than half empty places, fewer than 12 live traces, or incompatible plan and input. Reserve `p.workspaceSize` in `ws`. A true `stop` before writeback returns `Stopped` in `filtered` and leaves every sample unchanged. The check is called between transform batches and once before writeback. A valid, reserved call does not allocate.
+Filter one complete gather in place. Supply its full trace count and one receiver position in metres per row, in any order. Usable rows are balanced by RMS for the transform and restored to their own scale. Dead, auxiliary, failed, zero and nonfinite rows and padding past trace ends keep their bits; the positions of those rows are not looked at and may be anything, NaN too.
+
+The grid lies at the median offset of the usable rows, so a trace off its place is the one refused, not its neighbours. The usable row with the smallest position has the first place. The 0 Hz part of a trace stays: remove its mean first if it has an offset.
+
+Raises `ValueError` before writing any samples for a partial gather, a trace window, multiple records, places that are shared, beyond the plan or more than a quarter of the spacing off the grid, more than half empty places, fewer than 12 usable traces, or incompatible plan and input. Reserve `p.workspaceSize` in `ws`.
+
+A true `stop` before writeback returns `Stopped` in `filtered` and leaves every sample unchanged. The check is called between transform batches and once before writeback. A valid, reserved call does not allocate.
 
 ## processSEG/fft/fk
 
