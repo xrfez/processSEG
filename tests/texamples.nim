@@ -1,12 +1,15 @@
 ## Exercises lineqc on synthetic SEG-Y and SPS files without a download.
 ## Removing the differing-bin filter, missing-record output or range grouping, or the
-## sample-dead status update changes the corresponding report. So do removing the source
-## point test, erasure, all-record summary, source fallback, join warning or auxiliary status.
+## sample-dead status update changes the corresponding report. So do removing the header
+## source test, its clearing, all-record summary, source fallback, join warning or auxiliary
+## status. Without its guard in `preconditions`, each row of not_for_this_file gets a report or
+## another sentence. Comparing the point alone breaks source_line_differs, and leaving out the
+## binary header's interval breaks interval_in_binary_header.
 ## Removing grid recovery or its availability check breaks the one-shot report. Removing the
 ## header position count or its absence case, the stated grid unit, or the SNR ranking also fails.
 ## The planted-fault report preserves the pick and SNR lines from the original program.
 
-import std/[assertions, os, parseutils, strutils, tempfiles]
+import std/[assertions, os, parseutils, sequtils, strutils, tempfiles]
 import parseSEG, processSEG
 import ../examples/lineqc
 import utils/synth
@@ -17,13 +20,15 @@ const
 
 type
   Survey = object
-    ## Records 10, 11, ... shot at points `firstPoint`, `firstPoint + 1`, ...
-    records = 4
+    ## Records `numbers` shot at points `firstPoint`, `firstPoint + 1`, ...
+    numbers = @[10, 11, 12, 13]
     firstPoint = 100.0
     unit = "Metres"    ## H20, or "" when no name is stated.
     unitFactor: string ## H201, when only a conversion to metres is stated.
 
   Change = proc (k: var TraceKeys; x: var seq[float32]) ## Plants a fault in one trace.
+  Patch = proc (bytes: var string; headers: seq[int])
+    ## Edits the written file. `headers` holds the offset of each trace header.
 
 proc writeSurvey(paths: openArray[string]; survey: Survey) =
   var sources, receivers, relations: SpsFile
@@ -32,13 +37,13 @@ proc writeSurvey(paths: openArray[string]; survey: Survey) =
   if survey.unitFactor.len > 0:
     sources.headers.add SpsHeader(code: "201", description: "Grid unit to metres",
         data: survey.unitFactor)
-  for i in 0..<survey.records:
+  for i, number in survey.numbers:
     var s = initSpsPoint(pkSource)
     (s.line, s.point) = (1.0, survey.firstPoint + i.float64)
     (s.easting, s.northing) = (1000.0 + 50.0 * i.float64, 1000.0)
     sources.points.add s
     var x = initSpsRelation()
-    (x.fieldRecord, x.srcLine, x.srcPoint) = (10 + i.int64, s.line, s.point)
+    (x.fieldRecord, x.srcLine, x.srcPoint) = (number.int64, s.line, s.point)
     (x.fromChannel, x.toChannel, x.channelIncrement) = (1'i64, Channels.int64, 1)
     (x.rcvLine, x.fromReceiver, x.toReceiver) = (1.0, 1.0, Channels.float64)
     relations.relations.add x
@@ -52,20 +57,20 @@ proc writeSurvey(paths: openArray[string]; survey: Survey) =
   doAssert not relations.writeSps(paths[3]).hasErrors
 
 proc writeRecords(path: string; survey: Survey; measurementSystem: int16; stations: bool;
-    change: Change; auxRecord = -1) =
+    change: Change; auxRecord = -1; patch: Patch = nil) =
   ## Writes the survey's records with right headers, in metres, but for what `change` does.
   ## `stations` writes line and point; without it a header has the source point alone.
   var writer = openSeismicWriter(path, SegyOutputOptions(measurementSystem: measurementSystem,
     stationHeader: stations))
-  for record in 0..<survey.records:
+  for record, number in survey.numbers:
     if record == auxRecord:
       var aux = initTraceKeys()
-      (aux.record, aux.channel, aux.intervalUs) = (10.0 + record.float64, -1.0, 2000.0)
+      (aux.record, aux.channel, aux.intervalUs) = (number.float64, -1.0, 2000.0)
       writer.writeTrace(aux, newSeq[float32](200))
     for i in 0..<Channels:
       var k = stationKeys(1000.0 + 50.0 * record.float64, 1025.0 + 25.0 * i.float64, 0, 0, 2)
       (k.srcY, k.rcvY) = (1000.0, 1000.0)
-      (k.record, k.channel) = (10.0 + record.float64, 1.0 + i.float64)
+      (k.record, k.channel) = (number.float64, 1.0 + i.float64)
       (k.srcLine, k.srcPoint) = (1.0, survey.firstPoint + record.float64)
       (k.rcvLine, k.rcvPoint) = (1.0, 1.0 + i.float64)
       var x = newSeq[float32](200)
@@ -74,6 +79,13 @@ proc writeRecords(path: string; survey: Survey; measurementSystem: int16; statio
       change(k, x)
       writer.writeTrace(k, x)
   doAssert not writer.close().hasErrors
+  if patch != nil:
+    var f = openSeismic(path)
+    let headers = f.index.entries.mapIt(int(it.offset))
+    f.close()
+    var bytes = readFile(path)
+    patch(bytes, headers)
+    writeFile(path, bytes)
 
 const
   HeaderPositions = "Header positions: not checked: lineqc does not compare them (24 traces carry one; " &
@@ -125,11 +137,11 @@ XPS 10 (by FFID 10, traces by station): 6 expected, 6 present (6 live), 0 missin
   first breaks confident=5 line-chosen=0 moved=0 verdict=lvNoDoubt SNR=31.72 dB rows=5
 Records=1 matched=1 traces=7 present=6 expected-in-matched=6 unknown negative-channel auxiliary=1
 Header source points unlike the survey's, joined by record and channel: 1 of 1 records
-  WRONG SOURCE POINT record 10: header 77, survey 100
-Station joins by stations=5
+  source differs: record 10: header 77, X file 1/100
+Station joins by stations=0
 Station joins via the source=0
 Station joins via the receiver=0
-Station joins by record number=1
+Station joins by record number=6
 Station joins ambiguous=0
 Station joins conflicting=0
 Station joins unmatched=0
@@ -198,14 +210,24 @@ proc main*() =
 
   proc reportOf(survey = Survey(); recorded = Survey(); change: Change = noChange;
       stations = false; auxRecord = -1; measurementSystem = 1'i16;
-      name = "clean_survey"): string =
+      name = "clean_survey"; patch: Patch = nil): string =
     writeSurvey(paths, survey)
-    writeRecords(paths[0], recorded, measurementSystem, stations, change, auxRecord)
+    writeRecords(paths[0], recorded, measurementSystem, stations, change, auxRecord, patch)
     doAssert run(paths) == 0, name & ": " & readFile(errors)
     doAssert readFile(errors) == "", name & ": unexpected stderr"
     for line in readFile(report).splitLines:
       if line.len > 0 and not line.startsWith("Elapsed "):
         result.add line.replace(dir & $DirSep, "<input>/") & "\n"
+
+  proc refused(sentence: string; survey = Survey(); recorded = Survey();
+      change: Change = noChange; stations = false; auxRecord = -1; patch: Patch = nil) =
+    writeSurvey(paths, survey)
+    writeRecords(paths[0], recorded, 1, stations, change, auxRecord, patch)
+    let code = run(paths)
+    doAssert code == 3 and readFile(report) == "" and
+      readFile(errors) == "lineqc: not for this file: " & sentence & "\n",
+      "not_for_this_file: expected exit 3 and `" & sentence & "`, got exit " & $code & ", `" &
+      readFile(errors) & "` and the report\n" & readFile(report)
 
   const
     RecordSummary = "Records=4 matched=4 traces=24 present=24 expected-in-matched=24"
@@ -215,7 +237,8 @@ proc main*() =
       "0 duplicated; traces 6: 6 live, 0 dead, 0 aux, 0 failed\n"
     FoldCounts = "Fold planned=24 live=24 differing bins=0 outside=0/0 no position=0/0"
     UnchangedSnr = " SNR=31.72 dB\n"
-    One = Survey(records: 1)
+    One = Survey(numbers: @[10])
+    ByStation = "traces by station"
 
   block clean_survey:
     checkReport(reportOf(), CleanReport, "clean_survey")
@@ -238,7 +261,7 @@ Bin 1/11 planned=1 live=0 delta=1
 Bin 1/12 planned=1 live=0 delta=1
 Fold planned=24 live=18 differing bins=6 outside=0/0 no position=0/0"""),
         ("  record 13" & UnchangedSnr, "")])
-      checkReport(reportOf(recorded = Survey(records: 3)), expected, "missing_record")
+      checkReport(reportOf(recorded = Survey(numbers: @[10, 11, 12])), expected, "missing_record")
 
     block dead_trace:
       proc dead(k: var TraceKeys; x: var seq[float32]) =
@@ -257,19 +280,25 @@ Fold planned=24 live=18 differing bins=6 outside=0/0 no position=0/0"""),
       doAssert "no SNR (no live trace or no usable pick): records 12\n" in
         reportOf(change = deadRecord), "the dead record was left out of the worst records"
 
-    block wrong_source_point:
-      proc wrong(k: var TraceKeys; x: var seq[float32]) =
-        if k.record == 11: k.srcPoint = 102
-      let expected = CleanReport.replace(PointSummary & "0 of 4 records\n",
-        PointSummary & "1 of 4 records\n  WRONG SOURCE POINT record 11: header 102, survey 101\n")
-      checkReport(reportOf(change = wrong), expected, "wrong_source_point without line")
-      let withLine = expected.replace("traces by channel", "traces by station").multiReplace([
+    block header_source_differs:
+      proc pointInRecord11(point: float64): Change =
+        result = proc (k: var TraceKeys; x: var seq[float32]) =
+          if k.record == 11: k.srcPoint = point
+      # 1/102 is another shot of the survey, but a point without a line does not say so.
+      for point in [77, 102]:
+        checkReport(reportOf(change = pointInRecord11(point.float64)), CleanReport.replace(
+          PointSummary & "0 of 4 records\n", PointSummary & "1 of 4 records\n" &
+          "  source differs: record 11: header " & $point & ", X file 1/101\n"),
+          "header_source_differs without line")
+      let withLine = CleanReport.replace("traces by channel", ByStation).multiReplace([
         ("XPS 11 (by FFID 11, traces by station)",
-          "XPS 11 (by FFID 11, traces by station); X source 1/101 differs from header 1/102"),
+          "XPS 11 (by FFID 11, traces by station); X source 1/101 differs from header 1/77"),
+        (PointSummary & "0 of 4 records\n", PointSummary &
+          "1 of 4 records\n  source differs: record 11: header 1/77, X file 1/101\n"),
         ("Station joins by stations=0", "Station joins by stations=18"),
         ("Station joins by record number=24", "Station joins by record number=6")])
-      checkReport(reportOf(change = wrong, stations = true), withLine,
-        "wrong_source_point with line")
+      checkReport(reportOf(change = pointInRecord11(77), stations = true), withLine,
+        "header_source_differs with line")
       proc wholePoint(k: var TraceKeys; x: var seq[float32]) = k.srcPoint += 0.5
       let halfPoints = Survey(firstPoint: 99.5)
       doAssert PointSummary & "0 of 4 records\n" in
@@ -278,7 +307,7 @@ Fold planned=24 live=18 differing bins=6 outside=0/0 no position=0/0"""),
     block every_source_point_differs:
       proc wrong(k: var TraceKeys; x: var seq[float32]) = k.srcPoint -= 60
       let expected = CleanReport.replace(PointSummary & "0 of 4 records", PointSummary &
-        "4 of 4 records, all of them, as in record 10: header 40, survey 100")
+        "4 of 4 records, all of them, as in record 10: header 40, X file 1/100")
       checkReport(reportOf(change = wrong), expected, "every_source_point_differs")
 
     block auxiliary_without_code:
@@ -322,6 +351,66 @@ Fold planned=24 live=18 differing bins=6 outside=0/0 no position=0/6"""),
       let byStation = reportOf(change = renumbered, stations = true)
       doAssert "XPS 11 (by source 1/101, traces by station); FFID 21 differs" in byStation and
         "Missing records: 0 of 4\n" in byStation, "unlisted_record: source fallback was lost"
+
+  block source_line_differs:
+    proc line7(k: var TraceKeys; x: var seq[float32]) = k.srcLine = 7
+    var expected = CleanReport.replace(PointSummary & "0 of 4 records", PointSummary &
+      "4 of 4 records, all of them, as in record 10: header 7/100, X file 1/100")
+    for i in 0..3:
+      expected = expected.replace("(by FFID " & $(10 + i) & ", traces by channel)", "(by FFID " &
+        $(10 + i) & ", traces by station); X source 1/" & $(100 + i) & " differs from header 7/" &
+        $(100 + i))
+    checkReport(reportOf(change = line7, stations = true), expected, "source_line_differs")
+
+  proc noInterval(traces: Slice[int]): Patch =
+    result = proc (bytes: var string; headers: seq[int]) =
+      for i in traces: (bytes[headers[i] + 116], bytes[headers[i] + 117]) = ('\0', '\0')
+
+  block interval_in_binary_header:
+    const First = "Sample interval: 2 ms from the binary header (the traces of "
+    checkReport(reportOf(patch = noInterval(0..23)), First & "4 records state none)\n" &
+      CleanReport, "interval_in_binary_header")
+    checkReport(reportOf(patch = noInterval(6..11)), First & "1 records state none)\n" &
+      CleanReport, "interval_in_binary_header of one record")
+    checkReport(reportOf(patch = noInterval(7..7)), CleanReport, "one trace without an interval")
+
+  block not_for_this_file:
+    block several_sources:
+      proc unnumbered(k: var TraceKeys; x: var seq[float32]) = k.record = 0
+      refused("traces 1-24 are not one shot (4 sources under record number 0)",
+        change = unnumbered, stations = true)
+      proc oneTrace(k: var TraceKeys; x: var seq[float32]) =
+        if k.record == 11 and k.channel == 1: k.srcPoint = 77
+      refused("traces 7-12 are not one shot (2 sources under record number 11)",
+        change = oneTrace)
+
+    block sorted_otherwise:
+      proc sorting(code: int): Patch =
+        result = proc (bytes: var string; headers: seq[int]) = bytes[3229] = chr(code)
+      for (code, kind) in {2: "cmp", 4: "stack", 6: "receiver", 7: "offset"}:
+        refused("the file is sorted as " & kind & " gathers", patch = sorting(code))
+
+    block repeated_number:
+      let restarted = Survey(numbers: @[10, 11, 12, 10])
+      refused("record number 10 comes twice (traces 1-6 and 19-24)", restarted, restarted)
+
+    block two_sources_in_x_file:
+      refused("the X file lists record 10 for two sources (1/100 and 1/103)",
+        Survey(numbers: @[10, 11, 12, 10]), Survey(numbers: @[10, 11, 12]))
+
+    block numbers_one_ahead:
+      refused("record 11 is source 1/101 by its number and 1/100 by its header, both shots of " &
+        "this survey (3 of 4 records so); nothing says which is right",
+        recorded = Survey(numbers: @[11, 12, 13, 14]), stations = true)
+
+    block intervals:
+      proc nowhere(bytes: var string; headers: seq[int]) =
+        noInterval(0..23)(bytes, headers)
+        (bytes[3216], bytes[3217]) = ('\0', '\0')
+      refused("record 10 states no sample interval, nor does the binary header", patch = nowhere)
+      proc two(k: var TraceKeys; x: var seq[float32]) =
+        if k.record == 11 and k.channel > 3: k.intervalUs = 4000
+      refused("record 11 states two sample intervals (2000 and 4000 µs)", change = two)
 
   block one_shot_survey:
     let text = reportOf(One, One, name = "one_shot_survey")
@@ -373,15 +462,16 @@ Fold planned=24 live=18 differing bins=6 outside=0/0 no position=0/6"""),
       CleanReport.replace(") Metres\n", ") 0.5 m per survey unit\n"), "grid unit factor only")
 
   block unchanged:
-    # Same inputs as 70baf0a's planted_faults fixture.
+    # 70baf0a's planted_faults fixture, but for the wrong point in every trace: in one alone it
+    # makes two sources, and the file is refused.
     proc planted(k: var TraceKeys; x: var seq[float32]) =
-      if k.channel == 1: (k.srcLine, k.srcPoint) = (NaN, 77.0)
+      (k.srcLine, k.srcPoint) = (NaN, 77.0)
       if k.channel == 2: x = newSeq[float32](x.len)
       (k.srcX, k.srcY) = (k.srcX + 20, k.srcY - 10)
       (k.rcvX, k.rcvY) = (k.rcvX + 20, k.rcvY - 10)
       if k.channel == 3: k.rcvX += 12
       inFeet(k, x)
-    let text = reportOf(Survey(records: 2), One, planted, stations = true, auxRecord = 0,
+    let text = reportOf(Survey(numbers: @[10, 11]), One, planted, stations = true, auxRecord = 0,
       measurementSystem = 2)
     var kept = ""
     for line in text.splitLines:
