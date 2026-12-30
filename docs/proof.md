@@ -70,7 +70,9 @@ Set-Location ..\..
 
 ## The report
 
-A Linux x86-64 release build produced 2,940 lines. The excerpt omits
+The line is of the kind lineqc is for: 251 runs of 284 traces, each with a field record
+number of its own and one source point, all at 2 ms. A Linux x86-64 release build
+produced 2,940 lines. The excerpt omits
 repeated trace flags, record lines and zero counts.
 
 ```text
@@ -84,7 +86,7 @@ XPS 231 (by FFID 231, traces by channel): 282 expected, 282 present (282 live), 
 …
 Records=251 matched=251 traces=71284 present=70782 expected-in-matched=70782 unknown negative-channel auxiliary=502
 Missing records: 0 of 251
-Header source points unlike the survey's, joined by record and channel: 251 of 251 records, all of them, as in record 231: header 32, survey 701
+Header source points unlike the survey's, joined by record and channel: 251 of 251 records, all of them, as in record 231: header 32, X file 1/701
 …
 Station joins by record number=70782
 …
@@ -103,12 +105,13 @@ Worst records by measurable SNR
   record 385 SNR=5.62 dB
   record 277 SNR=5.70 dB
   record 334 SNR=5.94 dB
-Elapsed 27410 ms
+Elapsed 28823 ms
 ```
 
 On an AMD Ryzen 9 3950X with Nim 2.4.4 and `-d:release`, the Linux process took
-27.438 s wall time and peaked at 458,296 KiB RSS, measured with the operating
-system's child-process resource usage. All 2,401
+28.890 s wall time and peaked at 455,864 KiB RSS, measured with the operating
+system's child-process resource usage. Other work was running on the machine:
+the same run took between 15 and 29 s. All 2,401
 high-RMS flags fell within 12 channels of nominal source channel 141.
 Near-source energy can raise whole-trace RMS. There were five weak flags and
 no dead traces. The record line gave 4,442 doubtful picks a choice, moving

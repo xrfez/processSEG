@@ -27,8 +27,10 @@ of an `.ops` file, are receiver-domain relations (`rdReceiver`); parseSEG's
 header stations are the truth:** a trace that carries both stations takes their
 coordinates directly; a trace with only a source station is found among the X records of
 that source, then by channel; the field record number (FFID) is a fallback only.
-When the header source point differs from the survey's point for that field record,
-the [lineqc example](../../examples/README.md) clears it before joining by record and channel.
+The [lineqc example](../../examples/README.md) finds a record by its number first. It clears a
+header source that differs from that X record's, and joins by record and channel, when the
+survey has no such shot or the header gives a point without a line. When the header station is
+another shot of the survey, it stops: nothing says whether the number or the station is right.
 This matters on real data. In the Morgantown survey (the reference data of these tests), the
 SEG-D file `00000151_12900_11300.sgd` has FFID 151 and source 129/113, but the XPS lists
 that source as record 77, and its record 151 is another shot (511/117). Joining by FFID

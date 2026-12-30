@@ -1,9 +1,11 @@
 # Field QC for a SEG-Y line
 
-lineqc reads one SEG-Y file of shot records and the S, R and X files of its survey, and takes
-the SEG-Y as the whole survey. For each check it prints what it counted, or one line
-`not checked: <reason>`. It names a fault only where it measured one. It exits 1 when a file
-cannot be read and 2 for bad usage.
+lineqc is for one SEG-Y file of shot records, one record number per shot, and the S, R and X
+files of its survey; it takes the SEG-Y as the whole survey. It tests that first, from the
+headers alone: for another kind of file it prints one sentence that says which, and exits 3.
+For each check it then prints what it counted, or one line `not checked: <reason>`. Where two
+numbers disagree it prints both and calls neither wrong. It exits 1 when a file cannot be read
+and 2 for bad usage.
 
 See the [public Line 001 run](../docs/proof.md) for a checked download and a worked report.
 
@@ -26,19 +28,48 @@ nim c -d:release --path:src --out:bin/lineqc.exe examples/lineqc.nim
 ```
 
 Use the S file for sources, R for receivers, and X for the field-record and
-channel assignments. Each record needs a common sample interval. SPS line
-names can be numeric or have distinct numeric suffixes. The report counts survey
-records without a matching shot and lists them as ranges. A negative raw channel
+channel assignments. SPS line names can be numeric or have distinct numeric
+suffixes. The report counts survey records without a matching shot and lists
+them as ranges. A negative raw channel
 with unclassified trace status and a missing channel key is treated as auxiliary
 and counted explicitly.
 
+**Which files.** A file of another kind gets one of these sentences on standard
+error, after `lineqc: not for this file: `, and no report. Traces are counted
+from 1, and a source is written as line/point.
+
+- `traces <a>-<b> are not one shot (<n> sources under record number <r>)`, or
+  `the file is sorted as <kind> gathers`: write the shots one after another, each
+  with a record number of its own, and correct any trace whose header names another
+  source than its shot. A file sorted by midpoint, receiver or offset, or a stack,
+  has to go back to shot order first.
+- `record number <r> comes twice (traces <a>-<b> and <c>-<d>)`: the numbers start
+  again or a shot is split. Run each part with its own survey files, or renumber
+  the records in both the SEG-Y and the X file.
+- `the X file lists record <r> for two sources (<l/p> and <l/p>)`: correct the
+  record number of one of them in the X file, or split the survey as above.
+- `record <r> is source <l/p> by its number and <l/p> by its header, both shots of
+  this survey (<n> of <m> records so); nothing says which is right`: compare a few
+  records with the observer's log, then correct the record numbers or the header
+  stations. If most records are listed, the numbers may be shifted.
+- `record <r> states no sample interval, nor does the binary header`, or `record <r>
+  states two sample intervals (<x> and <y> µs)`: write the true interval into the
+  headers, or resample or take out the traces that differ.
+
+The exit code is 0 for a report, 1 when a file cannot be read, 2 for bad usage and
+3 for a file of another kind.
+
+**Sample interval.** It comes from the trace headers. For a record whose traces all
+state none, lineqc takes the binary header's, and the first line of the report says so.
+
 **Source points.** Each record is found by its field record number first, then by
-its header source station. If a trace's header source point differs from the
-survey's, the trace is joined by record and channel. Its record is listed as
-`WRONG SOURCE POINT` with both numbers: check it for a mix-up of shot and record
-numbers. When every record differs, the headers usually number the points another
-way, and one line with the first record as the example replaces the list.
-Points are compared as whole numbers.
+its header source station. If its header source differs from the X file's and is no
+shot of the survey, or is a point without a line, the traces are joined by record
+and channel. The record is listed as `source differs` with both sources: check it
+for a mix-up of shot and record numbers. When every record differs, the headers
+usually number the points another way, and one line with the first record as the
+example replaces the list. A line and point are compared as a station. A point
+without a line is compared as a whole number.
 
 **Fold.** Live fold uses midpoints from joined survey stations and excludes
 auxiliary, dead, and failed traces. The report lists bins where live and planned
