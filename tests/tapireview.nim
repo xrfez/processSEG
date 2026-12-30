@@ -2,6 +2,7 @@
 ## the module doc comments and parseSEG's prefetch docs).
 ## Without the whitening export, initWhitenPlan was undeclared.
 ## Without the heading export, the node example failed with undeclared ShotMotion.
+## Without the wave-step export, WaveStep was undeclared.
 
 import std/[assertions, math, os, strutils]
 import parseSEG, processSEG
@@ -292,5 +293,33 @@ proc main*() =
     doAssert maxAbsDiff(expected, output) == 0
 
   echo "tapireview: ok"
+
+  block marked_wave_pair:
+    const dt = 2.0
+    const cols = 180
+    let model = [140.0, 150.0]
+    var keys = [initTraceKeys(), initTraceKeys()]
+    var samples = zeros[float32](2, cols)
+    let b = rowBlock(samples)
+    for r in 0..1:
+      keys[r].status = tsLive
+      keys[r].intervalUs = 1000 * dt
+      keys[r].t0Ms = 0
+      b.row(r).addRicker(dt, model[r] + 6.0 * float64(r), 18)
+    let counts = [cols, cols]
+    let meta = initChunkMeta(rowsOf(keys, counts), dt)
+    var picks = [FirstBreakPick(timeMs: 140, confidence: 0.9),
+      FirstBreakPick(timeMs: 176, confidence: 0.9)]
+    var steps: seq[WaveStep]
+    waveSteps(b, meta, model, [1, 0], [true, true], WaveStepParams(places: 1), steps)
+    doAssert steps[1].other == 0 and steps[1].outcome == soStep and steps[1].stepMs == -6
+    var jumps: seq[StepJump]
+    stepJumps(picks, model, steps, dst = jumps)
+    doAssert jumps.len == 1 and jumps[0].first == 1 and jumps[0].second == 0
+    doAssert jumps[0].jumpMs == -20
+    # Applying either suggested move takes the pair out of the list.
+    picks[jumps[0].second].timeMs -= jumps[0].jumpMs
+    stepJumps(picks, model, steps, dst = jumps)
+    doAssert jumps.len == 0
 
 when isMainModule: main()

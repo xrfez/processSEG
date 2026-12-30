@@ -937,9 +937,19 @@ processSEG's QC modules score this automatically (experimental for land data):
   agree to report `cvOther`. Jumps together, at line ends or beside dead traces can read
   “cannot judge”. A pick retains its time and confidence. A real delay and a whole lost
   cycle give the same evidence. When the stack at the picks has a
-  period, the alignment search is held to half that period. Tried on synthetic data and
-  on one real record only.
+  period, the alignment search is held to half that period.
   See [cycle agreement](guide/qc.md#cycle-agreement-along-a-receiver-line).
+- `waveSteps(rowBlock(samples), meta, modelMs, order, mask, params, steps)`
+  (`qc/breakstep`) compares windows about the model times. Give the desired receiver, shot
+  or CMP order, with `-1` at a gap. For two marked rows, pass those two indices and
+  `WaveStepParams(places: 1)`. The step for the pair is in the first row's slot. In a gather,
+  read row `r` at slots `r * params.places + place` for `place` in `0 ..< params.places`.
+  Show `soStep` with its signed `stepMs` and likeness, `soOpposite` as “upside down”, and
+  `soUnsure` as “cannot judge”. `soNone` marks an empty slot.
+  Use `stepJumps(picks, modelMs, steps, dst = jumps)` to list the largest departures between
+  the steps of sure picks and their waves. For a positive `jumpMs`, offer the second pick
+  earlier or the first later by that amount. Reuse both output sequences across calls.
+  See [wave steps and pick jumps](guide/qc.md#where-two-neighbours-picks-jump-and-the-wave-does-not).
 - `fitShot([samples,] meta, picks, params, fit)` (`qc/shotfit`), per shot (a `meta.sub`
   of its rows): a two-segment (crossover) L1 fit or an offset-binned one on the confident
   picks; residuals minus the neighbours' median along the spread (a laterally varying

@@ -3,6 +3,7 @@
 ## Without the measuregrid export, LonLat was undeclared.
 ## Without the whitening export, WhitenPlan was undeclared.
 ## Without the heading export, ShotMotion was undeclared.
+## Without the wave-step export, WaveStepParams was undeclared.
 
 import std/assertions
 {.warning[UnusedImport]: off.}
@@ -46,5 +47,9 @@ proc main*() =
     let frame: FrameHeading = fit.frames[hdLeft]
     doAssert motion.why == smWindowOutside and fit.why == {hfTooFew} and
       fit.hand == hwOpen and frame.why == {hfTooFew}
+  block wave_steps:
+    doAssert WaveStepParams().places == 2
+    doAssert declared(waveSteps) and declared(stepJumps)
+    doAssert not declared(lagSums), "correlation sums stay in the QC modules"
 
 when isMainModule: main()

@@ -27,6 +27,10 @@
   `withCorrections` to budget for a trace list and its correction lookup table.
 - `semblanceWorkspace` requires a finite positive sample interval, including for scans
   with a single time.
+- `waveSteps` compares waves around model times in a caller-ordered gather and reports
+  model-relative steps, likeness and polarity evidence. `stepJumps` ranks pairs of sure
+  picks by how far their step departs from the wave's. Use both with reusable output
+  sequences and put `-1` in the order at a gap.
 
 ## 0.27.0
 
