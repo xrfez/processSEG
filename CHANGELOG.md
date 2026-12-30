@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.28.0
 
+- Built and tested with Nim 2.4.4 and against parseSEG 0.33.0, as 0.27.0 was. `requires`
+  still names parseSEG 0.31.0 or newer.
 - `FirstBreakParams.pickMethod` now defaults to the new `pmAuto`; the default was
   `pmEnergyRatio`. `pmAuto` uses STA/LTA without a velocity guide, including in a fixed search
   window, and the modified energy ratio beside a velocity guide. Explicit picker choices keep
@@ -33,6 +35,7 @@
   "cannot tell". Each frame reports the sizes' first-order effect as `turnDeg`, plus scatter
   and polarity. See the
   [node guide](docs/guide/nodes.md#estimating-the-heading-from-first-arrivals).
+  Tried on synthetic data only.
 - Brute stacks skip traces whose own and datum statics sum to a non-finite value.
   An infinite `staticMs` correction reports its index in `corrections`.
 - `bruteStackMemory` includes each worker's statics buffer. Pass `listedTraces` and
