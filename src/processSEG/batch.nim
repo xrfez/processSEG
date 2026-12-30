@@ -2,9 +2,10 @@
 ## Use `writeStack` to save a stack as SEG-Y or `stackKeys` and
 ## `stackOverrides` to write it through parseSEG's writer.
 ##
-## A brute stack reads the traces through parseSEG's prefetcher and, on its
-## decode workers (the prefetcher's `transform` hook, with `uniform = true`),
-## runs on each chunk while it is in cache.
+## A brute stack reads the traces through parseSEG's prefetcher. With stored
+## keys, its decode workers run these steps on each uniform chunk in cache.
+## Without stored keys, the calling thread reads the keys from the headers
+## and runs the same steps with the same chunk boundaries.
 ##
 ## 1. Optional polarity and whole-sample shifts on the decoded traces.
 ## 2. Optional statics: a trace's own (`TraceCorrection.staticMs`) and the
@@ -17,7 +18,7 @@
 ## non-zero samples, as in `addLive`.
 ##
 ## ```nim
-## var f = openSeismic("line.sgy", keys = true)
+## var f = openSeismic("line.sgy")
 ## var opts = initBruteStackOptions(flow = initPipeline([bandPassOp(
 ##   Corners(f1: 4, f2: 8, f3: 60, f4: 80))]))
 ## opts.workers = 4
@@ -91,7 +92,8 @@
 ## consumer holds; a chunk is `chunkTraces` rows of the longer of the input
 ## trace and the stack), each worker's scratch and statics buffer, and, for
 ## a list selection, a copy of the list and a lookup table if corrections
-## are supplied. `bruteStackMemory` estimates the total.
+## are supplied. Header reads without stored keys also hold one chunk of
+## scratch samples and metadata. `bruteStackMemory` estimates the total.
 
 import std/[atomics, importutils, math, options, tables]
 import parseSEG
@@ -120,7 +122,7 @@ type
     norm*: FoldNorm ## Normalization of the stack.
     samples*: int ## Stack samples; 0: the longest input trace's.
     startMs*: float64 ## Time of the stack's sample 0.
-    workers*: int ## Prefetch (and processing) threads.
+    workers*: int ## Prefetch threads, also used for processing with stored keys.
     chunkTraces*: int ## Traces per prefetch chunk.
     maxRingBytes*: int ## Prefetch ring cap (parseSEG's default: 4 MiB).
     velocityCacheBytes*: int ## Each worker's cache of `VelocityField`
@@ -210,11 +212,14 @@ func bruteStackMemory*(T: typedesc[SampleType], bins, samples, inSamples,
   ##   column cache and `chunkTraces` float64 statics. The cache takes up to
   ##   `velocityCacheBytes` with at least one column and at most one per bin.
   ##   A velocity function takes one column.
+  ## - Scratch for a file without stored keys: one sample chunk and
+  ##   `chunkTraces` rows of two keys, a trace entry and a failed-row index.
   ## - The list copy (one `int` per trace) and, with corrections, the table
   ##   mapping trace indices to positions (three `int`s per slot).
   ##
-  ## Not counted: the ring's list of failed rows, 24 bytes a row of each chunk,
-  ## which shows only with short traces in chunks of tens of thousands.
+  ## Outside the estimate are the file index (24 bytes per trace, 208 with
+  ## stored keys), parseSEG's read cache (64 MiB per unmapped file), and the ring's
+  ## failed-row lists (24 bytes per row of each chunk).
   ##
   ## A flow with several long filters may need more scratch. `plan.workspaceSize`
   ## gives the exact scratch for that flow. Raises `ValueError` for a negative
@@ -238,7 +243,9 @@ func bruteStackMemory*(T: typedesc[SampleType], bins, samples, inSamples,
     # check above also bounds the argument to nextPowerOfTwo.
     let slots = nextPowerOfTwo(listedTraces + listedTraces div 2 + 4)
     selectionBytes = addSize(listBytes, mulSize(3 * sizeof(int), slots))
-  addSize(addSize(addSize(stack, ring), workerBytes), selectionBytes)
+  let keyScratch = addSize(chunk, mulSize(chunkTraces,
+    2 * sizeof(TraceKeys) + sizeof(TraceEntry) + sizeof(int)))
+  addSize(addSize(addSize(stack, ring), workerBytes), addSize(selectionBytes, keyScratch))
 
 type
   VelKind = enum velFunction, velField
@@ -317,76 +324,74 @@ func stackable[T](job: ptr Job[T], k: TraceKeys, bin: int,
     not k.t0Ms.isNaN and k.intervalUs == job.intervalUs and
     abs(staticMs) < Inf
 
+proc correctRows[T](job: ptr Job[T], s: ptr WorkerState[T],
+    samples: ptr UncheckedArray[T], rows, cols: int, keyed, traces: TraceRows,
+    failed: openArray[int]) {.inline, gcsafe.} =
+  # Correct a uniform chunk in place. The original view gives the trace
+  # indices for corrections even when the keys live in a separate buffer.
+  if job.samples == 0: return
+  if keyed.keysAt(0).intervalUs != job.intervalUs:
+    for r in 0..<rows: zeroMem(addr samples[r * cols], job.samples * sizeof(T))
+    return
+  let meta = initChunkMeta(keyed, job.dtMs, 0, failed)
+  let n = job.inSamples
+  # A stack longer than the input widens the rows (cols > n). The flow
+  # sees what it was compiled for, rows of n samples: they are moved to
+  # the front of the chunk first, and corrected from the last row down, so
+  # that a wide output row never covers an input row still to come.
+  if cols > n:
+    for r in 1 ..< rows:
+      moveMem(addr samples[r * n], addr samples[r * cols], n * sizeof(T))
+  let b = rowBlock(samples.toOpenArray(0, rows * n - 1), rows, n)
+  template rowStatics: untyped = s.staticsMs.toOpenArray(0, rows - 1)
+  if job.useStatics: staticsInto(meta, job.statics, rowStatics)
+  else:
+    for r in 0..<rows: s.staticsMs[r] = 0
+  if job.corrections != nil:
+    for r in 0..<rows:
+      let trace = traces.traceOf(r)
+      let pos = if job.correctionPositions != nil: job.correctionPositions[][trace]
+        else: trace - job.firstTrace
+      let edit = job.corrections[pos]
+      let width = meta.liveSamples(r, n)
+      if edit.polarity == -1: reversePolarity(b.row(r, width))
+      timeShift(b.row(r, width), edit.shiftSamples)
+      s.staticsMs[r] += edit.staticMs
+  if job.useStatics or job.corrections != nil:
+    applyStatics(b, meta, rowStatics, job.staticsInterp) # non-finite: untouched
+  {.cast(gcsafe).}:
+    job.plan[].apply(b, meta, s.ws)
+  for r in countdown(rows - 1, 0):
+    let dst = cast[ptr UncheckedArray[T]](addr samples[r * cols])
+    let k = meta.keys(r)
+    let bin = if meta.isLive(r): job.binning[].binOf(k) else: -1
+    if job.stackable(k, bin, s.staticsMs[r]):
+      var sloth: ptr UncheckedArray[float64]
+      {.cast(gcsafe).}:
+        sloth = slothOf(job, s[], bin)
+      discard nmoSlothInto(b.row(r, meta.liveSamples(r, n)),
+        meta.sampleTimeMs(r, 0), s.row, job.startMs, job.dtMs, k.offset,
+        sloth.toOpenArray(0, job.samples - 1), job.nmo)
+      copyMem(dst, addr s.row[0], job.samples * sizeof(T))
+    else:
+      zeroMem(dst, job.samples * sizeof(T))
+
 proc correctChunk[T](worker: int, samples: ptr UncheckedArray[T], rows, cols: int,
     traces: TraceRows, failed: openArray[int], user: pointer) {.nimcall,
     gcsafe, raises: [].} =
-  # The prefetcher's transform, on a decode worker: trace corrections, statics
-  # and the flow, then every stackable row NMO-corrected onto the stack's axis,
-  # in place (the first `job.samples` columns of its row). Every other row
-  # is zeroed there, so the consumer finds no live span in it. Nothing here
-  # touches the stack: the consumer adds the rows, in chunk order.
   let job = cast[ptr Job[T]](user)
   let s = addr job.states[worker]
-  if s.failed or rows == 0 or job.samples == 0: return
-  try:
-    if traces.keysAt(0).intervalUs != job.intervalUs:
-      for r in 0..<rows: zeroMem(addr samples[r * cols], job.samples * sizeof(T))
-      return
-    let meta = initChunkMeta(traces, job.dtMs, 0, failed)
-    let n = job.inSamples
-    # A stack longer than the input widens the rows (cols > n). The flow
-    # sees what it was compiled for, rows of n samples: they are moved to
-    # the front of the chunk first, and corrected from the last row down, so
-    # that a wide output row never covers an input row still to come.
-    if cols > n:
-      for r in 1 ..< rows:
-        moveMem(addr samples[r * n], addr samples[r * cols], n * sizeof(T))
-    let b = rowBlock(samples.toOpenArray(0, rows * n - 1), rows, n)
-    template rowStatics: untyped = s.staticsMs.toOpenArray(0, rows - 1)
-    if job.useStatics: staticsInto(meta, job.statics, rowStatics)
-    else:
-      for r in 0..<rows: s.staticsMs[r] = 0
-    if job.corrections != nil:
-      for r in 0..<rows:
-        let trace = traces.traceOf(r)
-        let pos = if job.correctionPositions != nil: job.correctionPositions[][trace]
-          else: trace - job.firstTrace
-        let edit = job.corrections[pos]
-        let width = meta.liveSamples(r, n)
-        if edit.polarity == -1: reversePolarity(b.row(r, width))
-        timeShift(b.row(r, width), edit.shiftSamples)
-        s.staticsMs[r] += edit.staticMs
-    if job.useStatics or job.corrections != nil:
-      applyStatics(b, meta, rowStatics, job.staticsInterp) # non-finite: untouched
-    {.cast(gcsafe).}:
-      job.plan[].apply(b, meta, s.ws)
-    for r in countdown(rows - 1, 0):
-      let dst = cast[ptr UncheckedArray[T]](addr samples[r * cols])
-      let k = meta.keys(r)
-      let bin = if meta.isLive(r): job.binning[].binOf(k) else: -1
-      if job.stackable(k, bin, s.staticsMs[r]):
-        var sloth: ptr UncheckedArray[float64]
-        {.cast(gcsafe).}:
-          sloth = slothOf(job, s[], bin)
-        discard nmoSlothInto(b.row(r, meta.liveSamples(r, n)),
-          meta.sampleTimeMs(r, 0), s.row, job.startMs, job.dtMs, k.offset,
-          sloth.toOpenArray(0, job.samples - 1), job.nmo)
-        copyMem(dst, addr s.row[0], job.samples * sizeof(T))
-      else:
-        zeroMem(dst, job.samples * sizeof(T))
-  except CatchableError as e:
-    job.note(s[], e.msg)
+  if not (s.failed or rows == 0):
+    try:
+      correctRows(job, s, samples, rows, cols, traces, traces, failed)
+    except CatchableError as e:
+      job.note(s[], e.msg)
 
-proc stackChunk[T](acc: var StackAccumulator[T], c: PrefetchChunk[T],
-    binning: Binning, dtMs: float64): bool =
-  # On the calling thread: adds the corrected rows of a chunk to their bins,
-  # in row order. Which rows are live and where they go is decided from the
-  # keys again (the transform has no channel to say so but the samples).
+proc stackRows[T](acc: var StackAccumulator[T], b: RowBlock[T], meta: ChunkMeta,
+    binning: Binning): bool {.inline.} =
+  # On the calling thread: add the corrected rows in selection order.
   privateAccess(StackAccumulator[T])
-  if c.count == 0: return
-  let meta = initChunkMeta(c.rows, dtMs, 0, c.failedRows)
-  let b = rowBlock(c.samples)
-  for r in 0 ..< c.count:
+  for r in 0 ..< meta.len:
     if meta.isLive(r):
       let bin = binning.binOf(meta.keys(r))
       var added = false
@@ -411,24 +416,131 @@ type TraceSel = object
 func len(sel: TraceSel): int =
   if sel.listed: sel.list.len else: max(sel.span.b - sel.span.a + 1, 0)
 
+proc checkInterval(k: TraceKeys, rows: TraceRows, i: int, us: var float64,
+    longest: var int) {.inline.} =
+  let x = k.intervalUs
+  if k.status in {tsLive, tsUnknown} and x > 0 and x < Inf:
+    if us.isNaN: us = x
+    elif x != us:
+      raise newException(ValueError, "the live traces have different sample " &
+        "intervals (" & $us & " and " & $x & " µs, trace " & $rows.traceOf(i) &
+        "): stack the traces of one interval (one channel set)")
+    longest = max(longest, rows.numSamples(i))
+
+proc requireInterval(us: float64) =
+  if us.isNaN:
+    raise newException(ValueError, "no live traces with a sample interval to stack")
+
 proc liveTraces(rows: TraceRows): (float64, int) =
   # The one sample interval of the live traces (in µs) and their longest
   # length; traces without an interval are left out (and skipped later).
   var us = NaN
   var longest = 0
   for i in 0 ..< rows.len:
-    let k = rows.keysAt(i)
-    let x = k.intervalUs
-    if k.status in {tsLive, tsUnknown} and x > 0 and x < Inf:
-      if us.isNaN: us = x
-      elif x != us:
-        raise newException(ValueError, "the live traces have different sample " &
-          "intervals (" & $us & " and " & $x & " µs, trace " & $rows.traceOf(i) &
-          "): stack the traces of one interval (one channel set)")
-      longest = max(longest, rows.numSamples(i))
-  if us.isNaN:
-    raise newException(ValueError, "no live traces with a sample interval to stack")
+    checkInterval(rows.keysAt(i), rows, i, us, longest)
+  requireInterval(us)
   (us, longest)
+
+proc readKeys(f: SeismicFile, rows: TraceRows, list: ptr UncheckedArray[int],
+    first: int, dst: var openArray[TraceKeys]) =
+  if list == nil:
+    let trace = rows.traceOf(first)
+    f.traceKeysInto(trace ..< trace + dst.len, dst)
+  else:
+    f.traceKeysInto(list.toOpenArray(first, first + dst.high), dst)
+
+proc liveTraces(f: SeismicFile, rows: TraceRows, binning: Binning, list: ptr UncheckedArray[int],
+    keys: var openArray[TraceKeys]): (float64, int) =
+  var us = NaN
+  var longest = 0
+  var hasBin = false
+  var first = 0
+  while first < rows.len:
+    let count = min(keys.len, rows.len - first)
+    f.readKeys(rows, list, first, keys.toOpenArray(0, count - 1))
+    for r in 0..<count:
+      let k = keys[r]
+      checkInterval(k, rows, first + r, us, longest)
+      hasBin = hasBin or binning.binOf(k) >= 0
+    first += count
+  requireInterval(us)
+  if not hasBin:
+    raise newException(ValueError, "bruteStack: no selected trace falls in the binning " &
+      "using its headers. If geometry is missing, open with keys = true and join the " &
+      "survey with applySurvey")
+  (us, longest)
+
+proc reportChunk(progress: Progress, done, total: int64) {.inline.} =
+  if progress != nil and done < total and not progress(done, total):
+    raiseCancelled("bruteStack cancelled")
+
+proc stackWithoutKeys[T](acc: var StackAccumulator[T], p: var Prefetcher[T],
+    f: SeismicFile, rows: TraceRows, list: ptr UncheckedArray[int], job: var Job[T],
+    keys: var openArray[TraceKeys], progress: Progress, resetOnFailure: var bool) =
+  # Only the caller reads keys. The decoder workers read samples through
+  # parseSEG's shared map or locked read cache and never touch these buffers.
+  # Its keyless prefetcher has fixed chunk boundaries. Rebuild the uniform
+  # chunks here so flows operating per panel see exactly the same rows.
+  privateAccess(StackAccumulator[T])
+  privateAccess(TraceRows)
+  let cols = max(job.inSamples, job.samples)
+  let chunkTraces = keys.len
+  # The prefetcher has already validated the chunk dimensions.
+  var samples = newSeqUninit[T](chunkTraces * cols)
+  let dst = if cols > 0: cast[ptr UncheckedArray[T]](addr samples[0]) else: nil
+  var chunkKeys = newSeq[TraceKeys](chunkTraces)
+  var entries = newSeq[TraceEntry](chunkTraces)
+  var failed = newSeq[int](chunkTraces)
+  var count, failedCount, first, channelSet: int
+  let total = int64(rows.len)
+  template flush() =
+    # Synthetic rowsOf drops channel sets, which calibration rules can match.
+    let keyed = TraceRows(count: count,
+      keys: cast[ptr UncheckedArray[TraceKeys]](addr chunkKeys[0]),
+      entries: cast[ptr UncheckedArray[TraceEntry]](addr entries[0]))
+    template bad: untyped = failed.toOpenArray(0, failedCount - 1)
+    try:
+      correctRows(addr job, addr job.states[0], dst, count, cols, keyed,
+        rows.sub(first ..< first + count), bad)
+    except CatchableError as e:
+      raise newException(ValueError, "bruteStack: " & e.msg)
+    let meta = initChunkMeta(keyed, job.dtMs, 0, bad)
+    acc.failed += failedCount
+    resetOnFailure = not stackRows(acc, rowBlock(samples.toOpenArray(0, count * cols - 1),
+      count, cols), meta, job.binning[]) and resetOnFailure
+    first += count
+    count = 0
+    failedCount = 0
+    reportChunk(progress, int64(first), total)
+
+  var c: PrefetchChunk[T]
+  while p.nextInto(c):
+    f.readKeys(rows, list, first + count, keys.toOpenArray(0, c.count - 1))
+    let src = rowBlock(c.samples)
+    var nextFailed = 0
+    for r in 0..<c.count:
+      let k = keys[r]
+      let entry = f.index.entries[c.rows.traceOf(r)]
+      let t = entry.channelSetIndex
+      if count > 0:
+        let interval = chunkKeys[0].intervalUs
+        if t != channelSet or (k.intervalUs != interval and
+            not (k.intervalUs.isNaN and interval.isNaN)):
+          flush()
+      channelSet = t
+      chunkKeys[count] = k
+      entries[count] = entry
+      if cols > 0:
+        copyMem(addr samples[count * cols], src.rowPtr(r), cols * sizeof(T))
+      if nextFailed < c.failedRows.len and c.failedRows[nextFailed] == r:
+        failed[failedCount] = count
+        inc failedCount
+        inc nextFailed
+      inc count
+      if count == chunkTraces:
+        flush()
+  if count > 0:
+    flush()
 
 proc checkOptions(o: BruteStackOptions) =
   if o.workers <= 0 or o.chunkTraces <= 0 or o.maxRingBytes <= 0:
@@ -476,13 +588,19 @@ proc runStack[T](acc: var StackAccumulator[T], f: SeismicFile, sel: sink TraceSe
   else:
     checkFunction(velocity)
     var job = Job[T](velKind: velFunction, fun: addr velocity)
-  if not f.hasKeys:
-    raise newException(ValueError, "bruteStack needs stored keys: open the " &
-      "file with keys = true (or call ensureKeys)")
   checkOptions(opts)
   # `rowsOf` refuses traces outside the file.
-  let (intervalUs, inSamples) = liveTraces(
-    if sel.listed: f.rowsOf(sel.list) else: f.rowsOf(sel.span))
+  let rows = if sel.listed: f.rowsOf(sel.list) else: f.rowsOf(sel.span)
+  let stored = f.hasKeys
+  var list: ptr UncheckedArray[int]
+  var keys: seq[TraceKeys] = @[]
+  let (intervalUs, inSamples) =
+    if stored: liveTraces(rows)
+    else:
+      if sel.list.len > 0:
+        list = cast[ptr UncheckedArray[int]](addr sel.list[0])
+      keys = newSeq[TraceKeys](min(opts.chunkTraces, min(f.len, rows.len)))
+      liveTraces(f, rows, binning, list, keys)
   let dtMs = intervalUs / 1000
   let samples = if opts.samples > 0: opts.samples else: inSamples
   if corrections.len != 0 and corrections.len != sel.len:
@@ -523,7 +641,7 @@ proc runStack[T](acc: var StackAccumulator[T], f: SeismicFile, sel: sink TraceSe
   job.slots =
     if job.velKind == velFunction: 1
     else: cacheSlots(opts.velocityCacheBytes, binning.len, samples)
-  var states = newSeq[WorkerState[T]](opts.workers)
+  var states = newSeq[WorkerState[T]](if stored: opts.workers else: 1)
   for s in states.mitems:
     s.ws = initWorkspace()
     s.ws.reserve(plan)
@@ -544,37 +662,42 @@ proc runStack[T](acc: var StackAccumulator[T], f: SeismicFile, sel: sink TraceSe
   job.inSamples = inSamples
   job.samples = samples
   job.states = cast[ptr UncheckedArray[WorkerState[T]]](addr states[0])
-  # One accumulator, on this thread: the workers hand over corrected chunks,
-  # which are added in file order, so the sums are the same for any number
-  # of workers. (An accumulator per worker, merged at the end, held
+  # One accumulator, on this thread: corrected chunks are added in selection
+  # order, so the sums are the same for any number of workers.
+  # (An accumulator per worker, merged at the end, held
   # `workers + 1` stacks and was slower with 8 workers than with 1 on a
   # stack of 40 000 bins: 846 against 583 ms, 5.7 against 1.3 GB.)
   let total = int64(sel.len)
   var done = 0'i64
   block run:
-    # The prefetcher takes ownership of the list copy made by bruteStackInto.
+    # The prefetcher takes ownership of the list copy. The views and the
+    # keyless header reads borrow the same list until the prefetcher closes.
+    let transform = if stored: correctChunk[T] else: nil
     var p =
       if sel.listed:
-        newPrefetcher[T](f, sel.list, chunkTraces = opts.chunkTraces,
-          depth = opts.workers + 2, cols = max(inSamples, samples),
+        newPrefetcher[T](f, move sel.list,
+          chunkTraces = opts.chunkTraces, depth = opts.workers + 2, cols = max(inSamples, samples),
           workers = opts.workers, maxRingBytes = opts.maxRingBytes,
-          uniform = true, transform = correctChunk[T], user = addr job)
+          uniform = stored, transform = transform, user = addr job)
       else:
         newPrefetcher[T](f, sel.span, chunkTraces = opts.chunkTraces,
           depth = opts.workers + 2, cols = max(inSamples, samples),
           workers = opts.workers, maxRingBytes = opts.maxRingBytes,
-          uniform = true, transform = correctChunk[T], user = addr job)
+          uniform = stored, transform = transform, user = addr job)
     defer: p.close()
     # Only now: a reader that does not open leaves a held stack as it was.
     privateAccess(StackAccumulator[T])
     acc.intervalUs = intervalUs
-    var c: PrefetchChunk[T]
-    while p.nextInto(c) and not job.anyFailed.load:
-      acc.failed += c.failed
-      resetOnFailure = not stackChunk(acc, c, binning, dtMs) and resetOnFailure
-      done += int64(c.count)
-      if progress != nil and done < total and not progress(done, total):
-        raiseCancelled("bruteStack cancelled")
+    if stored:
+      var c: PrefetchChunk[T]
+      while p.nextInto(c) and not job.anyFailed.load:
+        acc.failed += c.failed
+        let meta = initChunkMeta(c.rows, dtMs, 0, c.failedRows)
+        resetOnFailure = not stackRows(acc, rowBlock(c.samples), meta, binning) and resetOnFailure
+        done += int64(c.count)
+        reportChunk(progress, done, total)
+    else:
+      stackWithoutKeys(acc, p, f, rows, list, job, keys, progress, resetOnFailure)
   for s in states:
     if s.failed:
       var msg = newString(s.msgLen)
@@ -643,17 +766,19 @@ proc bruteStack*(f: SeismicFile, T: typedesc[SampleType], traces: Slice[int],
   ## NMO velocities from `velocity` at each bin (a 2D field by the bin's
   ## CDP, which a 2D binning gives; a 3D field by its inline and
   ## crossline). Enable `opts.meanMidpoints` for line bins to use their
-  ## traces' mean midpoints as the output positions. Blocks while
-  ## `opts.workers` prefetch threads apply the
-  ## statics, flow and NMO. The calling thread sums traces in
-  ## selection order, so worker count leaves the result bit-identical.
+  ## traces' mean midpoints as the output positions. Uses `opts.workers`
+  ## prefetch threads to decode samples and, with stored keys, apply
+  ## statics, the flow and NMO. Without stored keys, the calling thread
+  ## reads headers in chunks and runs those steps. The calling thread sums
+  ## traces in selection order, so worker count leaves the result bit-identical.
   ## `progress(done, total)` counts traces on the calling thread. Returning
-  ## false cancels while `done < total`. Raises
-  ## `ValueError` when the file has no keys, a trace is outside the file,
+  ## false while `done < total` raises `SegCancelledError`.
+  ## With keys read from headers, raises `ValueError` with survey-join advice
+  ## when none of the selected traces falls in the binning. Also raises
+  ## `ValueError` when a trace is outside the file,
   ## the live traces have no single sample interval, the field does not
   ## suit the binning or ends before the stack's last sample
-  ## (`field.tMaxMs`), an option is invalid or the flow does not compile,
-  ## and `SegCancelledError` when `progress` cancels.
+  ## (`field.tMaxMs`), an option is invalid or the flow does not compile.
   var acc: StackAccumulator[T]
   acc.bruteStackInto(f, traces, binning, velocity, opts, progress = progress)
   result = acc.finishBruteStack(binning, opts.norm, opts.meanMidpoints)
