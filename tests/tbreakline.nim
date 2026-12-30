@@ -19,6 +19,9 @@
 ## above 0 of the time taken. With the competing verdict
 ## removed, noise lined up on a part of the traces is chosen.
 
+## Seen fail: dropping the near picks while publishing the extrapolated line
+## made `three_velocities_near_the_shot` miss the first break.
+##
 import std/[assertions, math, random]
 import parseSEG, processSEG
 import utils/[allocs, synth]
@@ -94,6 +97,7 @@ proc reference(meta: ChunkMeta; picks: seq[FirstBreakPick]; mask: seq[bool]): Re
     fit.modelMs
   result.trimmed = trimmedModel(offs, pm, cf, fn)
   result.fit = last
+  result.fit.modelMs = result.trimmed.model
   result.masks = masks
   result.models = models
 
@@ -437,6 +441,96 @@ proc main*() =
           d.mask[i] = rand(rng, 10) > 0
         discard check(meta, d.picks, d.mask, "seeded noise " & $noise & " trial " & $trial)
 
+  block three_velocities_near_the_shot:
+    # The straight-line start alone misses the short branch on the split spread.
+    for n in [48, 282, 1000]:
+      let (first, second) = if n == 48: (250.0, 475.0) else: (475.0, 1475.0)
+      for split in [true, false]:
+        for wild in [false, true]:
+          var d = firstBreakRecord(n, 25)
+          var truth = newSeq[float64](n)
+          for i in 0..<n:
+            let x = 25.0 * float64(if split: i - n div 2 else: i + 1)
+            let off = abs(x)
+            d.keys[i] = stationKeys(0, x, 0, 0, 2)
+            d.counts[i] = 6000
+            truth[i] = 35 + min(off, first) / 0.8 + clamp(off - first, 0.0, second - first) / 1.8 +
+              max(0.0, off - second) / 2.6
+            d.picks[i].timeMs = truth[i] + float64(i * 11 mod 13 - 6) / 2
+            if wild and i mod 10 == 3: d.picks[i].timeMs += 700 + 30 * float64(i mod 7)
+          let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2)
+          let (trim, _) = fitBreakLine(meta, d.picks, d.mask)
+          doAssert trim.trusted, "the usable part of the line was refused"
+          var errors: seq[float64] = @[]
+          for i, k in d.keys:
+            if abs(k.offset) < 500 and not trim.model[i].isNaN:
+              errors.add abs(trim.model[i] - truth[i])
+          doAssert errors.len == 0 or median(errors) <= 25,
+            "a usable line missed the first break near the shot: " & $n & "/" & $split & "/" & $wild
+          if wild:
+            for i in 0..<n:
+              if i mod 10 == 3:
+                doAssert not trim.kept[i], "a wild pick was kept: " & $n & "/" & $split & "/" & $i
+
+  block coherent_slow_event:
+    # Bypassing the support mask exposes the extrapolated line to both consumers.
+    for split in [true, false]:
+      let n = 282
+      var d = firstBreakRecord(n, 25)
+      var wild = newSeq[bool](n)
+      for i in 0..<n:
+        let x = 25.0 * float64(if split: i - n div 2 else: i + 1)
+        d.keys[i] = stationKeys(0, x, 0, 0, 2)
+        wild[i] = abs(x) <= (if split: 200.0 else: 400.0)
+        d.picks[i].timeMs = if wild[i]: 250 + abs(x) / 0.4 else: 35 + abs(x) / 2.6
+      let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2)
+      let (trim, fit) = fitBreakLine(meta, d.picks, d.mask)
+      doAssert fit.v2.isNaN and abs(fit.v1 - 2600) < 1e-5, "a slow event bent the line"
+      doAssert trim.trusted, "slow picks took trust away from the rest of the record"
+      var clean, confidence = newSeq[float64](n)
+      var waveformPicks = d.picks
+      var order = newSeq[int](n)
+      var samples = zeros[float32](n, d.counts[0])
+      for i, k in d.keys:
+        clean[i] = 35 + abs(k.offset) / 2.6
+        confidence[i] = 1
+        waveformPicks[i].timeMs = clean[i]
+        waveformPicks[i].col = int(clean[i] / 2)
+        order[i] = i
+        var wave = zeroSignal[float32](d.counts[i])
+        wave.addOnset(2, clean[i], 27, decayMs = 65)
+        for j, x in wave: samples[i, j] = x
+      let verdict = applyRule(clean, confidence, trim.model, RuleGeometry())
+      var waveOnly, withModel: CycleCheck
+      checkCycles(samples, meta, waveformPicks, [], order, d.mask, CycleParams(), waveOnly)
+      checkCycles(samples, meta, waveformPicks, trim.model, order, d.mask, CycleParams(), withModel)
+      doAssert cvSame in waveOnly.verdict
+      for i, isWild in wild:
+        doAssert trim.kept[i] != isWild, "a slow event entered the fitted mask"
+        if isWild:
+          doAssert trim.model[i].isNaN and fit.modelMs[i].isNaN,
+            "a model time was given where most near picks were dropped"
+          doAssert not verdict.comparable[i] and not verdict.flagged[i]
+          doAssert withModel.verdict[i] == waveOnly.verdict[i]
+        elif withModel.verdict[i] == cvLate:
+          doAssert waveOnly.verdict[i] == cvSame
+        else:
+          doAssert withModel.verdict[i] == waveOnly.verdict[i]
+
+  block one_velocity_keeps_model_bits:
+    let d = firstBreakRecord(282, 25)
+    let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2)
+    let (trim, fit) = fitBreakLine(meta, d.picks, d.mask)
+    var off, times = newSeq[float64](d.picks.len)
+    for i, pick in d.picks:
+      off[i] = d.keys[i].offset
+      times[i] = pick.timeMs
+    let one = lineFit(off, times, d.mask)
+    doAssert trim.trusted and trim.kept == d.mask and fit.v2.isNaN
+    doAssert sameBits(fit.v1, 1000 / one.msPerUnit)
+    for i, x in off:
+      doAssert sameBits(trim.model[i], one.interceptMs + one.msPerUnit * x)
+
   block nothing_to_choose:
     var d = soundPicks(40)
     d.picks[3] = pickAt(lineMs(3) + 90, 3, 0) # no confidence and no onset
@@ -627,6 +721,36 @@ proc main*() =
         doAssert sameBits(d, before, i), "row " & $i & " must stay as it was"
       else: doAssert d.picks[i].timeMs == lineMs(i), "row " & $i
 
+  block rows_left_without_local_support:
+    # An unopposed automatic choice requires agreement within one sample.
+    var d = soundPicks(80)
+    for i in 0..<31:
+      d.doubt(i, lineMs(i) + (if i mod 2 == 0: 4 else: -4),
+        lineMs(i) + 300 + float64(i mod 7 * 35))
+    d.doubt(50, lineMs(50), lineMs(50) + 6)
+    let before = d
+    let got = d.choose()
+    doAssert got.verdict == lvEarlier and got.earlierLine.trusted and got.laterLine.trusted
+    var withheld = 0
+    for i in 0..<31:
+      if got.laterLine.model[i].isNaN and
+          abs(before.earlier[i].timeMs - got.earlierLine.model[i]) > 2:
+        inc withheld
+        doAssert sameBits(d, before, i),
+          "an automatic choice used loose timing where the other line has no support"
+    doAssert withheld > 0 and d.picks[50].confidence > 0,
+      "the supported part of the record should still choose"
+
+  block automatic_choice_requires_close_timing:
+    # The trim cutoff alone promotes a doubtful time outside sampling precision.
+    var d = soundPicks(60)
+    d.doubt(5, lineMs(5) - 10, lineMs(5) + 10, earlierDb = 10, laterDb = 10)
+    d.doubt(9, lineMs(9) + 2, lineMs(9) + 60, earlierDb = 10)
+    let before = d
+    let got = d.choose()
+    doAssert got.chosen == 1 and sameBits(d, before, 5) and d.picks[9].confidence > 0,
+      "the automatic choice must confirm close timing within sampling precision"
+
   block choice_of_unequal_lengths:
     let d = soundPicks(16)
     let meta = initChunkMeta(rowsOf(d.keys, d.counts), 2)
@@ -739,10 +863,8 @@ proc main*() =
           " wrong before, " & $wrong & " after"
 
   block loose_lines_band_passed_at_1ms:
-    # There is no upper limit on a line's sigma. With noise bursts before every
-    # break, band-passed at 1 ms, the SNR alone is wrong on about half of the
-    # traces and the lines can be loose. In record 3 both are (38 and 91 ms): the
-    # tighter one is taken and the wrong confident picks go from 68 to 120 of 120.
+    # Removing the automatic timing cap makes more than 110 rows confidently
+    # wrong. Both fits are loose, so limit promotion even when one is tighter.
     var ws = initWorkspace()
     let plan = initFirstBreakPlan(float32, FirstBreakParams(lowCutHz: 8, highCutHz: 60), 1,
       int(RecordMs))
@@ -757,7 +879,7 @@ proc main*() =
     doAssert got.verdict == lvEarlier and got.earlierLine.sigmaMs > 30 and
       got.laterLine.sigmaMs > 60,
       $got.verdict & " " & $got.earlierLine.sigmaMs & " " & $got.laterLine.sigmaMs
-    doAssert before < 80 and after > 110, $before & " wrong before, " & $after & " after"
+    doAssert before == 68 and after <= 85, $before & " wrong before, " & $after & " after"
 
   block no_brackets:
     let empty = fillGaps(times = [])

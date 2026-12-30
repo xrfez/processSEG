@@ -19,12 +19,11 @@
 ## least `MinTrimmedPicks`). Then, up to `TrimRounds` times, it fits the
 ## caller's model and keeps the confident picks within
 ## `max(TrimFloorMs, TrimSigmas * sigma)` of it, until the set no longer
-## changes. Picks dropped may come back when the model moves to them. Not
-## trusted when the fit gives nothing or fewer than `MinTrimmedPicks` picks
-## are left. A start that lies on a second segment drops the first as gross:
-## it is tried again from the picks kept and the nearest dropped ones, and
-## kept when that trim holds at least `MinSecondPicks` more picks as tightly
-## (`RestartSigmaShare`, `RestartSigmaFloorMs`).
+## changes. Picks dropped may come back when the model moves to them.
+## When most confident picks within 500 m are lost, a second start fits all
+## confident picks so that a bend can enter at once. The trim with more
+## support across the spread wins. Unsupported rows have NaN model times.
+## See `trimmedModel` for the scoring and coverage rules.
 ##
 ## **A second segment.** `keepSecond` is whether it stays: at least
 ## `MinSecondPicks` trimmed picks beyond the crossover, and a robust sigma
@@ -35,7 +34,7 @@
 ## `pickMs` and `confidence` are parallel, as are `x`, `t` and `use`:
 ## different lengths raise `ValueError`.
 
-import std/[algorithm, math]
+import std/[algorithm, math, tables]
 
 const
   ConfidentPick* = 0.5
@@ -61,6 +60,7 @@ const
   SecondGainMs* = 0.5
     ## And by at least this many ms: on picks that all lie on the line within
     ## a sample, a second segment of the same velocity is no finding.
+  SupportBandM = 500.0
   RestartSigmaShare* = 1.1
     ## A trim restarted from the picks the first one dropped replaces it when
     ## its robust sigma is at most this share of the first's.
@@ -74,8 +74,8 @@ type
 
   Trimmed* = object
     ## What `trimmedModel` found.
-    trusted*: bool       ## At least `MinTrimmedPicks` picks were left, and a model was fitted.
-    model*: seq[float64] ## The last fit's times; empty unless `trusted`.
+    trusted*: bool       ## A model with at least `MinTrimmedPicks` picks and some coverage.
+    model*: seq[float64] ## Fitted times with NaN at unsupported rows. Empty unless `trusted`.
     kept*: seq[bool]     ## The picks the last fit used. When the next set falls under
                          ## `MinTrimmedPicks`, `used` is the rejected count while
                          ## `kept` is still the set just fitted (12 confident picks,
@@ -236,22 +236,53 @@ func medianLineStart*(offs, pickMs: openArray[float64]; confident: openArray[boo
   for id in ids: result.add (abs(pickMs[id] - bestA - bestS * offs[id]), id)
   result.sort()
 
+proc maskUnsupported(offsetAbs: openArray[float64]; confident: openArray[bool];
+    trimmed: var Trimmed) =
+  var support = initTable[float64, int]()
+  var firstPick, firstKept = Inf
+  for i, x in offsetAbs:
+    if confident[i] and x < Inf:
+      firstPick = min(firstPick, x)
+      if trimmed.kept[i]: firstKept = min(firstKept, x)
+      support.mgetOrPut(floor(x / SupportBandM), 0) += (if trimmed.kept[i]: 1 else: -1)
+  var covered = false
+  for i, x in offsetAbs:
+    if support.getOrDefault(floor(x / SupportBandM)) < 0 or
+        (firstKept - firstPick > SupportBandM / 4 and x < firstKept):
+      trimmed.model[i] = NaN
+    covered = covered or (trimmed.kept[i] and not trimmed.model[i].isNaN)
+  if not covered:
+    trimmed.trusted = false
+    trimmed.model.setLen(0)
+    trimmed.sigmaMs = NaN
+
 proc trimmedModel*(offsetAbs, pickMs, confidence: openArray[float64]; fit: ModelFn): Trimmed =
   ## A model that noise picks do not set. It starts from the closer half of
   ## the confident picks to a robust straight line (`medianLineStart`); then,
   ## performs up to `TrimRounds` updates to the selection. Each update fits
-  ## the picks kept, then keeps the confident
-  ## picks within `max(TrimFloorMs, TrimSigmas * sigma)` of that model kept
+  ## the picks kept, then keeps the confident picks within
+  ## `max(TrimFloorMs, TrimSigmas * sigma)` of that model
   ## for the next round (sigma: the robust sigma of the picks it was fitted
   ## to), until the set no longer changes. Picks dropped may come back when
-  ## the model moves to them. Not `trusted` when `fit` gives nothing or fewer
-  ## than `MinTrimmedPicks` picks are left. A trim whose start lies on the
-  ## record's second segment drops the first as gross: it is made again from
-  ## the picks kept and the nearest dropped ones when at least
+  ## the model moves to them. A fit needs at least `MinTrimmedPicks` picks.
+  ##
+  ## If the first fit drops most confident picks under 500 m, fit all confident
+  ## picks as a second start, with a trim cutoff capped at 48 ms. A successful
+  ## alternative replaces the first fit when it has a higher weighted count
+  ## of retained picks. One far pick counts as one, and one near pick counts as
+  ## the number of confident far picks divided by the number of confident near
+  ## picks, with a denominator of at least `MinSecondPicks`.
+  ##
+  ## Otherwise, try the picks kept and the nearest dropped ones when at least
   ## `MinSecondPicks` were dropped. The restart must retain at least that
   ## many extra picks with sigma at most `RestartSigmaShare` times the
   ## larger of the first sigma and `RestartSigmaFloorMs`. A rejected restart
-  ## calls `fit` again on the first result’s mask to restore that fit.
+  ## calls `fit` again on the first result's mask to restore that fit.
+  ##
+  ## Model times are NaN in 500 m bands where most confident picks were dropped.
+  ## Times before the first retained pick are also NaN when the first confident
+  ## pick is more than 125 m before it. The model is trusted when at least one
+  ## retained pick still has a model time.
   ## Raises `ValueError` when `offsetAbs`, `pickMs` and `confidence` differ
   ## in length.
   if offsetAbs.len != pickMs.len or offsetAbs.len != confidence.len:
@@ -275,7 +306,7 @@ proc trimmedModel*(offsetAbs, pickMs, confidence: openArray[float64]; fit: Model
   var start0 = newSeq[bool](n)
   for k in 0 ..< keep: start0[near[k][1]] = true
   let pmS = @pickMs
-  proc fromStart(start: seq[bool]; startCount: int): Trimmed =
+  proc fromStart(start: seq[bool]; startCount: int; maxCut = Inf): Trimmed =
     result = Trimmed(kept: start, used: startCount, sigmaMs: NaN)
     var use = start
     var count = startCount
@@ -290,7 +321,7 @@ proc trimmedModel*(offsetAbs, pickMs, confidence: openArray[float64]; fit: Model
       for i in 0 ..< n:
         if use[i] and not model[i].isNaN: res.add pmS[i] - model[i]
       let sigma = robustSigma(res)
-      let cut = max(TrimFloorMs, TrimSigmas * (if sigma.isNaN: 0.0 else: sigma))
+      let cut = min(maxCut, max(TrimFloorMs, TrimSigmas * (if sigma.isNaN: 0.0 else: sigma)))
       var next = newSeq[bool](n)
       var nextCount = 0
       for i in 0 ..< n:
@@ -311,11 +342,28 @@ proc trimmedModel*(offsetAbs, pickMs, confidence: openArray[float64]; fit: Model
       result.used = count
   let first = fromStart(start0, keep)
   result = first
-  # A strong bend with most picks on the second segment: the start (the closer half to a
-  # straight line) lies on that segment, and the picks on the first are dropped as gross. Start
-  # again from what was kept and the nearest of the dropped picks to their own line, and keep
-  # that trim when it holds at least `MinSecondPicks` more picks as tightly.
   if not first.trusted: return
+  defer:
+    maskUnsupported(offsetAbs, confident, result)
+  var nearCount, nearKept = 0
+  for i, x in offsetAbs:
+    if confident[i] and x < SupportBandM:
+      inc nearCount
+      nearKept += int(first.kept[i])
+  if 2 * nearKept < nearCount:
+    # A fit of all picks can have a large sigma before it drops the outliers.
+    let alternate = fromStart(confident, count, 4 * TrimFloorMs)
+    var alternateNear = 0
+    for i, x in offsetAbs:
+      if alternate.kept[i] and x < SupportBandM: inc alternateNear
+    let nearWeight = float64(count - nearCount) / float64(max(MinSecondPicks, nearCount))
+    if alternate.trusted and float64(alternate.used - first.used) +
+        (nearWeight - 1.0) * float64(alternateNear - nearKept) > 0:
+      result = alternate
+    else:
+      discard fit(first.kept)
+    return
+  # Retain the original restart where the first fit has near support.
   var rest = newSeq[bool](n)
   var nRest = 0
   for i in 0 ..< n:

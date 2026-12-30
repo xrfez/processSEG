@@ -18,6 +18,8 @@
 ## Seen fail: unequal parallel arrays had no length check.
 ## `unequal_lengths` died with an IndexDefect (`index out of bounds`) in
 ## `lineFit`, `medianLineStart` and `trimmedModel`.
+## Seen fail: starting on only the far branch and rejecting the looser
+## all-pick start left the first branch out of `all_confident_start`.
 ##
 ## Seen fail: `trimmedModel` left `used` as the fitted count when the next
 ## set fell under `MinTrimmedPicks`. `trim_rejects_a_short_next` then saw
@@ -66,6 +68,29 @@ func medianLineStartReference(offs, pickMs: openArray[float64]; confident: openA
   for id in ids: result.add (abs(pickMs[id] - bestA - bestS * offs[id]), id)
   result.sort()
 
+proc withSupportedRows(offset: openArray[float64]; confident: openArray[bool];
+    trim: var Trimmed) =
+  var first, firstKept = Inf
+  for i, x in offset:
+    if confident[i]:
+      first = min(first, x)
+      if trim.kept[i]: firstKept = min(firstKept, x)
+  var supported = 0
+  for i, x in offset:
+    let left = 500 * floor(x / 500)
+    var total, kept = 0
+    for j, y in offset:
+      if confident[j] and y >= left and y < left + 500:
+        inc total
+        if trim.kept[j]: inc kept
+    if 2 * kept < total or (x < firstKept and firstKept - first > 125):
+      trim.model[i] = NaN
+    if trim.kept[i] and not trim.model[i].isNaN: inc supported
+  if supported == 0:
+    trim.trusted = false
+    trim.model = @[]
+    trim.sigmaMs = NaN
+
 proc trimmedModelReference(offsetAbs, pickMs, confidence: openArray[float64];
     fit: ModelFn): Trimmed =
   ## A model that noise picks do not set. It starts from the closer half of the confident picks
@@ -94,7 +119,7 @@ proc trimmedModelReference(offsetAbs, pickMs, confidence: openArray[float64];
   var start0 = newSeq[bool](n)
   for k in 0 ..< keep: start0[near[k][1]] = true
   let pmS = @pickMs
-  proc fromStart(start: seq[bool]; startCount: int): Trimmed =
+  proc fromStart(start: seq[bool]; startCount: int; maxCut = Inf): Trimmed =
     result = Trimmed(kept: start, used: startCount, sigmaMs: NaN)
     var use = start
     var count = startCount
@@ -109,7 +134,7 @@ proc trimmedModelReference(offsetAbs, pickMs, confidence: openArray[float64];
       for i in 0 ..< n:
         if use[i] and not model[i].isNaN: res.add pmS[i] - model[i]
       let sigma = robustSigma(res)
-      let cut = max(TrimFloorMs, TrimSigmas * (if sigma.isNaN: 0.0 else: sigma))
+      let cut = min(maxCut, max(TrimFloorMs, TrimSigmas * (if sigma.isNaN: 0.0 else: sigma)))
       var next = newSeq[bool](n)
       var nextCount = 0
       for i in 0 ..< n:
@@ -130,6 +155,26 @@ proc trimmedModelReference(offsetAbs, pickMs, confidence: openArray[float64];
   let first = fromStart(start0, keep)
   result = first
   if not first.trusted: return
+  defer:
+    withSupportedRows(offsetAbs, confident, result)
+  var nNear, keptNear = 0
+  for i, x in offsetAbs:
+    if x < 500 and confident[i]:
+      inc nNear
+      if first.kept[i]: inc keptNear
+  if 2 * keptNear < nNear:
+    let both = fromStart(confident, count, 4 * TrimFloorMs)
+    var bothNear = 0
+    for i, x in offsetAbs:
+      if x < 500 and both.kept[i]: inc bothNear
+    let nearGain = (count - nNear) * (bothNear - keptNear)
+    let farGain = max(MinSecondPicks, nNear) *
+      ((both.used - bothNear) - (first.used - keptNear))
+    if both.trusted and nearGain + farGain > 0:
+      result = both
+    else:
+      discard fit(first.kept)
+    return
   var rest = newSeq[bool](n)
   var nRest = 0
   for i in 0 ..< n:
@@ -494,7 +539,7 @@ proc main*() =
         doAssert wa.last == wb.last, "last fit n=" & $n & " " & kind
         if not a.sigmaMs.isNaN:
           doAssert a.sigmaMs == b.sigmaMs
-          doAssert a.model == b.model
+          doAssert sameModel(a.model, b.model)
         if kind == "unconfident":
           doAssert not a.trusted and a.used == 0
         if kind == "out40" and n >= 300:
@@ -516,7 +561,7 @@ proc main*() =
       let b = trimmedModelReference(d.off, d.pick, d.conf, watched(d.off, d.pick, wb))
       doAssert sameTrimmed(a, b), "bend n=" & $n
       doAssert wa.calls == wb.calls and wa.last == wb.last
-      if not a.sigmaMs.isNaN: doAssert a.sigmaMs == b.sigmaMs and a.model == b.model
+      if not a.sigmaMs.isNaN: doAssert a.sigmaMs == b.sigmaMs and sameModel(a.model, b.model)
 
   block odd_half_keeps_one_more:
     ## 21 confident picks: `(near.len + 1) div 2` is 11, `near.len div 2` is 10.
@@ -561,5 +606,71 @@ proc main*() =
         inc far
         doAssert t.kept[i]
     doAssert far >= MinSecondPicks
+
+  block all_confident_start:
+    # Without the weighted comparison, either the far picks win every time
+    # or a noisier alternative can replace the better far fit.
+    let d = bend(160)
+    for trial in ["bent", "near_only", "unfitted", "fewer"]:
+      let outcome = trial
+      proc candidate(use: openArray[bool]): seq[float64] =
+        let seesNear = use[0]
+        if not (seesNear and outcome == "unfitted"):
+          result = newSeq[float64](d.off.len)
+          for i, x in d.off:
+            if seesNear and outcome in ["bent", "near_only"]:
+              result[i] = d.pick[i] + (if i mod 2 == 0: 5 else: -5)
+              if outcome == "near_only" and i >= 100: result[i] += 500
+            else:
+              result[i] = (1000 + x) / 3
+              if seesNear and outcome == "fewer" and i < 80: result[i] += 500
+      let t = trimmedModel(d.off, d.pick, d.conf, candidate)
+      if outcome == "bent":
+        doAssert t.trusted and t.used == d.off.len and t.sigmaMs > 5,
+          "the start with both branches lost to the tighter far line"
+      elif outcome == "near_only":
+        doAssert t.trusted and t.kept[0] and t.used == 100,
+          "the far picks outvoted the recovered near branch"
+      else:
+        doAssert t.trusted and not t.kept[0] and t.used == 122 and t.rounds == 2,
+          "an unfitted or worse start replaced the far line: " & outcome & " " & $t.used
+
+  block no_supported_offset_band:
+    # Without the coverage refusal, the record is labelled trusted with
+    # no supported model time.
+    const n = 60
+    var off, pick, confidence, line = newSeq[float64](n)
+    for i in 0..<n:
+      off[i] = 25 * float64(i)
+      line[i] = 30 + off[i] / 3
+      pick[i] = line[i] + (if i mod 20 < 8: 0 else: 500)
+      confidence[i] = 1
+    proc fixed(use: openArray[bool]): seq[float64] = line
+    let trim = trimmedModel(off, pick, confidence, fixed)
+    doAssert not trim.trusted and trim.model.len == 0 and trim.used == 24,
+      "the trim retained no majority in any offset band"
+
+  block no_extrapolation_across_near_gap:
+    # Without the prefix check, a majority in the band hides this near gap.
+    const n = 80
+    var off, pick, confidence, line = newSeq[float64](n)
+    for i in 0..<n:
+      off[i] = float64(if i < 5: 5 * i else: 170 + (i - 5) * 20)
+      line[i] = 30 + off[i] / 3
+      pick[i] = line[i] + (if i < 5: 500 else: 0)
+      confidence[i] = 1
+    proc fixed(use: openArray[bool]): seq[float64] = line
+    let trim = trimmedModel(off, pick, confidence, fixed)
+    doAssert trim.trusted and trim.model[0].isNaN and trim.model[5] == line[5],
+      "the fit published a time before the retained picks across a near gap"
+
+  block doubtful_picks_do_not_vote_on_support:
+    # Counting doubtful rows as dropped evidence erases the supported band.
+    let d = picks(60, 10, "base")
+    var confidence = d.conf
+    for i in 4..<19: confidence[i] = 0
+    let t = trimmedModel(d.off, d.pick, confidence, watched(d.off, d.pick, Watch()))
+    doAssert t.trusted and not t.model[4].isNaN,
+      "doubtful picks outvoted retained confident picks in their offset band"
 
 when isMainModule: main()

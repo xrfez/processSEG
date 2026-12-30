@@ -74,9 +74,10 @@ proc fitBreakLine*(meta: ChunkMeta; picks: openArray[FirstBreakPick];
   ## the crossover and that many more confident picks within the trim
   ## cutoff, with a residual sigma within `BendSigmaShare` of the line's.
   ## A single segment has `v2 = NaN` and `crossover = Inf`.
-  ## `trimmed.trusted` indicates a usable trimmed model. `fit` describes the
-  ## last successful fit, or is empty if none was made. Its diagnostics
-  ## come from `fitShot` before the straight-line fallback.
+  ## `trimmed.trusted` indicates a fit usable on rows with finite model times.
+  ## Both `trimmed.model` and `fit.modelMs` hold those times, with NaN at
+  ## unsupported rows. The diagnostics come from `fitShot` before the
+  ## straight-line fallback.
   ## Raises `ValueError` unless all three inputs have the same row count.
   let n = meta.len
   if picks.len != n or mask.len != n:
@@ -119,6 +120,7 @@ proc fitBreakLine*(meta: ChunkMeta; picks: openArray[FirstBreakPick];
   {.cast(gcsafe), cast(raises: [ValueError]).}:
     result.trimmed = trimmedModel(offs, times, confidence, fitMask)
   result.fit = last
+  result.fit.modelMs = result.trimmed.model
 
 func isDoubtful(pick, onset: FirstBreakPick): bool {.inline.} =
   # Two different times and no confidence: what `pickInto` gives a pick behind
@@ -157,8 +159,8 @@ proc chooseByLine*(meta: ChunkMeta; picks, earlier: var openArray[FirstBreakPick
   ## when it is trusted and its sigma is at most 1.5 times the other's, or 3 ms
   ## if that is more or the other is not trusted. The verdict is:
   ##
-  ## - `lvCompeting`: both are tight, and on a doubtful trace they lie more than
-  ##   `max(TrimFloorMs, TrimSigmas * sigma)` apart, with the smaller sigma.
+  ## - `lvCompeting`: both are tight and support a doubtful trace where they lie
+  ##   more than `max(TrimFloorMs, TrimSigmas * sigma)` apart, with the smaller sigma.
   ##   Nothing changes unless `prefer` names a line, which is then taken;
   ## - `lvEarlier`: otherwise, the earlier line is tight and is taken;
   ## - `lvLater`: otherwise, the later line is trusted and is taken;
@@ -167,8 +169,13 @@ proc chooseByLine*(meta: ChunkMeta; picks, earlier: var openArray[FirstBreakPick
   ## `prefer` is used under `lvCompeting` only and does not change the verdict.
   ##
   ## With a line taken, a doubtful trace gets the time nearer it (the later of
-  ## two equally near), if that lies within `max(TrimFloorMs, TrimSigmas * sigma)`
-  ## of it and its SNR gives a confidence above 0, with that confidence.
+  ## two equally near) if it falls within the choice cutoff and has confidence
+  ## above 0. The chosen line must have a finite model time there. The cutoff
+  ## under `lvCompeting` is `max(TrimFloorMs, TrimSigmas * sigma)`. An
+  ## automatic choice uses twice the selected sigma, with a floor of two
+  ## samples (at most `TrimFloorMs`) and a ceiling of `TrimFloorMs` plus one
+  ## sample. If the other line is trusted but has no time for that row, an
+  ## automatic choice must fall within one sample.
   ## `earlier` gets the other time, which after a choice of the earlier onset is
   ## the later pick. Every other trace stays doubtful, as one without an offset.
   ##
@@ -215,13 +222,20 @@ proc chooseByLine*(meta: ChunkMeta; picks, earlier: var openArray[FirstBreakPick
     let takeLater = result.verdict == lvLater or
       (result.verdict == lvCompeting and prefer == plLater)
     if takeEarlier or takeLater:
-      let sigma = if takeEarlier: result.earlierLine.sigmaMs else: result.laterLine.sigmaMs
-      let cut = max(TrimFloorMs, TrimSigmas * sigma)
+      let line = if takeEarlier: result.earlierLine else: result.laterLine
+      let other = if takeEarlier: result.laterLine else: result.earlierLine
+      let automatic = result.verdict != lvCompeting
+      let sampleFloor = min(TrimFloorMs, 2 * meta.dtMs)
+      let cut = if automatic: min(TrimFloorMs + meta.dtMs, max(sampleFloor, 2 * line.sigmaMs))
+                else: max(TrimFloorMs, TrimSigmas * line.sigmaMs)
       for i in doubtful:
-        let model = if takeEarlier: result.earlierLine.model[i] else: result.laterLine.model[i]
+        let rowCut = if automatic and other.trusted and other.model[i].isNaN:
+                       min(cut, meta.dtMs)
+                     else: cut
+        let model = line.model[i]
         let earlierOff = abs(earlierPicks[i].timeMs - model)
         let laterOff = abs(laterPicks[i].timeMs - model)
-        if min(earlierOff, laterOff) <= cut: # false for a NaN model time
+        if min(earlierOff, laterOff) <= rowCut: # false for a NaN model time
           let onset = earlierOff < laterOff
           let taken = if onset: earlierPicks[i] else: laterPicks[i]
           if taken.confidence > 0:
