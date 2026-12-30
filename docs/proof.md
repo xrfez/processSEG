@@ -357,7 +357,9 @@ trace. There are 1,281 traces with consecutive CDP numbers, zero offset and dela
 and 0.05059414.
 
 To repeat it, take the offsets from `checkRev1` in [the test](../tests/tfieldstack.nim),
-which reads a stack of this layout from its bytes alone.
+which reads a stack of this layout from its bytes alone. For Line 001 use 1,501 samples
+and divide X/Y by the size of the negative scalar. Zero offset and delay are at trace
+offsets 36 (`>i`) and 108 (`>h`), counted from 0.
 
 On 2026-12-30 segyio 1.9.16 and ObsPy 1.5.2 opened the file: 1,281 traces of 1,501 samples,
 the same samples in both. Both refused a Rev 2.1 stack of the same line.
